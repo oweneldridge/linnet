@@ -19,7 +19,10 @@
     "test:e2e:real": "vite build && cargo build -p basalt-server && playwright test -c playwright.real.config.ts",
     "parity:prepare": "node parity/prepare.mjs",
     "parity:basalt": "vite build && cargo build -p basalt-server && playwright test -c parity/playwright.config.ts",
-    "parity:diff": "node parity/diff.mjs"
+    "parity:diff": "node parity/diff.mjs",
+    "parity:record": "node parity/harness/run.mjs record",
+    "parity:check": "node parity/harness/run.mjs check",
+    "test:parity": "node --test parity/harness/harness.test.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.18.6",

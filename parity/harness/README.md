@@ -1,0 +1,150 @@
+# Parity harness
+
+- One case is one folder: a starting vault, a steps file and a compare file. `record` runs the steps in Obsidian once and saves what it left on disk, plus what the case asked to observe, as a golden. `check` runs the same steps in Basalt on a fresh copy and diffs against the golden, so CI and Basalt-only runs never need Obsidian.
+- The case author writes every case, and the machinery decides nothing about which cases exist. The Obsidian driver can be swapped: a manual checklist, or the documented Obsidian CLI once it's enabled. Each driver says which step kinds and probes it supports. A case it can't run is reported as skipped, never as passing, and so is any output the harness can't parse.
+- Cases live in the Basalt repo under `parity/cases/<id>/` and goldens under `parity/goldens/<id>/`. The machinery lives under `parity/harness/`. Goldens are written only by `record`, never by hand.
+- Runs go to `~/parity-vaults/<stamp>-record` or `-check`, outside iCloud. The harness refuses any vault path inside iCloud (`~/Library/Mobile Documents`), a folder in `PARITY_PROTECT` (colon-separated), or a vault Obsidian already lists outside `~/parity-vaults/`.
+
+## Case folder
+
+```
+parity/cases/<id>/
+  case.json      what the case is and where its expected behaviour is documented
+  vault/         the starting vault, copied fresh for each app
+  steps.json     what to do, in app-neutral terms
+  compare.json   optional; what to compare (defaults below)
+```
+
+`<id>` is lowercase words joined by hyphens. Cases are independent; order doesn't matter.
+
+### case.json
+
+```json
+{
+  "title": "Renaming a note updates a link to it",
+  "source": "https://help.obsidian.md/...",
+  "obsidian": "1.14",
+  "settings": {
+    "app.json": { "newLinkFormat": "shortest", "alwaysUpdateLinks": true }
+  },
+  "tags": ["links", "rename"]
+}
+```
+
+- `source`: the public help page or changelog entry the case comes from. Required. A case with no public source isn't accepted.
+- `settings`: each key is a file under `.obsidian/`, written as JSON before the run, on top of whatever `vault/.obsidian/` holds. Both apps get the same files.
+- `tags`: free text, used for filtering (`--tag links`) and for the scoreboard.
+
+### vault/
+
+Plain files, exactly as they should be on disk. Text files are UTF-8; a case that needs another encoding or CRLF line endings includes the file byte for byte. Binary files (images, PDFs) go in as they are. An empty folder needs a `.keep` file, which the harness deletes before the run.
+
+### steps.json
+
+A list of steps. Each one has a `do` and its arguments. Paths are vault-relative with `/`.
+
+```json
+[
+  { "do": "rename", "path": "Note.md", "to": "Note renamed.md" },
+  { "do": "wait" }
+]
+```
+
+Step kinds in the first version:
+
+| `do` | Arguments | Meaning |
+|---|---|---|
+| `rename` | `path`, `to` | rename or move a file or folder with the app's own rename or move, as a user would |
+| `create` | `path`, `content` | create the note through the app (quick switcher, or the CLI's `create`), then put `content` in as a plain-text paste |
+| `delete` | `path` | delete through the app, with the vault's own delete setting |
+| `type` | `path`, `at`, `text` | open the note, put the caret at `at` (`{"line": n, "ch": n}`, 0-based, or `"end"`), and type `text` key by key. `\n` is Enter |
+| `key` | `path`, `at`, `keys` | same, but presses a key chord such as `Mod-b` or `Tab`. `Mod` is Cmd on macOS, Ctrl elsewhere |
+| `command` | `path`, `name` | run a command from the command palette by its visible name, with this note open |
+| `observe` | `name`, `what` | record a value for comparison (below) |
+| `wait` | `ms` (optional) | let the app settle and save; default 2000 |
+
+Planned: `paste` (HTML or text on the clipboard), `drag`, `select`, and setting properties through the Properties view.
+
+Any step can carry `"note"`: free text shown to a person running the manual driver (for example what to answer if the app asks a question). Automated drivers ignore it, so a case must not depend on it for anything a script has to do.
+
+The CLI covers `rename`, `create`, `delete`, `command` and the read-back probes. It has no typing or key commands, so a case with `type` or `key` steps is recorded with the manual driver.
+
+Each step runs to completion before the next one starts. After the last step the harness waits, closes the vault in both apps, then copies each vault to the run folder.
+
+### observe
+
+Some behaviour leaves nothing on disk. `observe` records a named value from a fixed list of probes. Each probe takes `path` (the note it's about) unless noted, and values are plain data so a CLI, a UI driver or a person can all produce them.
+
+| `what` | Value |
+|---|---|
+| `words` | `{ "words": n, "characters": n }` for the note |
+| `backlinks` | the paths of notes that link to it, sorted, each with its link count: `[["A.md", 2], ...]` |
+| `outline` | its headings in order, as the Outline pane nests them: `[[depth, "text"], ...]`, where depth 0 is the shallowest heading level the note uses |
+| `tags` | tags with counts, sorted by tag: `[["#tag", n], ...]`; with no `path`, the whole vault |
+| `search` | how many files match `query` (extra argument); no `path` |
+| `unresolved` | `[source path, link text]` pairs for links that go nowhere, sorted; no `path` |
+| `reading-text` | Reading view's visible text for the note, whitespace collapsed. Manual and UI drivers only |
+
+New probes get added to this table first, then to every driver. A driver that lacks a probe skips the case. Probes compare values, not how an app lays them out.
+
+### compare.json
+
+Defaults when the file is missing:
+
+```json
+{
+  "files": "all",
+  "ignore": [".obsidian/**", ".trash/**", ".basalt/**", "**/.DS_Store"],
+  "observations": "all"
+}
+```
+
+- `files`: `"all"` compares the whole vault tree (names and bytes). A list of globs compares only those.
+- `ignore`: globs left out of the comparison. Apps write their own state under `.obsidian/`, so it's ignored by default. To compare one of those files, list globs in `files` instead, for example `["**/*.md", ".obsidian/bookmarks.json"]`; `ignore` doesn't apply to a `files` list.
+- `observations`: `"all"`, a list of `observe` names, or `"none"`.
+- No normalisation by default: bytes must match. A case can opt in with `"normalise": ["final-newline"]` or `["json-key-order"]`, and the report says when one was used.
+
+## Goldens
+
+```
+parity/goldens/<id>/
+  meta.json          Obsidian version, driver, date, and a hash of the case folder
+  vault/             Obsidian's vault after the steps, minus ignored paths
+  observations.json  { "<observe name>": value }
+```
+
+`check` refuses a golden whose hash doesn't match its case (the case changed since it was recorded) and reports the case as stale, not as passing or failing. Re-record after an Obsidian update; `meta.json` says which version each golden came from.
+
+## Run folder
+
+```
+~/parity-vaults/<stamp>-record|check/
+  cases/<id>/            copy of each case as run
+  obsidian/<id>/         Obsidian's vault after the steps (record only)
+  basalt/<id>/           Basalt's vault after the steps (check only)
+  observations.json      { "<id>": { "obsidian": {...}, "basalt": {...} } }
+  report.json            per case: same | differs | skipped | stale (with reason), plus the diff
+  report.md              the same, for reading
+```
+
+`report.json` is the input for the scoreboard: a case id, its tags and its result.
+
+## Drivers
+
+Each driver is a module in `parity/harness/drivers/` with the same small interface: which step kinds and probes it supports, open a vault folder, run one step, read one probe, close the vault. `--obsidian=<driver>` picks Obsidian's; Basalt's is always the web build on `basalt-server`, driven with Playwright through the UI.
+
+- `manual`: prints a numbered checklist per case for a person to do in Obsidian, then waits. Observations are typed in at a prompt. This is how the Oct 13 rename run worked.
+- `cli`: the documented Obsidian CLI (needs the 1.12.7+ installer and the one-time switch in Settings). Only the documented, non-developer commands: never `eval`, any `dev:` command or `devtools`. It works in one vault registered once by hand, `~/parity-vaults/obsidian-fixture` (or `PARITY_OBSIDIAN_VAULT`), which keeps Obsidian's default settings; each case's files are swapped into it, and cases with `settings` are skipped for now. `vault=` comes first on every call. Before any rename, move or delete, the target must resolve inside `~/parity-vaults/`. If the fixture vault isn't registered with Obsidian, the run stops and says so; it never edits Obsidian's config to register one. Output shapes aren't documented, so anything the parser doesn't recognise makes that case skipped.
+
+## Running
+
+```
+npm run parity:record -- --obsidian=manual|cli [--tag links] [--case <id>]
+npm run parity:check [-- --tag links] [--case <id>]
+```
+
+`record` prepares the run folder, runs Obsidian's side with the chosen driver and writes goldens. `check` builds Basalt (`vite build`, `cargo build -p basalt-server`), runs Basalt's side unattended against every case that has a fresh golden, and writes the report. It exits non-zero if any case differs.
+
+## Tests
+
+`npm run test:parity` runs the harness's own unit tests. They don't need either app.
