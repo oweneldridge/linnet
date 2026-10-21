@@ -1,4 +1,4 @@
-// node --test parity/harness/
+// npm run test:parity
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -20,7 +20,7 @@ import {
   Skip,
   validateCase,
 } from "./lib.mjs";
-import { parse } from "./drivers/cli.mjs";
+import { _test as cliTest, parse } from "./drivers/cli.mjs";
 import { describe as say } from "./drivers/manual.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "parity-harness-"));
@@ -195,20 +195,61 @@ test("outline depths count from the shallowest heading", () => {
   assert.deepEqual(outlineDepths([]), []);
 });
 
-test("the CLI parsers read the shapes they know and skip the rest", () => {
-  assert.deepEqual(parse.words("Words: 1,204\nCharacters: 6,001\n"), { words: 1204, characters: 6001 });
-  assert.deepEqual(parse.words("12 words, 60 characters"), { words: 12, characters: 60 });
-  assert.throws(() => parse.words("ok"), Skip);
-  assert.throws(() => parse.words("12 words\n13 words\n60 characters"), Skip);
-  assert.deepEqual(parse.backlinks('[{"file":"b.md","count":2},{"file":"a.md","count":1}]'), [["a.md", 1], ["b.md", 2]]);
+test("the CLI parsers read the shapes the CLI prints and skip the rest", () => {
+  assert.equal(parse.count("17\n"), 17);
+  assert.throws(() => parse.count("words: 17"), Skip);
+  assert.deepEqual(parse.backlinks('[{"file":"b.md","count":"2"},{"file":"a.md","count":1}]'), [["a.md", 1], ["b.md", 2]]);
+  assert.deepEqual(parse.backlinks("No backlinks found.\n"), []);
   assert.throws(() => parse.backlinks("a.md\t1"), Skip);
-  assert.throws(() => parse.backlinks('[{"what":1}]'), Skip);
-  assert.deepEqual(parse.outline('[{"level":2,"heading":"A","children":[{"level":3,"heading":"B"}]},{"level":2,"heading":"C"}]'), [[0, "A"], [1, "B"], [0, "C"]]);
-  assert.deepEqual(parse.tags('{"b":2,"#a":1}'), [["#a", 1], ["#b", 2]]);
-  assert.deepEqual(parse.tags('[{"tag":"#b","count":2},{"tag":"a","count":1}]'), [["#a", 1], ["#b", 2]]);
-  assert.equal(parse.search('[{"path":"a.md"},{"path":"a.md"},{"path":"b.md"}]'), 2);
-  assert.deepEqual(parse.unresolved('[{"link":"X","sources":["b.md","a.md"]}]'), [["a.md", "X"], ["b.md", "X"]]);
-  assert.throws(() => parse.unresolved('[{"link":"X"}]'), Skip);
+  assert.throws(() => parse.backlinks('[{"file":"a.md"}]'), Skip);
+  assert.throws(() => parse.backlinks('[{"file":"a.md","count":"two"}]'), Skip);
+  assert.throws(() => parse.backlinks('{"file":"a.md","count":1}'), Skip);
+  assert.deepEqual(parse.outline('[{"level":2,"heading":"A","line":1},{"level":3,"heading":"B","line":3},{"level":2,"heading":"C","line":5}]'), [[0, "A"], [1, "B"], [0, "C"]]);
+  assert.deepEqual(parse.outline("No headings found."), []);
+  assert.throws(() => parse.outline('[{"level":"2","heading":"A"}]'), Skip);
+  assert.deepEqual(parse.tags('[{"tag":"#b","count":"2"},{"tag":"#a","count":"1"}]'), [["#a", 1], ["#b", 2]]);
+  assert.deepEqual(parse.tags("No tags found."), []);
+  assert.throws(() => parse.tags('[{"tag":"a","count":"1"}]'), Skip);
+  assert.equal(parse.search('["b.md","a.md","a.md"]'), 2);
+  assert.equal(parse.search("No matches found."), 0);
+  assert.throws(() => parse.search('[{"path":"a.md"}]'), Skip);
+  assert.throws(() => parse.search("Error: something"), Skip);
+});
+
+test("unresolved sources are split against the vault's files", () => {
+  const files = parse.files("A.md\nFolder/C.md\nD, with comma.md\nX.md\n");
+  const out = JSON.stringify([
+    { link: "Nowhere", count: "2", sources: "Folder/C.md, D, with comma.md" },
+    { link: "Y", count: "2", sources: "X.md" },
+  ]);
+  assert.deepEqual(parse.unresolved(out, files), [["D, with comma.md", "Nowhere"], ["Folder/C.md", "Nowhere"], ["X.md", "Y"]]);
+  assert.deepEqual(parse.unresolved("No unresolved links found.", files), []);
+  assert.throws(() => parse.unresolved('[{"link":"Y","sources":"Gone.md"}]', files), Skip);
+  assert.throws(() => parse.unresolved('[{"link":"Y","sources":["X.md"]}]', files), Skip);
+  const both = parse.files("a.md\nb.md\na.md, b.md\n");
+  assert.throws(() => parse.unresolved('[{"link":"Y","sources":"a.md, b.md"}]', both), /can't tell/);
+  assert.deepEqual(parse.files("No files found."), new Set());
+});
+
+test("the CLI driver puts vault= first and treats printed errors as failures", () => {
+  const dir = tmp();
+  const bin = join(dir, "obsidian");
+  writeFileSync(bin, '#!/bin/sh\nif [ -n "$FAKE_OUT" ]; then printf "%s" "$FAKE_OUT"; else printf "%s|" "$@"; fi\n', { mode: 0o755 });
+  process.env.PARITY_OBSIDIAN_CLI = bin;
+  try {
+    assert.equal(cliTest.cli("fx", "search", { query: "two words" }, ["total"]), "vault=fx|search|query=two words|total|");
+    process.env.FAKE_OUT = "17\n";
+    assert.equal(cliTest.cli("fx", "wordcount", { path: "a.md" }, ["words"]), "17\n");
+    for (const out of ['Error: File "a.md" not found.', "Vault not found."]) {
+      process.env.FAKE_OUT = out;
+      assert.throws(() => cliTest.cli("fx", "wordcount"), Skip);
+    }
+    for (const cmd of ["eval", "devtools", "dev:dom"]) assert.throws(() => cliTest.cli("fx", cmd), /not allowed/);
+  } finally {
+    delete process.env.PARITY_OBSIDIAN_CLI;
+    delete process.env.FAKE_OUT;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the manual checklist says what to do with each step", () => {
