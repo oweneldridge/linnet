@@ -59,7 +59,7 @@ Step kinds in the first version:
 | `delete` | `path` | delete through the app, with the vault's own delete setting |
 | `type` | `path`, `at`, `text` | open the note, put the caret at `at` (`{"line": n, "ch": n}`, 0-based, or `"end"`), and type `text` key by key. `\n` is Enter |
 | `key` | `path`, `at`, `keys` | same, but presses a key chord such as `Mod-b` or `Tab`. `Mod` is Cmd on macOS, Ctrl elsewhere |
-| `command` | `path`, `name` | run a command from the command palette by its visible name, with this note open |
+| `command` | `name`, `path` and `id` (optional) | run a command from the command palette by its visible name, with this note open. The CLI driver runs commands by `id` and skips a step without one |
 | `observe` | `name`, `what` | record a value for comparison (below) |
 | `wait` | `ms` (optional) | let the app settle and save; default 2000 |
 
@@ -67,7 +67,7 @@ Planned: `paste` (HTML or text on the clipboard), `drag`, `select`, and setting 
 
 Any step can carry `"note"`: free text shown to a person running the manual driver (for example what to answer if the app asks a question). Automated drivers ignore it, so a case must not depend on it for anything a script has to do.
 
-The CLI covers `rename`, `create`, `delete`, `command` and the read-back probes. It has no typing or key commands, so a case with `type` or `key` steps is recorded with the manual driver.
+The CLI covers `rename`, `create`, `delete`, `command` and the read-back probes, for files only: it can't rename or move a folder. It has no typing or key commands, so a case with `type` or `key` steps is recorded with the manual driver.
 
 Each step runs to completion before the next one starts. After the last step the harness waits, closes the vault in both apps, then copies each vault to the run folder.
 
@@ -134,7 +134,16 @@ parity/goldens/<id>/
 Each driver is a module in `parity/harness/drivers/` with the same small interface: which step kinds and probes it supports, open a vault folder, run one step, read one probe, close the vault. `--obsidian=<driver>` picks Obsidian's; Basalt's is always the web build on `basalt-server`, driven with Playwright through the UI.
 
 - `manual`: prints a numbered checklist per case for a person to do in Obsidian, then waits. Observations are typed in at a prompt. This is how the Oct 13 rename run worked.
-- `cli`: the documented Obsidian CLI (needs the 1.12.7+ installer and the one-time switch in Settings). Only the documented, non-developer commands: never `eval`, any `dev:` command or `devtools`. It works in one vault registered once by hand, `~/parity-vaults/obsidian-fixture` (or `PARITY_OBSIDIAN_VAULT`), which keeps Obsidian's default settings; each case's files are swapped into it, and cases with `settings` are skipped for now. `vault=` comes first on every call. Before any rename, move or delete, the target must resolve inside `~/parity-vaults/`. If the fixture vault isn't registered with Obsidian, the run stops and says so; it never edits Obsidian's config to register one. Output shapes aren't documented, so anything the parser doesn't recognise makes that case skipped.
+- `cli`: the documented Obsidian CLI (needs the 1.12.7+ installer and the one-time switch in Settings > General). Only the documented, non-developer commands: never `eval`, any `dev:` command or `devtools`. It works in one vault registered once by hand, `~/parity-vaults/obsidian-fixture` (or `PARITY_OBSIDIAN_VAULT`). That vault keeps Obsidian's default settings except "Automatically update internal links", which is on, because otherwise a rename waits on a dialog; the run stops if it's off. Each case's files are swapped into it, and cases with `settings` are skipped for now. `vault=` comes first on every call, and before touching anything the driver checks that `vault=` reaches the fixture's own folder. Rename, move and delete targets must resolve inside it. If the fixture vault isn't registered with Obsidian, the run stops and says so; it never edits Obsidian's config to register one.
+
+What the CLI does, as seen on 1.14.4:
+
+- A failed command still exits 0 and prints `Error: ...` (or `Vault not found.`) on stdout. The driver counts that as a failure and skips the case.
+- Every write prints where it ended up (`Created: X`, `Renamed: a -> b`, `Moved: a -> b`), and the driver skips the case when that isn't the step's path. `create` on a path that's taken makes `Name 1.md` instead.
+- `move` won't create a missing folder, so a move into one skips.
+- `delete` follows the vault's delete setting but didn't ask about a note's attachments, so a case about attachment cleanup needs the manual driver.
+- A call that doesn't answer in 30 seconds stops the run. Obsidian is most likely showing a dialog in the fixture window, and a request it already took can still finish once the dialog closes.
+- Output shapes aren't documented. The parsers read what the 1.14.4 CLI prints (JSON, with counts as strings, and `No ... found.` for nothing), and anything else makes the case skipped.
 
 ## Running
 

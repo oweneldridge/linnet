@@ -245,6 +245,8 @@ test("the CLI driver puts vault= first and treats printed errors as failures", (
       assert.throws(() => cliTest.cli("fx", "wordcount"), Skip);
     }
     for (const cmd of ["eval", "devtools", "dev:dom"]) assert.throws(() => cliTest.cli("fx", cmd), /not allowed/);
+    cliTest.expect("Created: New.md\n", "Created: New.md");
+    assert.throws(() => cliTest.expect("Created: New 1.md\n", "Created: New.md"), Skip);
   } finally {
     delete process.env.PARITY_OBSIDIAN_CLI;
     delete process.env.FAKE_OUT;

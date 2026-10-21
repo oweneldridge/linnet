@@ -2,7 +2,7 @@
 // eval, dev:* or devtools. Anything this can't read for certain skips the case
 // instead of guessing.
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, posix } from "node:path";
 import { assertSafeVault, knownObsidianVaults, outlineDepths, Skip } from "../lib.mjs";
@@ -30,7 +30,7 @@ function cli(vault, command, args = {}, flags = []) {
     out = execFileSync(bin(), argv, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] });
   } catch (e) {
     if (e.code === "ETIMEDOUT" || e.signal) {
-      stuck = `obsidian ${command} didn't answer in 30s. Obsidian may be showing a dialog in the ${basename(FIXTURE)} window; close it before rerunning.`;
+      stuck = `obsidian ${command} didn't answer in 30s. Obsidian may be showing a dialog in the ${basename(FIXTURE)} window; close it before rerunning. A request it already took can still finish once the dialog goes.`;
       throw new Error(stuck);
     }
     throw new Skip(`obsidian ${command} failed: ${(e.stderr || e.message || "").toString().trim().slice(0, 300)}`);
@@ -68,7 +68,22 @@ function registeredName() {
     throw new Error(`couldn't ask Obsidian where vault=${vault} is: ${e.message}`);
   }
   if (realOr(at) !== real) throw new Error(`vault=${vault} reaches ${at}, not ${FIXTURE}. Give the fixture a name no other vault has.`);
+  if (!updatesLinks()) throw new Error(`turn on Settings > Files and links > "Automatically update internal links" in ${vault}; without it a rename waits on a dialog.`);
   return vault;
+}
+
+function updatesLinks() {
+  try {
+    return JSON.parse(readFileSync(join(FIXTURE, ".obsidian", "app.json"), "utf8")).alwaysUpdateLinks === true;
+  } catch {
+    return false;
+  }
+}
+
+// Every write says where it ended up; anything else (create on a taken path
+// makes "Name 1.md") means the step didn't do what the case asked.
+function expect(out, want) {
+  if (out.trim() !== want) throw new Skip(`expected "${want}", Obsidian said "${out.trim().slice(0, 200)}"`);
 }
 
 function swapIn(from) {
@@ -212,15 +227,15 @@ export async function run(c, vaultDir, { rawDir } = {}) {
         case "rename": {
           ensureInside(s.path);
           ensureInside(s.to);
-          if (posix.dirname(s.path) === posix.dirname(s.to)) call(vault, "rename", { path: s.path, name: posix.basename(s.to) });
-          else call(vault, "move", { path: s.path, to: s.to });
+          if (posix.dirname(s.path) === posix.dirname(s.to)) expect(call(vault, "rename", { path: s.path, name: posix.basename(s.to) }), `Renamed: ${s.path} -> ${s.to}`);
+          else expect(call(vault, "move", { path: s.path, to: s.to }), `Moved: ${s.path} -> ${s.to}`);
           break;
         }
         case "create":
           ensureInside(s.path);
           // The CLI reads \n and \t in content=; a backslash of its own can't be passed through for certain.
           if (s.content.includes("\\")) throw new Skip("create content with a backslash can't go through the CLI as written");
-          call(vault, "create", { path: s.path, content: s.content.replace(/\n/g, "\\n").replace(/\t/g, "\\t") });
+          expect(call(vault, "create", { path: s.path, content: s.content.replace(/\n/g, "\\n").replace(/\t/g, "\\t") }), `Created: ${s.path}`);
           break;
         case "delete":
           ensureInside(s.path);
@@ -228,8 +243,8 @@ export async function run(c, vaultDir, { rawDir } = {}) {
           break;
         case "command":
           if (!s.id) throw new Skip(`command "${s.name}" has no id; the CLI runs commands by id`);
-          if (s.path) call(vault, "open", { path: s.path });
-          call(vault, "command", { id: s.id });
+          if (s.path) expect(call(vault, "open", { path: s.path }), `Opened: ${s.path}`);
+          expect(call(vault, "command", { id: s.id }), `Executed: ${s.id}`);
           break;
         case "observe":
           observations[s.name] = probe(call, vault, s);
@@ -253,4 +268,4 @@ export async function run(c, vaultDir, { rawDir } = {}) {
   return { observations };
 }
 
-export const _test = { cli, swapIn, splitSources };
+export const _test = { cli, expect, swapIn, splitSources };
