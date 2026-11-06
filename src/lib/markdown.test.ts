@@ -45,7 +45,7 @@ describe("tags", () => {
 });
 
 describe("wikilinkRegex on runs of brackets", () => {
-  const before = () => /(?<!(?:^|[^\\])\\(?:\\\\)*)\[\[(\[*[^[\]|\n]+)(?:\|([^[\]\n]+))?\]\]/g;
+  const before = () => /(?<!(?:^|[^\\])\\(?:\\\\)*)\[\[(\[*[^[\]|\n]+)(?:\|([^[\]\n]*))?\]\]/g;
   const all = (re: RegExp, s: string) => [...s.matchAll(re)].map((m) => [m.index, m[0], m[1], m[2]]);
 
   it("stays linear on a long run", () => {

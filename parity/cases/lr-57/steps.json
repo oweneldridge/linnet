@@ -1,0 +1,101 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A01.md",
+    "to": "É é.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A02.md",
+    "to": "a & b.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A03.md",
+    "to": "a+b.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A04.md",
+    "to": "a,b.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A05.md",
+    "to": "it's.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A06.md",
+    "to": "100%.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A07.md",
+    "to": "a!b.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A08.md",
+    "to": "{y}.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A09.md",
+    "to": "a;b=c.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A10.md",
+    "to": "a~b.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A11.md",
+    "to": "a@b.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A12.md",
+    "to": "(p).md"
+  },
+  {
+    "do": "wait"
+  }
+]

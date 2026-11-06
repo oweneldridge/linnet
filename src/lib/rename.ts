@@ -4,6 +4,7 @@
 import {
   encodeMdPath,
   internalFileHref,
+  internalLinkTarget,
   mdLinkRegexGlobal,
   proseMask,
   targetPathPart,
@@ -28,6 +29,15 @@ const MD_PARTS =
  * link to `a%23b.png`), not a heading. */
 export type LinkMapper = (raw: string, literal?: boolean) => string | null;
 
+/** A Markdown link with no file extension, which names a note. */
+function noteHref(href: string): { path: string; fragment: string } | null {
+  const target = internalLinkTarget(href);
+  if (!target) return null;
+  const hashAt = target.indexOf("#");
+  if (hashAt === 0) return null;
+  return hashAt < 0 ? { path: target, fragment: "" } : { path: target.slice(0, hashAt), fragment: target.slice(hashAt) };
+}
+
 /** Rewrite internal markdown-style links on a single (code-masked) line. */
 function rewriteMdLine(
   original: string,
@@ -48,8 +58,9 @@ function rewriteMdLine(
     let urlToken = yamlUnescape(parts[2], ctx?.quote ?? null);
     const angled = urlToken.startsWith("<") && urlToken.endsWith(">");
     const href = angled ? urlToken.slice(1, -1) : urlToken;
-    const internal = internalFileHref(href);
+    const internal = internalFileHref(href) ?? noteHref(href);
     if (!internal) continue;
+    const hasExt = /\.[a-z0-9]{1,10}$/i.test(internal.path);
     // A file name with # can only be a markdown link's (as %23); no note can
     // be linked by such a name.
     const literal = internal.path.includes("#");
@@ -57,7 +68,8 @@ function rewriteMdLine(
     const newPathPart = literal ? mapTarget(internal.path, true) : mapTarget(internal.path + internal.fragment);
     if (newPathPart === null) continue;
     // Note targets come back without `.md`; attachment targets keep their extension.
-    const newPath = /\.md$/i.test(internal.path) ? `${newPathPart}.md` : newPathPart;
+    // A note link written without one gets one when it's rewritten.
+    const newPath = !hasExt || /\.md$/i.test(internal.path) ? `${newPathPart}.md` : newPathPart;
     // An angled link stays angled, with the raw path, as Obsidian keeps it,
     // when that path reads back as itself (no `#` in the name, no `%XX`).
     const raw = newPath + internal.fragment;

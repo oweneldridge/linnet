@@ -13,7 +13,7 @@ import { htmlBlockRanges } from "./htmlBlocks";
 import { keepsEmphasis, mentionLinesFor, mentionRegex } from "./linkify";
 import { quoteMarkOffsets } from "./render";
 import {
-  internalMdHref,
+  internalLinkTarget,
   mdLinkRegexGlobal,
   normalizeName,
   parseMarkdownLink,
@@ -103,8 +103,6 @@ function extractLinks(lines: string[], prose: boolean[]): LinkOccurrence[] {
       let rawTarget = yamlUnescape(m[1].trim(), ctx.quote);
       // A table-escaped `[[Note\|alias]]`: the backslash isn't part of the name.
       if (m[2] !== undefined && rawTarget.endsWith("\\")) rawTarget = rawTarget.slice(0, -1).trimEnd();
-      const pathPart = targetPathPart(rawTarget);
-      if (!pathPart) continue; // [[#heading]] self-ref
       out.push({ rawTarget, line: i + 1, snippet: lines[i].trim(), embed: line[m.index - 1] === "!" });
     }
     // Markdown-style internal links: [text](Note.md), [t](folder/My%20Note.md#H)
@@ -116,9 +114,8 @@ function extractLinks(lines: string[], prose: boolean[]): LinkOccurrence[] {
       if (!ctx.ok) continue;
       const parsed = parseMarkdownLink(m[0]);
       if (!parsed) continue;
-      const internal = internalMdHref(yamlUnescape(parsed.href, ctx.quote));
-      if (!internal) continue;
-      const rawTarget = internal.path + internal.fragment;
+      const rawTarget = internalLinkTarget(yamlUnescape(parsed.href, ctx.quote));
+      if (!rawTarget) continue;
       out.push({ rawTarget, line: i + 1, snippet: lines[i].trim() });
     }
   }
@@ -471,10 +468,12 @@ export class VaultIndex {
 
   /**
    * Resolve a raw wikilink target (from `sourcePath`) to a concrete note path,
-   * or null if no such note exists, the way Obsidian does (see linkpath.ts):
+   * or null if no such note exists (see linkpath.ts):
    * bare `[[Note]]`, `[[folder/Note]]`, `[[/Note]]`, `[[./N]]`/`[[../N]]`.
    */
   resolve(rawTarget: string, sourcePath: string): string | null {
+    // [[#Heading]] and [[#^block]] link to the note they're in.
+    if (rawTarget.startsWith("#")) return this.meta.has(sourcePath) ? sourcePath : null;
     return this.resolveFromRel(rawTarget, this.meta.get(sourcePath)?.rel ?? null);
   }
 
@@ -532,7 +531,7 @@ export class VaultIndex {
         const to = target ? this.meta.get(target)?.rel : other?.(o.rawTarget, from);
         if (to) found[to] = (found[to] ?? 0) + 1;
         else if (other) {
-          const name = targetPathPart(o.rawTarget).trim();
+          const name = targetPathPart(o.rawTarget).trim().replace(/\.md$/i, "");
           missing[name] = (missing[name] ?? 0) + 1;
         }
       }

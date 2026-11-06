@@ -14,7 +14,7 @@ import { RefScan } from "./mdLinear";
 export function wikilinkRegex(): RegExp {
   // A match can't start two brackets into a run: one from a bracket earlier
   // would have matched first, and trying every start makes a long run quadratic.
-  return /(?<!(?:^|[^\\])\\(?:\\\\)*)(?<!\[\[)\[\[(\[*[^[\]|\n]+)(?:\|([^[\]\n]+))?\]\]/g;
+  return /(?<!(?:^|[^\\])\\(?:\\\\)*)(?<!\[\[)\[\[(\[*[^[\]|\n]+)(?:\|([^[\]\n]*))?\]\]/g;
 }
 
 /**
@@ -790,11 +790,7 @@ export function mdImageTarget(href: string): string {
   }
 }
 
-/** Percent-encode a vault path for a markdown href the way Obsidian does:
- * spaces and parens encoded, slashes kept. */
+/** A vault path as a Markdown link destination. Only what would end or change the destination is escaped. */
 export function encodeMdPath(path: string): string {
-  return path
-    .split("/")
-    .map((seg) => encodeURIComponent(seg).replace(/\(/g, "%28").replace(/\)/g, "%29"))
-    .join("/");
+  return path.replace(/[\s%#?<>\\[\]^`{|}"]/g, encodeURIComponent);
 }
