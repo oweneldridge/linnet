@@ -1,0 +1,6 @@
+---
+aliases:
+  - "[[Target]]"
+cssclasses:
+  - "[[Target]]"
+---

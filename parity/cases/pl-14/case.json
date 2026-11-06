@@ -1,0 +1,9 @@
+{
+  "title": "Rename with an unquoted link and a link with subpath and display text",
+  "source": "https://help.obsidian.md/properties",
+  "obsidian": "1.14",
+  "tags": [
+    "property-link-scope",
+    "cli"
+  ]
+}
