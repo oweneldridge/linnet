@@ -1,0 +1,9 @@
+{
+  "title": "Escaped pipes in table cells",
+  "source": "https://help.obsidian.md/advanced-syntax",
+  "obsidian": "1.14",
+  "tags": [
+    "table-end-rules",
+    "manual"
+  ]
+}

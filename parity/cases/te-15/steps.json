@@ -1,0 +1,17 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "t",
+    "what": "reading-text",
+    "path": "t.md"
+  },
+  {
+    "do": "observe",
+    "name": "crlf",
+    "what": "reading-text",
+    "path": "crlf.md"
+  }
+]

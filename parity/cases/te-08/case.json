@@ -1,0 +1,9 @@
+{
+  "title": "Data rows with too few or too many cells",
+  "source": "https://github.github.com/gfm/#tables-extension-",
+  "obsidian": "1.14",
+  "tags": [
+    "table-end-rules",
+    "manual"
+  ]
+}

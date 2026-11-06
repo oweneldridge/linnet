@@ -1,0 +1,53 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "t-heading",
+    "what": "reading-text",
+    "path": "t-heading.md"
+  },
+  {
+    "do": "observe",
+    "name": "t-quote",
+    "what": "reading-text",
+    "path": "t-quote.md"
+  },
+  {
+    "do": "observe",
+    "name": "t-bullet",
+    "what": "reading-text",
+    "path": "t-bullet.md"
+  },
+  {
+    "do": "observe",
+    "name": "t-ordered",
+    "what": "reading-text",
+    "path": "t-ordered.md"
+  },
+  {
+    "do": "observe",
+    "name": "t-fence",
+    "what": "reading-text",
+    "path": "t-fence.md"
+  },
+  {
+    "do": "observe",
+    "name": "t-rule",
+    "what": "reading-text",
+    "path": "t-rule.md"
+  },
+  {
+    "do": "observe",
+    "name": "t-html",
+    "what": "reading-text",
+    "path": "t-html.md"
+  },
+  {
+    "do": "observe",
+    "name": "t-heading-outline",
+    "what": "outline",
+    "path": "t-heading.md"
+  }
+]
