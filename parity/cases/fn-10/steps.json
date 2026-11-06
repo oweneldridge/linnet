@@ -1,0 +1,17 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "reading",
+    "what": "reading-text",
+    "path": "n.md"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks",
+    "what": "backlinks",
+    "path": "Other.md"
+  }
+]
