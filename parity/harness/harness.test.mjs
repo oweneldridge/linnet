@@ -422,6 +422,38 @@ test("a write with a lost reply counts if the disk shows it landed, and stops th
   }
 });
 
+test("one lost answer costs a case, and two in a row stop the run", async () => {
+  const dir = tmp();
+  const bin = join(dir, "obsidian");
+  writeFileSync(bin, `#!${process.execPath}\nsetTimeout(() => {}, 8000);\n`, { mode: 0o755 });
+  process.env.PARITY_OBSIDIAN_CLI = bin;
+  process.env.PARITY_OBSIDIAN_TIMEOUT_MS = "1500";
+  const quiet = process.stderr.write;
+  process.stderr.write = () => true;
+  let reloads = 0;
+  const reloadWindow = async () => void reloads++;
+  const stall = () => assert.throws(() => cliTest.cli("fx", "command", { id: "x" }), /didn't answer/);
+  try {
+    await cliTest.afterStall("fx", reloadWindow);
+    assert.equal(reloads, 0, "nothing stalled, so nothing to reload");
+    stall();
+    await cliTest.afterStall("fx", reloadWindow);
+    assert.equal(reloads, 1);
+    assert.equal(cliTest.stuckNow(), null, "the next case should run");
+    stall();
+    await cliTest.afterStall("fx", reloadWindow);
+    assert.equal(reloads, 1);
+    assert.match(cliTest.stuckNow(), /didn't answer/, "two in a row should stop the run");
+  } finally {
+    process.stderr.write = quiet;
+    cliTest.unstick();
+    cliTest.resetStalls();
+    delete process.env.PARITY_OBSIDIAN_CLI;
+    delete process.env.PARITY_OBSIDIAN_TIMEOUT_MS;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a client that ignores SIGTERM can't hold the run forever", () => {
   const dir = tmp();
   const bin = join(dir, "obsidian");

@@ -25,9 +25,10 @@ const FAILED = /^(Error: |Vault not found\.)/;
 const NONE = /^No [a-z ]+ found\.$/;
 let stuck = null;
 let freshWindow = false;
+let stalls = 0;
 
-// A client sometimes never gets its answer while later ones do. Asking again is safe for a read.
-const READS = new Set(["files", "tags", "unresolved", "links", "backlinks", "outline", "search", "wordcount", "vault", "commands"]);
+// A client sometimes never gets its answer while later ones do. Asking again is safe for these.
+const READS = new Set(["files", "tags", "unresolved", "links", "backlinks", "outline", "search", "wordcount", "vault", "commands", "open"]);
 
 export function cli(vault, command, args = {}, flags = []) {
   if (NEVER.test(command)) throw new Error(`not allowed: ${command}`);
@@ -177,7 +178,7 @@ export async function steady(read, { hold = 1000, every = 250, wait = sleep, now
  * A write's reply can be lost like a read's, but it can't safely be sent again,
  * so the disk says whether it landed. Only a write that hasn't landed stops the run.
  */
-async function write(send, landed, check, { wait = sleep, now = Date.now, grace = 10_000 } = {}) {
+export async function write(send, landed, check, { wait = sleep, now = Date.now, grace = 10_000 } = {}) {
   let out;
   try {
     out = send();
@@ -195,6 +196,18 @@ async function write(send, landed, check, { wait = sleep, now = Date.now, grace 
     }
   }
   check(out);
+}
+
+/**
+ * A lost answer to a write the disk can't vouch for costs that case, which writes
+ * no golden. A reload clears what it can and the next case starts clean. Two in a
+ * row, or a reload that doesn't answer, is more than a lost reply, so the run stops.
+ */
+async function afterStall(vault, reloadWindow = reload) {
+  if (!stuck || ++stalls > 1) return;
+  process.stderr.write(`${stuck}\nReloading, and going on with the next case.\n`);
+  stuck = null;
+  await reloadWindow(vault);
 }
 
 /** Reloads the fixture's window and waits until it answers. */
@@ -368,7 +381,12 @@ export async function runCase(c, vaultDir, { rawDir } = {}, ui = null) {
   }
   await ui?.before(c, vault);
   try {
-    return await steps_(c, vaultDir, rawDir, ui, vault);
+    const out = await steps_(c, vaultDir, rawDir, ui, vault);
+    stalls = 0;
+    return out;
+  } catch (e) {
+    await afterStall(vault);
+    throw e;
   } finally {
     await ui?.after(c, vault);
   }
@@ -443,4 +461,4 @@ async function steps_(c, vaultDir, rawDir, ui, vault) {
   return { observations };
 }
 
-export const _test = { cli, write, expect, swapIn, splitSources, settleIndex, markFor, settleVault, steady, fixtureHash, unstick: () => void (stuck = null) };
+export const _test = { cli, write, afterStall, stuckNow: () => stuck, resetStalls: () => void (stalls = 0), expect, swapIn, splitSources, settleIndex, markFor, settleVault, steady, fixtureHash, unstick: () => void (stuck = null) };
