@@ -1,0 +1,22 @@
+{
+  "unresolved-before": [
+    [
+      "Docs/Note.md",
+      "Docs/Missing"
+    ],
+    [
+      "Docs/Note.md",
+      "Missing"
+    ]
+  ],
+  "unresolved-after": [
+    [
+      "Other/Note.md",
+      "Docs/Missing"
+    ],
+    [
+      "Other/Note.md",
+      "Missing"
+    ]
+  ]
+}
