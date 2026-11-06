@@ -26,6 +26,8 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         run: npm test
+      - name: Parity harness tests
+        run: npm run test:parity
 
   e2e:
     name: E2E (full-app UI, mocked backend)
