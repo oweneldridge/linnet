@@ -1,6 +1,12 @@
 [
   {
     "do": "observe",
+    "name": "first",
+    "what": "reading-text",
+    "path": "first.md"
+  },
+  {
+    "do": "observe",
     "name": "t-hdr3",
     "what": "reading-text",
     "path": "t-hdr3.md"

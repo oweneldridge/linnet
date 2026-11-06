@@ -1,6 +1,12 @@
 [
   {
     "do": "observe",
+    "name": "first",
+    "what": "reading-text",
+    "path": "first.md"
+  },
+  {
+    "do": "observe",
     "name": "N01",
     "what": "reading-text",
     "path": "N01.md"
