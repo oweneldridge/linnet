@@ -1,0 +1,23 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "words",
+    "what": "words",
+    "path": "Note.md"
+  },
+  {
+    "do": "observe",
+    "name": "tags",
+    "what": "tags",
+    "path": "Note.md"
+  },
+  {
+    "do": "observe",
+    "name": "search",
+    "what": "search",
+    "query": "two"
+  }
+]

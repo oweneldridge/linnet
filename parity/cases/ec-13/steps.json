@@ -1,0 +1,62 @@
+[
+  {
+    "do": "observe",
+    "name": "N01",
+    "what": "reading-text",
+    "path": "N01.md"
+  },
+  {
+    "do": "observe",
+    "name": "N01-words",
+    "what": "words",
+    "path": "N01.md"
+  },
+  {
+    "do": "observe",
+    "name": "N02",
+    "what": "reading-text",
+    "path": "N02.md"
+  },
+  {
+    "do": "observe",
+    "name": "N02-words",
+    "what": "words",
+    "path": "N02.md"
+  },
+  {
+    "do": "observe",
+    "name": "N03",
+    "what": "reading-text",
+    "path": "N03.md"
+  },
+  {
+    "do": "observe",
+    "name": "N03-words",
+    "what": "words",
+    "path": "N03.md"
+  },
+  {
+    "do": "observe",
+    "name": "N04",
+    "what": "reading-text",
+    "path": "N04.md"
+  },
+  {
+    "do": "observe",
+    "name": "N04-words",
+    "what": "words",
+    "path": "N04.md"
+  },
+  {
+    "do": "observe",
+    "name": "N05",
+    "what": "reading-text",
+    "path": "N05.md"
+  },
+  {
+    "do": "observe",
+    "name": "N05-words",
+    "what": "words",
+    "path": "N05.md"
+  }
+]

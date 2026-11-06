@@ -1,0 +1,9 @@
+{
+  "title": "Backslash before non-punctuation and at line end",
+  "source": "https://help.obsidian.md/syntax",
+  "obsidian": "1.14",
+  "tags": [
+    "escape-comment-display",
+    "manual"
+  ]
+}

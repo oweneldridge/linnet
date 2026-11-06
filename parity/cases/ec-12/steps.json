@@ -1,0 +1,17 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "reading",
+    "what": "reading-text",
+    "path": "Note.md"
+  },
+  {
+    "do": "observe",
+    "name": "outline",
+    "what": "outline",
+    "path": "Note.md"
+  }
+]
