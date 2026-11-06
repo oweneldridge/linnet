@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { targetPathPart } from "./markdown";
+import { rewriteLinks } from "./rename";
 import { parseCanvas, serializeCanvas, canvasBounds, canvasColor, canvasText, rewriteCanvasFileRefs, withGroupContents, orderGroups, passInGroups, movePassNodes, pushHistory, stepHistory, CANVAS_HISTORY_LIMIT, type CanvasData, type CanvasNode } from "./canvas";
 
 describe("serializeCanvas", () => {
@@ -208,61 +211,6 @@ describe("canvasBounds / canvasColor", () => {
   });
 });
 
-describe("rewriteCanvasFileRefs", () => {
-  it("fixes links in text cards too, when given a fixer", () => {
-    const canvas = JSON.stringify({ nodes: [{ id: "t", type: "text", text: "see [[Old]]", x: 0, y: 0, width: 1, height: 1 }], edges: [] });
-    const fix = (t: string) => (t.includes("[[Old]]") ? t.replace("[[Old]]", "[[New]]") : null);
-    expect(JSON.parse(rewriteCanvasFileRefs(canvas, new Map([["Old.md", "New.md"]]), fix)!).nodes[0].text).toBe("see [[New]]");
-    expect(rewriteCanvasFileRefs(canvas, new Map([["Old.md", "New.md"]]))).toBeNull();
-  });
-  const canvas = JSON.stringify({
-    nodes: [
-      { id: "a", type: "file", file: "Notes/Old.md", x: 0, y: 0, width: 200, height: 100 },
-      { id: "b", type: "file", file: "Notes/Old.md", subpath: "#Heading", x: 0, y: 0, width: 200, height: 100 },
-      { id: "c", type: "text", text: "hi", x: 0, y: 0, width: 100, height: 60 },
-      { id: "d", type: "file", file: "Other.md", x: 0, y: 0, width: 100, height: 60 },
-    ],
-    edges: [],
-  });
-  it("remaps matching file nodes and preserves subpath + other nodes", () => {
-    const out = rewriteCanvasFileRefs(canvas, new Map([["Notes/Old.md", "Archive/New.md"]]));
-    expect(out).not.toBeNull();
-    const d = parseCanvas(out!)!;
-    const files = d.nodes.filter((n) => n.type === "file");
-    expect(files.map((n) => (n as { file: string }).file)).toEqual(["Archive/New.md", "Archive/New.md", "Other.md"]);
-    expect((files[1] as { subpath?: string }).subpath).toBe("#Heading"); // subpath kept
-  });
-  it("returns null when nothing matches", () => {
-    expect(rewriteCanvasFileRefs(canvas, new Map([["Nope.md", "X.md"]]))).toBeNull();
-    expect(rewriteCanvasFileRefs("not json", new Map([["a", "b"]]))).toBeNull();
-  });
-  it("matches case-insensitively as a fallback (case-only divergence)", () => {
-    const c = JSON.stringify({ nodes: [{ id: "a", type: "file", file: "notes/old.md", x: 0, y: 0, width: 1, height: 1 }], edges: [] });
-    const out = rewriteCanvasFileRefs(c, new Map([["Notes/Old.md", "Notes/New.md"]]));
-    expect(out).not.toBeNull();
-    expect(parseCanvas(out!)!.nodes.filter((n) => n.type === "file").map((n) => (n as { file: string }).file)).toEqual(["Notes/New.md"]);
-  });
-});
-
-describe("rewriteCanvasFileRefs — minimal, non-destructive", () => {
-  it("preserves fractional geometry and unmodeled fields (no rounding / loss)", () => {
-    const raw = JSON.stringify({
-      nodes: [
-        { id: "a", type: "file", file: "Old.md", x: 10.7, y: -3.2, width: 200.9, height: 100.1, styleAttributes: { z: 1 } },
-      ],
-      edges: [],
-      metadata: { custom: true },
-    });
-    const out = rewriteCanvasFileRefs(raw, new Map([["Old.md", "New.md"]]))!;
-    const o = JSON.parse(out);
-    expect(o.nodes[0].file).toBe("New.md");
-    expect(o.nodes[0].x).toBe(10.7); // NOT rounded
-    expect(o.nodes[0].height).toBe(100.1);
-    expect(o.nodes[0].styleAttributes).toEqual({ z: 1 }); // unmodeled field kept
-    expect(o.metadata).toEqual({ custom: true }); // top-level unmodeled key kept
-  });
-});
-
 describe("empty text cards", () => {
   it("keep their required text key, so they reload as cards", () => {
     const data = parseCanvas(JSON.stringify({ nodes: [{ id: "a", type: "text", text: "", x: 0, y: 0, width: 100, height: 50 }], edges: [] }))!;
@@ -450,5 +398,48 @@ describe("canvas undo history", () => {
     stepHistory(h, at(2), "undo");
     stepHistory(h, at(2), "redo");
     expect(h).toEqual({ past: [at(0)], future: [at(5)] });
+  });
+});
+
+describe("rewriteCanvasFileRefs, from recorded cases", () => {
+  const toRenamed = (raw: string) => (targetPathPart(raw).replace(/\.md$/i, "") === "Target" ? "Renamed" : null);
+  const fix = (t: string) => rewriteLinks(t, toRenamed);
+  const renamed = new Map([["Target.md", "Renamed.md"]]);
+  const golden = (id: string, file: string) => ({
+    before: readFileSync(`parity/cases/${id}/vault/${file}`, "utf8"),
+    after: readFileSync(`parity/goldens/${id}/vault/${file}`, "utf8"),
+  });
+
+  it.each<[string, string, Map<string, string>, ((t: string) => string | null) | undefined]>([
+    ["ct-01", "Board.canvas", renamed, fix],
+    ["ct-02", "Board.canvas", renamed, fix],
+    ["ct-03", "Board.canvas", new Map([["Target.md", "Sub/Target.md"]]), () => null],
+    ["ct-04", "Board.canvas", renamed, fix],
+    ["ct-05", "Board.canvas", renamed, fix],
+    ["ct-06", "Board.canvas", renamed, undefined],
+    ["ct-07", "Board.canvas", renamed, fix],
+    ["ct-08", "Board.canvas", renamed, fix],
+    ["ct-09", "Board.canvas", new Map([["img.png", "img2.png"], ...renamed]), fix],
+    ["ct-10", "Board.canvas", renamed, fix],
+    ["ct-11", "Board.canvas", renamed, fix],
+    ["ct-12", "A/Board.canvas", new Map([["A/Target.md", "A/Renamed.md"]]), fix],
+  ])("%s", (id, file, map, fixText) => {
+    const { before, after } = golden(id, file);
+    expect(rewriteCanvasFileRefs(before, map, fixText) ?? before).toBe(after);
+  });
+
+  it("returns null when nothing changes, and for text that isn't a canvas", () => {
+    const canvas = '{"nodes":[{"id":"a","type":"file","file":"Other.md"}],"edges":[]}';
+    expect(rewriteCanvasFileRefs(canvas, renamed)).toBeNull();
+    expect(rewriteCanvasFileRefs("not json", renamed)).toBeNull();
+    expect(rewriteCanvasFileRefs("[]", renamed)).toBeNull();
+    expect(rewriteCanvasFileRefs('{"edges":[]}', renamed)).toBeNull();
+  });
+
+  it("leaves a text card alone with no fixer, and a fixer that changes nothing", () => {
+    const canvas = '{"nodes":[{"id":"a","type":"text","text":"[[Target]]"}],"edges":[]}';
+    expect(rewriteCanvasFileRefs(canvas, renamed)).toBeNull();
+    expect(rewriteCanvasFileRefs(canvas, renamed, () => "[[Target]]")).toBeNull();
+    expect(rewriteCanvasFileRefs(canvas, renamed, () => null)).toBeNull();
   });
 });

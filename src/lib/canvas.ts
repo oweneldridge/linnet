@@ -176,51 +176,47 @@ function end(v: unknown): End | undefined {
   return v === "none" || v === "arrow" ? v : undefined;
 }
 
-/** Rewrite `file:` references in a canvas's file-nodes using `relMap`
- * (oldRel → newRel), for keeping canvas embeds pointing at a renamed/moved
- * note. This is a MINIMAL edit of the raw JSON: it changes only matched `file`
- * fields and re-stringifies, so it never rounds geometry or drops fields the
- * canvas modeler doesn't understand (unlike serializeCanvas). Returns the new
- * JSON, or null if nothing changed / the JSON is unparseable. A file-node's
- * subpath lives in a separate field, so `Note.md#heading` embeds keep it.
- * With `fixText`, each text card's text goes through it too. */
+/**
+ * A canvas with its file references moved and its text cards fixed, laid out by
+ * canvasText, or null if nothing changed or the text isn't a canvas. A file
+ * node's `file` and a group's `background` follow `relMap`, and `fixText`
+ * fixes a text card. Labels, URLs and unknown fields stay as they are.
+ */
 export function rewriteCanvasFileRefs(
   json: string,
   relMap: Map<string, string>,
   fixText?: (text: string) => string | null,
 ): string | null {
-  let data: unknown;
+  let top: unknown;
   try {
-    data = JSON.parse(json);
+    top = JSON.parse(json);
   } catch {
     return null;
   }
-  if (!data || typeof data !== "object" || !Array.isArray((data as { nodes?: unknown }).nodes)) return null;
-  // Exact match first; then a case-insensitive fallback so an embed authored
-  // with different casing (cross-platform sync, a prior case-only rename) still
-  // retargets on a case-insensitive vault — matching how the app resolves links.
-  const lower = new Map([...relMap].map(([k, v]) => [k.toLowerCase(), v]));
+  if (!isBox(top) || Array.isArray(top)) return null;
+  const canvas = top as Record<string, unknown>;
+  if (!Array.isArray(canvas.nodes)) return null;
   let changed = false;
-  for (const n of (data as { nodes: unknown[] }).nodes) {
-    if (!n || typeof n !== "object") continue;
-    const node = n as { type?: unknown; file?: unknown; text?: unknown };
-    // A text card's links, as Obsidian fixes them on a rename.
-    if (node.type === "text" && typeof node.text === "string" && fixText) {
-      const text = fixText(node.text);
-      if (text !== null && text !== node.text) {
-        node.text = text;
+  for (const node of canvas.nodes as unknown[]) {
+    if (!isBox(node)) continue;
+    const n = node as Record<string, unknown>;
+    if (n.type === "text") {
+      const fixed = fixText && typeof n.text === "string" ? fixText(n.text) : null;
+      if (fixed !== null && fixed !== n.text) {
+        n.text = fixed;
         changed = true;
       }
       continue;
     }
-    if (node.type !== "file" || typeof node.file !== "string") continue;
-    const to = relMap.get(node.file) ?? lower.get(node.file.toLowerCase());
-    if (to !== undefined && to !== node.file) {
-      node.file = to;
+    const field = n.type === "file" ? "file" : n.type === "group" ? "background" : null;
+    const from = field ? n[field] : undefined;
+    const to = field && typeof from === "string" ? relMap.get(from) : undefined;
+    if (field && to !== undefined) {
+      n[field] = to;
       changed = true;
     }
   }
-  return changed ? canvasText(data as Record<string, unknown>) : null;
+  return changed ? canvasText(canvas) : null;
 }
 
 /** Parse JSON Canvas text. Returns null only if the JSON itself is unparseable;
