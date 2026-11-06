@@ -2,7 +2,7 @@
 // the app: it edits OTHER notes' content, so every preserved detail matters.
 import { describe, expect, it } from "vitest";
 import { linkTargetFor, linkTargetForFormat, relativeLinkTarget, rewriteLinks } from "./rename";
-import { internalFileHref, targetPathPart, yamlValueLines } from "./markdown";
+import { internalFileHref, targetPathPart, yamlEscape, yamlUnescape, yamlValueLines } from "./markdown";
 import { VaultIndex } from "./vaultIndex";
 import type { VaultNote } from "./vault";
 
@@ -278,7 +278,7 @@ describe("block scalars in properties", () => {
   ].join("\n");
 
   it("marks only lines that can hold a property value", () => {
-    expect(yamlValueLines(note.split("\n"))).toEqual([false, true, false, false, false, true, true, false, true, false, false]);
+    expect(yamlValueLines(note.split("\n"))).toEqual([false, false, false, false, false, false, false, false, true, false, false]);
   });
 
   it("rewrites the property link but not the block scalar text", () => {
@@ -313,10 +313,65 @@ describe("block scalar detection edge cases", () => {
       '    "[[A]]"',
       "---",
     ];
-    expect(yamlValueLines(lines)).toEqual([false, true, true, true, true, false, true, true, false, false]);
+    expect(yamlValueLines(lines)).toEqual([false, false, true, false, false, false, true, false, false, false]);
     const out = rewriteLinks(lines.join("\n"), renameMap("A", "B"))!;
     expect(out).toContain('  - "[[B]]"');
     expect(out).toContain('    up: "[[B]]"');
     expect(out).toContain('    "[[A]]"\n---');
+  });
+});
+
+describe("property links, from recorded cases", () => {
+  const backlinks = (src: string) => {
+    const idx = new VaultIndex();
+    idx.build([
+      { path: "/v/Src.md", rel: "Src.md", name: "Src", content: src },
+      { path: "/v/Target.md", rel: "Target.md", name: "Target", content: "x" },
+    ]);
+    return idx.linkCounts().resolved["Src.md"]?.["Target.md"] ?? 0;
+  };
+
+  it.each([
+    ["pl-01 a quoted link", '---\nlink: "[[Target]]"\n---', 1],
+    ["pl-02 an unquoted link", "---\nlink: [[Target]]\n---", 0],
+    ["pl-03 double and single quotes in a list", "---\nl:\n  - \"[[Target]]\"\n  - '[[Target]]'\n---", 2],
+    ["pl-04 unquoted in a list, quoted in a flow list", '---\nblock:\n  - [[Target]]\nflow: ["[[Target]]", [[Target]]]\n---', 1],
+    ["pl-05 links in a longer value", '---\ndesc: "see [[Target]] and [[Target]] again"\n---', 0],
+    ["pl-06 display text and subpaths", '---\nshown: "[[Target|T]]"\nheading: "[[Target#H]]"\nblock: "[[Target#^b]]"\n---', 3],
+    ["pl-07 Markdown link counts, embed and URL don't", '---\nmd: "[t](Target.md)"\nembed: "![[Target]]"\nurl: https://example.com\n---', 1],
+    ["pl-08 nested YAML", '---\nmeta:\n  up: "[[Target]]"\n  more:\n    - "[[Target]]"\nrows:\n  - id: "[[Target]]"\n---', 3],
+    ["pl-10 block and multi-line scalars", "---\ndesc: |\n  see [[Target]]\ndesc2: >\n  see [[Target]]\nplain: see\n  [[Target]]\n---", 0],
+    ["pl-11 reserved properties", '---\naliases:\n  - "[[Target]]"\ncssclasses:\n  - "[[Target]]"\n---', 2],
+    ["a quoted link in a comment", '---\n# "[[Target]]"\nk: 1 # "[[Target]]"\n---', 0],
+    ["a quoted link in a block scalar", '---\nd: |\n  "[[Target]]"\ne: 1\n---', 0],
+    ["a quoted link in plain text", '---\nd: a "[[Target]]"\n---', 0],
+    ["a plain continuation line", '---\nd: a\n  "[[Target]]"\n---', 0],
+    ["a multi-line flow list", '---\nd: [\n  "[[Target]]",\n  "[[Target]]"\n]\n---', 2],
+    ["a key named with a link", '---\n"[[Target]]": 1\n---', 0],
+    ["a value after a block scalar", '---\nd: |\n  text\ne: "[[Target]]"\n---', 1],
+    ["a property outside the frontmatter", 'k: "x"\n---\nl: y\n---', 0],
+  ])("%s", (_name, src, count) => {
+    expect(backlinks(src)).toBe(count);
+  });
+
+  it("pl-13 rewrites a quoted link, list item and nested value on rename", () => {
+    const src = '---\nlink: "[[Target]]"\nlist:\n  - "[[Target]]"\nmeta:\n  up: "[[Target]]"\n---';
+    expect(rewriteLinks(src, (t) => (t === "Target" ? "Renamed" : null))).toBe(
+      '---\nlink: "[[Renamed]]"\nlist:\n  - "[[Renamed]]"\nmeta:\n  up: "[[Renamed]]"\n---',
+    );
+  });
+
+  it("pl-14 rewrites a link with a subpath and display text", () => {
+    expect(rewriteLinks('---\nl2: "[[Target#H|shown]]"\n---', renameMap("Target", "Renamed"))).toBe(
+      '---\nl2: "[[Renamed#H|shown]]"\n---',
+    );
+  });
+
+  it("escapes a new target for its quote", () => {
+    expect(yamlEscape('a"b\\c', '"')).toBe('a\\"b\\\\c');
+    expect(yamlEscape("it's", "'")).toBe("it''s");
+    expect(yamlUnescape('a\\"b\\\\c', '"')).toBe('a"b\\c');
+    expect(yamlUnescape("it''s", "'")).toBe("it's");
+    expect(yamlEscape("a'b", null)).toBe("a'b");
   });
 });

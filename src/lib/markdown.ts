@@ -498,83 +498,142 @@ export function frontmatterEnd(lines: string[]): number {
   return -1;
 }
 
-/** Per-line mask of frontmatter lines that can hold a property link: inside
- * the block, but not the text of a `|` or `>` block scalar, which is one
- * multi-line string and never a link. */
+const QUOTE_OPENS_AFTER = /(?:^|[\s[{,])$/;
+
+/** Where the quoted scalar opening at `from` closes, or -1 if it doesn't close on this line. */
+function quoteEnd(line: string, from: number): number {
+  const q = line[from];
+  for (let i = from + 1; i < line.length; i++) {
+    if (q === '"' && line[i] === "\\") i++;
+    else if (line[i] === q) {
+      if (q === "'" && line[i + 1] === "'") i++;
+      else return i;
+    }
+  }
+  return -1;
+}
+
+/** Whether a quote at `at` opens a scalar: not in a comment, another scalar or plain text. */
+function opensScalar(line: string, at: number): boolean {
+  let i = 0;
+  while (i < at) {
+    const c = line[i];
+    if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) return false;
+    if ((c === '"' || c === "'") && QUOTE_OPENS_AFTER.test(line.slice(0, i))) {
+      const end = quoteEnd(line, i);
+      if (end < 0 || end >= at) return false;
+      i = end + 1;
+    } else i++;
+  }
+  return QUOTE_OPENS_AFTER.test(line.slice(0, at));
+}
+
+/**
+ * What follows a line's dashes and key, with its column and the column that
+ * further lines of the value must be indented past. Null for a comment or a blank line.
+ */
+function yamlLineValue(line: string): { value: string; at: number; parent: number } | null {
+  const end = line.trimEnd();
+  const start = end.length - end.trimStart().length;
+  if (start === end.length || end[start] === "#") return null;
+  let at = start;
+  let parent = start;
+  for (;;) {
+    const dash = /^-(?:\s+|$)/.exec(end.slice(at));
+    if (!dash) break;
+    parent = at;
+    at += dash[0].length;
+  }
+  const key = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#[{][^#]*?)\s*:(?:\s+|$)/.exec(end.slice(at));
+  if (key) {
+    parent = at;
+    at += key[0].length;
+  }
+  return { value: end.slice(at), at, parent };
+}
+
+/** How deep `line` leaves an open flow list or map, starting from `depth`. */
+function flowDepth(line: string, depth: number): number {
+  let d = depth;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) break;
+    if (c === '"' || c === "'") {
+      const end = quoteEnd(line, i);
+      if (end < 0) break;
+      i = end;
+    } else if (c === "[" || c === "{") d++;
+    else if (c === "]" || c === "}") d--;
+  }
+  return Math.max(d, 0);
+}
+
+/**
+ * For each line of a note, whether it can hold a link as a property value. That
+ * means a frontmatter line with a quoted scalar or a flow list on it. Comments,
+ * block scalars and plain text, including its continuation lines, can't.
+ */
 export function yamlValueLines(lines: string[]): boolean[] {
-  const mask = new Array<boolean>(lines.length).fill(false);
+  const out = lines.map(() => false);
   const end = frontmatterEnd(lines);
-  let block = -1; // column the block scalar's text must be indented past, or -1
+  let textIndent = -1;
+  let flow = 0;
+  let openQuote = false;
   for (let i = 1; i < end; i++) {
     const line = lines[i];
+    if (flow > 0) {
+      out[i] = true;
+      flow = flowDepth(line, flow);
+      continue;
+    }
+    if (openQuote) {
+      // A quoted scalar over several lines isn't only a link. Skip to where it closes.
+      if (/(?:^|[^\\])"|'/.test(line)) openQuote = false;
+      continue;
+    }
+    const parsed = yamlLineValue(line);
+    if (parsed === null) continue;
     const indent = line.length - line.trimStart().length;
-    if (block !== -1) {
-      if (line.trim() === "" || indent > block) continue;
-      block = -1;
+    if (textIndent >= 0) {
+      if (indent > textIndent) continue;
+      textIndent = -1;
     }
-    mask[i] = true;
-    // The value part, without a trailing comment (a `#` outside quotes).
-    let cut = line.length;
-    for (let j = 0; j < line.length; j++) {
-      if (line[j] === "#" && (j === 0 || /\s/.test(line[j - 1])) && yamlContextAt(line, j).quote === null) {
-        cut = j;
-        break;
-      }
-    }
-    const value = line.slice(0, cut).trimEnd();
-    if (!/(?::|^\s*-)\s+[|>](?:[+-]?\d?|\d[+-])$/.test(value)) continue;
-    // `key: |` and `- key: |` indent past the key; a bare `- |` past its dash.
-    const lead = /^(\s*)((?:-\s+)*)/.exec(value)!;
-    const rest = value.slice(lead[0].length);
-    block = /^[|>]/.test(rest) && lead[2] ? lead[1].length + lead[2].trimEnd().lastIndexOf("-") : lead[0].length;
+    const first = parsed.value[0];
+    if (first === undefined || first === "#") continue;
+    if (first === '"' || first === "'") {
+      if (quoteEnd(line, parsed.at) < 0) openQuote = true;
+      else out[i] = true;
+    } else if (first === "[" || first === "{") {
+      out[i] = true;
+      flow = flowDepth(parsed.value, 0);
+    } else textIndent = parsed.parent;
   }
-  return mask;
+  return out;
 }
 
-/** YAML scalar context at `pos` on one frontmatter line: the quote style of the
- * scalar it sits in, and whether it's inside a `# comment`. */
-export function yamlContextAt(line: string, pos: number): { quote: '"' | "'" | null; comment: boolean } {
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < pos && i < line.length; i++) {
-    const c = line[i];
-    if (quote === '"') {
-      if (c === "\\") i++;
-      else if (c === '"') quote = null;
-    } else if (quote === "'") {
-      if (c === "'") {
-        if (line[i + 1] === "'") i++;
-        else quote = null;
-      }
-    } else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
-      return { quote: null, comment: true };
-    } else if (c === '"' || c === "'") {
-      // Quotes only open a scalar at the start of a value, not mid-word (it's).
-      const prev = line.slice(0, i).trimEnd().slice(-1);
-      if (prev === "" || prev === ":" || prev === "-" || prev === "[" || prev === "," || prev === "{") quote = c;
-    }
-  }
-  return { quote, comment: false };
-}
-
-/** Whether a link of length `len` at `pos` on a frontmatter line is a property
- * link. Obsidian only treats a string value that is entirely one link as a
- * link, which in YAML means the whole quoted scalar: `key: "[[x]]"` or a quoted
- * list item. Unquoted `key: [[x]]` parses as a nested list and isn't one. */
+/**
+ * Whether the link at `pos`, `len` long, on a line `yamlValueLines` marked is a
+ * property link: it has to be the whole of a quoted value. Gives the quote too.
+ */
 export function yamlLinkAt(line: string, pos: number, len: number): { ok: boolean; quote: '"' | "'" | null } {
-  const { quote, comment } = yamlContextAt(line, pos);
-  const ok = !comment && quote !== null && line[pos - 1] === quote && line[pos + len] === quote;
-  return { ok, quote };
+  const no = { ok: false, quote: null };
+  const q = line[pos - 1];
+  if ((q !== '"' && q !== "'") || line[pos + len] !== q) return no;
+  if (!opensScalar(line, pos - 1)) return no;
+  // A quoted key, or text after the value, means this isn't a whole value.
+  if (!/^\s*(?:$|#|,|\]|\})/.test(line.slice(pos + len + 1))) return no;
+  return { ok: true, quote: q };
 }
 
 export function yamlUnescape(s: string, quote: '"' | "'" | null): string {
-  if (quote === "'") return s.replace(/''/g, "'");
   if (quote === '"') return s.replace(/\\(["\\])/g, "$1");
+  if (quote === "'") return s.replace(/''/g, "'");
   return s;
 }
 
 export function yamlEscape(s: string, quote: '"' | "'" | null): string {
+  if (quote === '"') return s.replace(/["\\]/g, "\\$&");
   if (quote === "'") return s.replace(/'/g, "''");
-  if (quote === '"') return s.replace(/(["\\])/g, "\\$1");
   return s;
 }
 

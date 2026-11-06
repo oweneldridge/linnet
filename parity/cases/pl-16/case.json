@@ -1,0 +1,9 @@
+{
+  "title": "Which quoted and unquoted property forms hold a link",
+  "source": "https://help.obsidian.md/properties",
+  "obsidian": "1.14",
+  "tags": [
+    "property-link-scope",
+    "cli"
+  ]
+}
