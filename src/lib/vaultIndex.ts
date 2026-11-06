@@ -485,10 +485,9 @@ export class VaultIndex {
     if (!p) return null;
     const segments = p.split(/[/\\]/);
     // byName is keyed by extension-less note names; targets may carry .md
-    // (markdown-style links always do, wikilinks occasionally). Strip-first,
-    // unstripped-second matches Obsidian's exact-file-first precedence: a note
-    // literally named "Foo.md" (file Foo.md.md) is keyed as "foo.md" and only
-    // reachable via the unstripped fallback.
+    // (markdown-style links always do, wikilinks occasionally). A note literally
+    // named "Foo.md" (file Foo.md.md) is keyed as "foo.md" and only reachable
+    // through the unstripped fallback.
     const lastSeg = segments[segments.length - 1] ?? "";
     const basename = normalizeName(lastSeg.replace(/\.md$/i, ""));
     // Only REAL filenames satisfy path-anchored/folder-qualified targets;

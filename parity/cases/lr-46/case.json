@@ -1,0 +1,9 @@
+{
+  "title": "Full path that also reads as a path from the source folder",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

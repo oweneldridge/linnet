@@ -1,0 +1,28 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-1",
+    "what": "backlinks",
+    "path": "Foo.md.md"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-2",
+    "what": "backlinks",
+    "path": "Bar.md"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-3",
+    "what": "backlinks",
+    "path": "Bar.md.md"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved",
+    "what": "unresolved"
+  }
+]

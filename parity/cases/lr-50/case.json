@@ -1,0 +1,9 @@
+{
+  "title": "Partial path that stops inside a name",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

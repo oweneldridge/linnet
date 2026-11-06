@@ -1,0 +1,22 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-1",
+    "what": "backlinks",
+    "path": "A/pic.png"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-2",
+    "what": "backlinks",
+    "path": "B/pic.png"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved",
+    "what": "unresolved"
+  }
+]

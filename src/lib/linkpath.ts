@@ -1,11 +1,32 @@
-// A port of Obsidian 1.13's getLinkpathDest, quirks included (plain-string
-// prefix/suffix tests), so links resolve here exactly as they do in Obsidian.
+const fold = (s: string) => s.normalize("NFC").toLowerCase();
 
-const lc = (s: string) => s.replace(/\\/g, "/").normalize("NFC").trim().toLowerCase();
-const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+const depth = (rel: string) => rel.split("/").length;
 
-/** The file `linkpath` points to from `sourceRel`, among `cands` (files sharing
- * its file name). `defaultExt` is retried when the link omits it. */
+function compareRels(a: string, b: string) {
+  return depth(a) - depth(b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+/** A path starting with ./ or ../, as a path from the vault root. Climbing past the root stays there. */
+function fromSourceFolder(path: string, sourceRel: string | null): string {
+  const folders = sourceRel ? fold(sourceRel).split("/").slice(0, -1) : [];
+  let rest = path;
+  for (;;) {
+    if (rest.startsWith("./")) rest = rest.slice(2);
+    else if (rest.startsWith("../")) {
+      folders.pop();
+      rest = rest.slice(3);
+    } else break;
+  }
+  return [...folders, rest].join("/");
+}
+
+/**
+ * The candidate a link path points at. In order: a file at that path from the
+ * vault root, one at that path from the source note's folder, then the shallowest
+ * file whose path ends with it, then the first by path. A path starting with ./,
+ * ../ or / only means that one place. Letter case doesn't matter. `defaultExt` is
+ * tried after the path as written.
+ */
 export function linkpathDest<T>(
   linkpath: string,
   sourceRel: string | null,
@@ -13,42 +34,22 @@ export function linkpathDest<T>(
   relOf: (c: T) => string,
   defaultExt = "",
 ): T | null {
-  if (cands.length === 0) return null;
-  const rels = cands.map((c) => lc(relOf(c)));
-  const raw = lc(linkpath);
-  const attempt = (start: string): T | null => {
-    let n = start;
-    let folder = sourceRel ? parentOf(lc(sourceRel)) : "";
-    if (n.startsWith("./") || n.startsWith("../")) {
-      if (n.startsWith("./../")) n = n.slice(2);
-      if (n.startsWith("./")) {
-        if (folder) folder += "/";
-        n = folder + n.slice(2);
-      } else {
-        while (n.startsWith("../")) {
-          n = n.slice(3);
-          folder = parentOf(folder);
-        }
-        if (folder) folder += "/";
-        n = folder + n;
-      }
-      const i = rels.indexOf(n);
-      if (i !== -1) return cands[i];
-    }
-    if (n.startsWith("/")) n = n.slice(1);
-    const exact = rels.indexOf(n);
-    if (exact !== -1) return cands[exact];
-    if (raw.startsWith("/")) return null;
-    const near: number[] = [];
-    const far: number[] = [];
-    rels.forEach((r, i) => {
-      if (r.endsWith(n)) (r.startsWith(folder) ? near : far).push(i);
-    });
-    const byLength = (a: number, b: number) => rels[a].length - rels[b].length || rels[a].localeCompare(rels[b]);
-    const best = near.sort(byLength)[0] ?? far.sort(byLength)[0];
-    return best === undefined ? null : cands[best];
+  const path = fold(linkpath.replace(/\\/g, "/"));
+  if (!path || path.endsWith("/")) return null;
+  const files = cands.map((c) => ({ c, rel: fold(relOf(c)) }));
+  const ext = fold(defaultExt);
+  const at = (full: string) =>
+    files.find((f) => f.rel === full) ?? (ext ? files.find((f) => f.rel === full + ext) : undefined);
+
+  if (path.startsWith("./") || path.startsWith("../")) return at(fromSourceFolder(path, sourceRel))?.c ?? null;
+  if (path.startsWith("/")) return at(path.slice(1))?.c ?? null;
+
+  const folder = sourceRel ? fold(sourceRel).split("/").slice(0, -1).join("/") : "";
+  const ending = (tail: string) => {
+    const hits = files.filter((f) => f.rel.endsWith(`/${tail}`));
+    return hits.sort((a, b) => compareRels(a.rel, b.rel))[0];
   };
-  // Obsidian retries with the extension appended whenever the first lookup
-  // fails, even if the link already ends in it (a note named "Foo.md").
-  return attempt(raw) ?? (defaultExt ? attempt(raw + defaultExt) : null);
+  const hit =
+    at(path) ?? (folder ? at(`${folder}/${path}`) : undefined) ?? ending(path) ?? (ext ? ending(path + ext) : undefined);
+  return hit?.c ?? null;
 }
