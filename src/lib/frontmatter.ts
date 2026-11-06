@@ -396,16 +396,6 @@ function rawValue(line: string): string {
   return v.trim();
 }
 
-/**
- * Merge a template's property lines into a note, close to Obsidian's
- * insertProperties: new keys are added, a template value replaces a single
- * value, and a list gains the template's items it lacks. Unlike Obsidian, lists
- * never lose items: a single value meeting a list (either way round) joins it.
- * An empty template value leaves the note's alone, and shapes that can't be
- * extended safely (nested lists or maps, values spanning lines) stay as they
- * are. Only keys that change are rewritten; template values keep their
- * formatting. Throws if the template's YAML is invalid.
- */
 export function mergeTemplateProps(note: string, props: string[]): string {
   const values: unknown = parseYaml(props.join("\n")) ?? {};
   if (typeof values !== "object" || Array.isArray(values)) throw new Error("template properties aren't a map");

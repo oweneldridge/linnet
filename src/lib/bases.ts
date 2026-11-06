@@ -1578,9 +1578,6 @@ function stringMethod(s: string, name: string, args: Ast[], ctx: EvalCtx): Val {
       const pat = v[0];
       const rep = toText(v[1]);
       if (pat instanceof RegexVal) {
-        // .replace with a non-global regex replaces the first match (JS
-        // semantics, which Obsidian's implementation shares). Subject capped to
-        // bound polynomial regex blowup (the static guard blocks exponential).
         const out = capSubject(s).replace(pat.re, rep);
         charge(ctx, out.length);
         return out;
