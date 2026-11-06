@@ -1,0 +1,41 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "run",
+    "what": "words",
+    "path": "run.md"
+  },
+  {
+    "do": "observe",
+    "name": "each",
+    "what": "words",
+    "path": "each.md"
+  },
+  {
+    "do": "observe",
+    "name": "none",
+    "what": "words",
+    "path": "none.md"
+  },
+  {
+    "do": "observe",
+    "name": "controls",
+    "what": "words",
+    "path": "controls.md"
+  },
+  {
+    "do": "observe",
+    "name": "feff",
+    "what": "words",
+    "path": "feff.md"
+  },
+  {
+    "do": "observe",
+    "name": "bomfm",
+    "what": "words",
+    "path": "bomfm.md"
+  }
+]

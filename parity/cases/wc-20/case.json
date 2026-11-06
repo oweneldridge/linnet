@@ -1,0 +1,9 @@
+{
+  "title": "First and last code point of each word sweep range",
+  "obsidian": "1.14",
+  "source": "https://help.obsidian.md/plugins/word-count",
+  "tags": [
+    "cli",
+    "word-count"
+  ]
+}

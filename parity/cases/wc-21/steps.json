@@ -1,0 +1,221 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "J01",
+    "what": "words",
+    "path": "J01.md"
+  },
+  {
+    "do": "observe",
+    "name": "J02",
+    "what": "words",
+    "path": "J02.md"
+  },
+  {
+    "do": "observe",
+    "name": "J03",
+    "what": "words",
+    "path": "J03.md"
+  },
+  {
+    "do": "observe",
+    "name": "J04",
+    "what": "words",
+    "path": "J04.md"
+  },
+  {
+    "do": "observe",
+    "name": "J05",
+    "what": "words",
+    "path": "J05.md"
+  },
+  {
+    "do": "observe",
+    "name": "J06",
+    "what": "words",
+    "path": "J06.md"
+  },
+  {
+    "do": "observe",
+    "name": "J07",
+    "what": "words",
+    "path": "J07.md"
+  },
+  {
+    "do": "observe",
+    "name": "J08",
+    "what": "words",
+    "path": "J08.md"
+  },
+  {
+    "do": "observe",
+    "name": "J09",
+    "what": "words",
+    "path": "J09.md"
+  },
+  {
+    "do": "observe",
+    "name": "J10",
+    "what": "words",
+    "path": "J10.md"
+  },
+  {
+    "do": "observe",
+    "name": "J11",
+    "what": "words",
+    "path": "J11.md"
+  },
+  {
+    "do": "observe",
+    "name": "J12",
+    "what": "words",
+    "path": "J12.md"
+  },
+  {
+    "do": "observe",
+    "name": "J13",
+    "what": "words",
+    "path": "J13.md"
+  },
+  {
+    "do": "observe",
+    "name": "J14",
+    "what": "words",
+    "path": "J14.md"
+  },
+  {
+    "do": "observe",
+    "name": "J15",
+    "what": "words",
+    "path": "J15.md"
+  },
+  {
+    "do": "observe",
+    "name": "J16",
+    "what": "words",
+    "path": "J16.md"
+  },
+  {
+    "do": "observe",
+    "name": "J17",
+    "what": "words",
+    "path": "J17.md"
+  },
+  {
+    "do": "observe",
+    "name": "J18",
+    "what": "words",
+    "path": "J18.md"
+  },
+  {
+    "do": "observe",
+    "name": "J19",
+    "what": "words",
+    "path": "J19.md"
+  },
+  {
+    "do": "observe",
+    "name": "J20",
+    "what": "words",
+    "path": "J20.md"
+  },
+  {
+    "do": "observe",
+    "name": "J21",
+    "what": "words",
+    "path": "J21.md"
+  },
+  {
+    "do": "observe",
+    "name": "J22",
+    "what": "words",
+    "path": "J22.md"
+  },
+  {
+    "do": "observe",
+    "name": "J23",
+    "what": "words",
+    "path": "J23.md"
+  },
+  {
+    "do": "observe",
+    "name": "J24",
+    "what": "words",
+    "path": "J24.md"
+  },
+  {
+    "do": "observe",
+    "name": "J25",
+    "what": "words",
+    "path": "J25.md"
+  },
+  {
+    "do": "observe",
+    "name": "J26",
+    "what": "words",
+    "path": "J26.md"
+  },
+  {
+    "do": "observe",
+    "name": "J27",
+    "what": "words",
+    "path": "J27.md"
+  },
+  {
+    "do": "observe",
+    "name": "J28",
+    "what": "words",
+    "path": "J28.md"
+  },
+  {
+    "do": "observe",
+    "name": "J29",
+    "what": "words",
+    "path": "J29.md"
+  },
+  {
+    "do": "observe",
+    "name": "J30",
+    "what": "words",
+    "path": "J30.md"
+  },
+  {
+    "do": "observe",
+    "name": "J31",
+    "what": "words",
+    "path": "J31.md"
+  },
+  {
+    "do": "observe",
+    "name": "J32",
+    "what": "words",
+    "path": "J32.md"
+  },
+  {
+    "do": "observe",
+    "name": "J33",
+    "what": "words",
+    "path": "J33.md"
+  },
+  {
+    "do": "observe",
+    "name": "J34",
+    "what": "words",
+    "path": "J34.md"
+  },
+  {
+    "do": "observe",
+    "name": "J35",
+    "what": "words",
+    "path": "J35.md"
+  },
+  {
+    "do": "observe",
+    "name": "J36",
+    "what": "words",
+    "path": "J36.md"
+  }
+]
