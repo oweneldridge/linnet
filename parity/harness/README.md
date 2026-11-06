@@ -145,6 +145,13 @@ What the CLI does, as seen on 1.14.4:
 - A call that doesn't answer in 30 seconds stops the run. Obsidian is most likely showing a dialog in the fixture window, and a request it already took can still finish once the dialog closes.
 - Output shapes aren't documented. The parsers read what the 1.14.4 CLI prints (JSON, with counts as strings, and `No ... found.` for nothing), and anything else makes the case skipped.
 
+Settling, before and during a case:
+
+- New files aren't in Obsidian's index right away, nothing in the CLI says when they are, and neither a fixed wait nor a quiet spell shows it. 200 new notes sat near 0 for 4.6 s then landed in 1.5 s. A note written last was seen with 28 of 200 read. A read 1.5 s after a swap got 0 of 25 tags, and a rename that early can miss links.
+- So before a case's first step, each note goes in with a tag of its own on line 1, where nothing below can hide it. Once the index has them all, the exact bytes go back. A tag leaving the index shows that note's real text has been read, and the steps start only when all of them, and any left by a stopped run, have gone. A case doesn't need a leading `wait` for this. It adds about 1 to 4 s for up to 25 notes.
+- A write has no such signal. An `observe` after a write, and the copy of the vault at the end, wait for the value to hold still (1 s and 2 s). That's weaker: it can't see a stall longer than the hold. Add a `wait` if a case needs more.
+- If the index doesn't get there within 120 s (`PARITY_SETTLE_MS`), the case ends in an error and writes no golden. A client that doesn't answer in 30 s (`PARITY_OBSIDIAN_TIMEOUT_MS`) is killed and stops the run. Back-to-back swaps of hundreds of new notes can keep Obsidian busy for that long.
+
 ## Running
 
 ```

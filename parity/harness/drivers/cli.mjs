@@ -2,16 +2,19 @@
 // eval, dev:* or devtools. Anything this can't read for certain skips the case
 // instead of guessing.
 import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, posix } from "node:path";
-import { assertSafeVault, knownObsidianVaults, outlineDepths, Skip } from "../lib.mjs";
+import { assertSafeVault, knownObsidianVaults, outlineDepths, Skip, walk } from "../lib.mjs";
 
 export const name = "cli";
 export const steps = new Set(["rename", "create", "delete", "command", "observe", "wait"]);
 export const probes = new Set(["words", "backlinks", "outline", "tags", "search", "unresolved"]);
 
 const bin = () => process.env.PARITY_OBSIDIAN_CLI ?? "obsidian";
+const answerMs = () => Number(process.env.PARITY_OBSIDIAN_TIMEOUT_MS ?? 30_000);
+const settleMs = () => Number(process.env.PARITY_SETTLE_MS ?? 120_000);
 // One vault registered once by hand ("Open folder as vault"); each case's
 // files are swapped into it.
 export const FIXTURE = process.env.PARITY_OBSIDIAN_VAULT ?? join(homedir(), "parity-vaults", "obsidian-fixture");
@@ -27,10 +30,11 @@ function cli(vault, command, args = {}, flags = []) {
   const argv = [`vault=${vault}`, command, ...Object.entries(args).map(([k, v]) => `${k}=${v}`), ...flags];
   let out;
   try {
-    out = execFileSync(bin(), argv, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] });
+    // SIGKILL: a client waiting on an answer ignores SIGTERM and would block here for good.
+    out = execFileSync(bin(), argv, { encoding: "utf8", timeout: answerMs(), killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] });
   } catch (e) {
     if (e.code === "ETIMEDOUT" || e.signal) {
-      stuck = `obsidian ${command} didn't answer in 30s. Obsidian may be showing a dialog in the ${basename(FIXTURE)} window; close it before rerunning. A request it already took can still finish once the dialog goes.`;
+      stuck = `obsidian ${command} didn't answer in ${answerMs() / 1000}s. Obsidian may be busy with a lot of new files, or showing a dialog in the ${basename(FIXTURE)} window; close any dialog before rerunning. A request it already took can still finish once the dialog goes.`;
       throw new Error(stuck);
     }
     throw new Skip(`obsidian ${command} failed: ${(e.stderr || e.message || "").toString().trim().slice(0, 300)}`);
@@ -41,7 +45,7 @@ function cli(vault, command, args = {}, flags = []) {
 
 export async function version() {
   try {
-    return execFileSync(bin(), ["version"], { encoding: "utf8", timeout: 30_000 }).trim();
+    return execFileSync(bin(), ["version"], { encoding: "utf8", timeout: answerMs(), killSignal: "SIGKILL" }).trim();
   } catch (e) {
     throw new Error(`the Obsidian CLI didn't answer (${e.message}). It needs the 1.12.7+ installer and "Command line interface" turned on in Settings > General.`);
   }
@@ -89,6 +93,74 @@ function expect(out, want) {
 function swapIn(from) {
   for (const e of readdirSync(FIXTURE)) if (e !== ".obsidian") rmSync(join(FIXTURE, e), { recursive: true, force: true });
   for (const e of readdirSync(from)) if (e !== ".obsidian") cpSync(join(from, e), join(FIXTURE, e), { recursive: true });
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SETTLE_TAG = "#zzsettle";
+
+/**
+ * Nothing in the CLI says the index is done, and neither a quiet spell nor a
+ * note written last shows it: 200 new notes sat near 0 for 4.6 s then landed in
+ * 1.5 s, and one written last was seen with 28 read. So each note goes in with
+ * a tag of its own on line 1, where nothing below can hide it. Once the index
+ * has them all the real text goes back, and a tag leaving the index shows that
+ * note's real text has been read.
+ */
+async function settleIndex({ notes, put, tags, wait = sleep, now = Date.now, limit = settleMs(), nonce = randomBytes(4).toString("hex") }) {
+  const mark = (i) => `${SETTLE_TAG}${nonce}n${i}`;
+  const until = async (pending, what) => {
+    const end = now() + limit;
+    for (;;) {
+      const left = pending(tags());
+      if (!left.length) return;
+      if (now() > end) throw new Error(`after ${limit / 1000}s the index ${what}: ${left.length}, ${left[0]} among them`);
+      await wait(100);
+    }
+  };
+  notes.forEach(({ rel, bytes }, i) => put(rel, Buffer.concat([Buffer.from(`${mark(i)}\n\n`), bytes])));
+  await until((seen) => notes.filter((_, i) => !seen.has(mark(i))).map((n) => n.rel), "hasn't read these notes");
+  notes.forEach(({ rel, bytes }) => put(rel, bytes));
+  // Any run's tags, so a run stopped midway can't leak its own into this case.
+  await until((seen) => [...seen].filter((t) => t.startsWith(SETTLE_TAG)), "still holds these settle tags");
+}
+
+/** Reads until the value holds for `hold` ms. For what has no tag to watch, so it's weaker than settleIndex. */
+async function steady(read, { hold = 1000, every = 200, wait = sleep, now = Date.now, limit = settleMs() } = {}) {
+  const end = now() + limit;
+  let last = read();
+  let since = now();
+  for (;;) {
+    await wait(every);
+    const cur = read();
+    if (cur !== last) {
+      last = cur;
+      since = now();
+    } else if (now() - since >= hold) return last;
+    if (now() > end) throw new Error(`still changing after ${limit / 1000}s`);
+  }
+}
+
+const visible = (rel) => !rel.split("/").some((part) => part.startsWith("."));
+
+async function settleVault(vault, from) {
+  const all = walk(from).filter(visible).sort();
+  const notes = all.filter((rel) => /\.md$/i.test(rel)).map((rel) => ({ rel, bytes: readFileSync(join(from, rel)) }));
+  const tags = () => parse.tags(cli(vault, "tags", { format: "json" }, ["counts"]));
+  await settleIndex({ notes, put: (rel, bytes) => writeFileSync(join(FIXTURE, rel), bytes), tags: () => new Set(tags().map(([t]) => t)) });
+  const end = Date.now() + settleMs();
+  for (;;) {
+    const listed = [...parse.files(cli(vault, "files"))].sort();
+    if (JSON.stringify(listed) === JSON.stringify(all)) break;
+    if (Date.now() > end) throw new Error(`Obsidian lists ${listed.length} files, the case has ${all.length}`);
+    await sleep(100);
+  }
+  await steady(() => JSON.stringify([tags(), cli(vault, "unresolved", { format: "json" }, ["verbose"])]), { hold: 500 });
+}
+
+function fixtureHash() {
+  const h = createHash("sha256");
+  for (const rel of walk(FIXTURE).filter(visible).sort()) h.update(rel).update("\0").update(readFileSync(join(FIXTURE, rel)));
+  return h.digest("hex");
 }
 
 const byFirst = (a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
@@ -199,7 +271,6 @@ function probe(call, vault, s) {
 }
 
 const ensureInside = (rel) => assertSafeVault(join(FIXTURE, rel), { root: FIXTURE });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Runs one case against the registered fixture vault, then copies the result
@@ -213,8 +284,9 @@ export async function run(c, vaultDir, { rawDir } = {}) {
   }
   const vault = registeredName();
   swapIn(vaultDir);
-  await sleep(1500);
+  await settleVault(vault, vaultDir);
   const observations = {};
+  let wrote = false;
   const raw = [];
   const call = (...a) => {
     const out = cli(...a);
@@ -223,6 +295,7 @@ export async function run(c, vaultDir, { rawDir } = {}) {
   };
   try {
     for (const s of c.steps) {
+      if (!["observe", "wait"].includes(s.do)) wrote = true;
       switch (s.do) {
         case "rename": {
           ensureInside(s.path);
@@ -247,6 +320,7 @@ export async function run(c, vaultDir, { rawDir } = {}) {
           expect(call(vault, "command", { id: s.id }), `Executed: ${s.id}`);
           break;
         case "observe":
+          if (wrote) await steady(() => JSON.stringify(probe(cli, vault, s)));
           observations[s.name] = probe(call, vault, s);
           break;
         case "wait":
@@ -262,10 +336,10 @@ export async function run(c, vaultDir, { rawDir } = {}) {
       writeFileSync(join(rawDir, `${c.id}.json`), JSON.stringify(raw, null, 2));
     }
   }
-  await sleep(2000);
+  await steady(fixtureHash, { hold: 2000 });
   for (const e of readdirSync(vaultDir)) if (e !== ".obsidian") rmSync(join(vaultDir, e), { recursive: true, force: true });
   for (const e of readdirSync(FIXTURE)) if (e !== ".obsidian") cpSync(join(FIXTURE, e), join(vaultDir, e), { recursive: true });
   return { observations };
 }
 
-export const _test = { cli, expect, swapIn, splitSources };
+export const _test = { cli, expect, swapIn, splitSources, settleIndex, settleVault, steady, fixtureHash };
