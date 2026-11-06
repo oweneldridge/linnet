@@ -1,0 +1,5 @@
+[
+  {"do":"observe","name":"A","what":"words","path":"A.md"},
+  {"do":"observe","name":"B","what":"words","path":"B.md"},
+  {"do":"observe","name":"C","what":"words","path":"C.md"}
+]

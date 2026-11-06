@@ -1,0 +1,9 @@
+{
+  "title": "Counts for empty and frontmatter-only notes",
+  "source": "https://help.obsidian.md/status-bar",
+  "obsidian": "1.14",
+  "tags": [
+    "word-count",
+    "cli"
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "N01": {
+    "words": 1,
+    "characters": 10
+  },
+  "N02": {
+    "words": 1,
+    "characters": 5
+  },
+  "N03": {
+    "words": 2,
+    "characters": 5
+  },
+  "N04": {
+    "words": 2,
+    "characters": 10
+  },
+  "N05": {
+    "words": 2,
+    "characters": 3
+  },
+  "N06": {
+    "words": 1,
+    "characters": 4
+  },
+  "N07": {
+    "words": 1,
+    "characters": 5
+  },
+  "N08": {
+    "words": 2,
+    "characters": 4
+  },
+  "N09": {
+    "words": 1,
+    "characters": 8
+  },
+  "N10": {
+    "words": 3,
+    "characters": 9
+  },
+  "N11": {
+    "words": 2,
+    "characters": 7
+  },
+  "N12": {
+    "words": 2,
+    "characters": 3
+  }
+}

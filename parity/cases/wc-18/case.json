@@ -1,0 +1,9 @@
+{
+  "title": "Malformed or misplaced frontmatter in the word count",
+  "source": "https://help.obsidian.md/plugins/word-count",
+  "obsidian": "1.14",
+  "tags": [
+    "word-count",
+    "cli"
+  ]
+}
