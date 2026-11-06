@@ -1,0 +1,16 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-figure-png",
+    "what": "backlinks",
+    "path": "Figure.png"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved",
+    "what": "unresolved"
+  }
+]

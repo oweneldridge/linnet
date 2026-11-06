@@ -1,0 +1,10 @@
+[
+  {
+    "do": "rename",
+    "path": "A/B/Target.md",
+    "to": "A/B/Renamed.md"
+  },
+  {
+    "do": "wait"
+  }
+]

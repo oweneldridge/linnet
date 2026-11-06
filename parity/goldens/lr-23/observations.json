@@ -1,0 +1,27 @@
+{
+  "backlinks-my-note-before": [
+    [
+      "A.md",
+      2
+    ]
+  ],
+  "unresolved-before": [
+    [
+      "C.md",
+      "My%20Note"
+    ]
+  ],
+  "backlinks-my-note-after": [
+    [
+      "A.md",
+      2
+    ]
+  ],
+  "backlinks-my-20note-after": [
+    [
+      "C.md",
+      1
+    ]
+  ],
+  "unresolved-after": []
+}

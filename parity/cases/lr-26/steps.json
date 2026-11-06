@@ -1,0 +1,16 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-self",
+    "what": "backlinks",
+    "path": "Self.md"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved",
+    "what": "unresolved"
+  }
+]

@@ -1,0 +1,9 @@
+{
+  "title": "Spaces and %20 in links, then a file named with %20",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

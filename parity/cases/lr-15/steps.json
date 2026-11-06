@@ -1,0 +1,22 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-board-canvas",
+    "what": "backlinks",
+    "path": "Board.canvas"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-tasks-base",
+    "what": "backlinks",
+    "path": "Tasks.base"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved",
+    "what": "unresolved"
+  }
+]

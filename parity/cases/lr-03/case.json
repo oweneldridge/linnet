@@ -1,0 +1,9 @@
+{
+  "title": "Bare name with copies in two sibling folders",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

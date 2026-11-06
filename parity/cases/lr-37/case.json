@@ -1,0 +1,9 @@
+{
+  "title": "Rename to a name with spaces and parentheses, Markdown links",
+  "source": "https://help.obsidian.md/syntax",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "title": "Plain link using a note's alias",
+  "source": "https://help.obsidian.md/aliases",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

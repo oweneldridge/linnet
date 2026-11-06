@@ -1,0 +1,19 @@
+{
+  "backlinks-target": [
+    [
+      "Sub/Note2.md",
+      1
+    ],
+    [
+      "Sub/Note3.md",
+      1
+    ]
+  ],
+  "backlinks-sub-target": [
+    [
+      "Sub/Note.md",
+      1
+    ]
+  ],
+  "unresolved": []
+}

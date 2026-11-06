@@ -1,0 +1,9 @@
+{
+  "title": "Markdown links with ./, ../ and no extension",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

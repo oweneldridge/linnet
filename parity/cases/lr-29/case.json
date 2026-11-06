@@ -1,0 +1,9 @@
+{
+  "title": "Links with no match and an external URL",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

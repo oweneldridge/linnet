@@ -1,0 +1,9 @@
+{
+  "title": "Bare name, only copy in a subfolder",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

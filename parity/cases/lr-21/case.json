@@ -1,0 +1,9 @@
+{
+  "title": "Markdown link with a folder path from a subfolder",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

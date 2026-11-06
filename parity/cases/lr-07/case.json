@@ -1,0 +1,9 @@
+{
+  "title": "Full vault path with and without a leading slash",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}
