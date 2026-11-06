@@ -1,0 +1,59 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "N01",
+    "what": "tags",
+    "path": "N01.md"
+  },
+  {
+    "do": "observe",
+    "name": "N02",
+    "what": "tags",
+    "path": "N02.md"
+  },
+  {
+    "do": "observe",
+    "name": "N03",
+    "what": "tags",
+    "path": "N03.md"
+  },
+  {
+    "do": "observe",
+    "name": "N04",
+    "what": "tags",
+    "path": "N04.md"
+  },
+  {
+    "do": "observe",
+    "name": "N05",
+    "what": "tags",
+    "path": "N05.md"
+  },
+  {
+    "do": "observe",
+    "name": "N06",
+    "what": "tags",
+    "path": "N06.md"
+  },
+  {
+    "do": "observe",
+    "name": "N07",
+    "what": "tags",
+    "path": "N07.md"
+  },
+  {
+    "do": "observe",
+    "name": "N08",
+    "what": "tags",
+    "path": "N08.md"
+  },
+  {
+    "do": "observe",
+    "name": "N09",
+    "what": "tags",
+    "path": "N09.md"
+  }
+]

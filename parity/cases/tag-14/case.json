@@ -1,0 +1,9 @@
+{
+  "title": "Tag count per occurrence or per note",
+  "source": "https://help.obsidian.md/plugins/tags",
+  "obsidian": "1.14",
+  "tags": [
+    "tags",
+    "cli"
+  ]
+}
