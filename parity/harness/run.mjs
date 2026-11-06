@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node parity/harness/run.mjs record --obsidian=manual|cli [--case=id] [--tag=t]
+// node parity/harness/run.mjs record --obsidian=manual|cli|ui [--case=id] [--tag=t]
 // node parity/harness/run.mjs check [--case=id] [--tag=t] [--no-build]
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -21,8 +21,8 @@ function parseArgs(argv) {
     else if (["case", "tag", "obsidian", "cases", "goldens", "runs"].includes(k) && v) opts[k] = v;
     else throw new CaseError(`unknown option --${k}`);
   }
-  if (mode !== "record" && mode !== "check") throw new CaseError("usage: run.mjs record --obsidian=manual|cli | check");
-  if (mode === "record" && !opts.obsidian) throw new CaseError("record needs --obsidian=manual or --obsidian=cli");
+  if (mode !== "record" && mode !== "check") throw new CaseError("usage: run.mjs record --obsidian=manual|cli|ui | check");
+  if (mode === "record" && !opts.obsidian) throw new CaseError("record needs --obsidian=manual, cli or ui");
   return opts;
 }
 
@@ -76,7 +76,7 @@ function unified(a, b) {
 }
 
 async function record(opts) {
-  if (!["manual", "cli"].includes(opts.obsidian)) throw new CaseError(`no Obsidian driver "${opts.obsidian}"`);
+  if (!["manual", "cli", "ui"].includes(opts.obsidian)) throw new CaseError(`no Obsidian driver "${opts.obsidian}"`);
   const driver = await import(`./drivers/${opts.obsidian}.mjs`);
   const cases = loadCases(opts.cases, { id: opts.case, tag: opts.tag });
   if (!cases.length) throw new CaseError(`no cases in ${opts.cases}`);

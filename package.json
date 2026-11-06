@@ -22,7 +22,7 @@
     "parity:diff": "node parity/diff.mjs",
     "parity:record": "node parity/harness/run.mjs record",
     "parity:check": "node parity/harness/run.mjs check",
-    "test:parity": "node --test parity/harness/harness.test.mjs"
+    "test:parity": "node --test parity/harness/harness.test.mjs parity/harness/ui.test.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.18.6",

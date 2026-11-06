@@ -254,38 +254,96 @@ test("the CLI driver puts vault= first and treats printed errors as failures", (
   }
 });
 
-test("settling waits for each note's own tag to arrive and then leave", async () => {
-  const notes = [{ rel: "a.md", bytes: Buffer.from("---\nt: 1\n---\nA") }, { rel: "b.md", bytes: Buffer.from("B") }];
+test("settling waits for each file's own mark to arrive and then leave", async () => {
+  const canvas = JSON.stringify({ nodes: [{ id: "a", type: "text", text: "[[Target]]" }], edges: [], extra: 1 }, null, "\t");
+  const files = [
+    { rel: "a.md", bytes: Buffer.from("---\nt: 1\n---\nA") },
+    { rel: "b.md", bytes: Buffer.from("```\nopen fence") },
+    { rel: "c.canvas", bytes: Buffer.from(canvas) },
+    { rel: "d.png", bytes: Buffer.from("not read") },
+  ];
   const disk = new Map();
   const index = new Map();
   let t = 0;
   const log = [];
   const clock = { now: () => t, wait: async (ms) => void (t += ms) };
-  // Stands still for a long spell, then reads one note at a time.
-  const tags = () => {
-    if (t >= 1000) for (const [rel, text] of disk) if (rel === "b.md" || t >= 1500) index.set(rel, text);
-    // Only line 1 counts: anything lower could sit in a fence or a comment the note leaves open.
-    return new Set([...index.values()].flatMap((x) => x.match(/^#zzsettle\w+/) ?? []));
+  // Stands still for a long spell, then reads the canvas last.
+  const marks = () => {
+    if (t >= 1000) for (const [rel, text] of disk) if (rel !== "c.canvas" || t >= 1500) index.set(rel, text);
+    const onLine1 = [...index.entries()].filter(([r]) => r.endsWith(".md")).flatMap(([, x]) => x.match(/^#(zzsettle\w+)/)?.[1] ?? []);
+    const inCards = [...index.entries()].filter(([r]) => r.endsWith(".canvas")).flatMap(([, x]) => x.match(/\[\[(zzsettle\w+)\]\]/)?.[1] ?? []);
+    return new Set([...onLine1, ...inCards]);
   };
-  await cliTest.settleIndex({ notes, nonce: "x", limit: 9000, ...clock, tags, put: (rel, b) => (disk.set(rel, b.toString()), log.push([t, rel])) });
+  await cliTest.settleIndex({ files, nonce: "x", limit: 9000, ...clock, marks, put: (rel, b) => (disk.set(rel, b.toString()), log.push([t, rel])) });
   assert.ok(t >= 1500, `returned at ${t}, before the index got there`);
   assert.equal(disk.get("a.md"), "---\nt: 1\n---\nA");
-  assert.equal(disk.get("b.md"), "B");
-  assert.equal(log.length, 4);
-  assert.ok(log.slice(2).every(([at]) => at >= 1500), "real text went back before both tags showed");
-  assert.deepEqual([...tags()], []);
+  assert.equal(disk.get("b.md"), "```\nopen fence");
+  assert.equal(disk.get("c.canvas"), canvas, "the canvas's exact bytes go back");
+  assert.ok(!disk.has("d.png"), "a file with no way to mark it is left alone");
+  assert.equal(log.length, 6);
+  assert.ok(log.slice(3).every(([at]) => at >= 1500), "real text went back before every mark showed");
+  assert.deepEqual([...marks()], []);
+});
+
+test("a window that stopped reading canvases gets one reload, and only for canvases", async () => {
+  let t = 0;
+  const clock = { now: () => t, wait: async (ms) => void (t += ms) };
+  const canvas = { rel: "c.canvas", bytes: Buffer.from('{"nodes":[]}') };
+  const note = { rel: "a.md", bytes: Buffer.from("A") };
+  // Notes get read, the canvas doesn't until the reload.
+  let reloads = 0;
+  let wedged = true;
+  let phase = 0;
+  const seen = (ids) => () => new Set(phase === 0 ? ids : []);
+  await cliTest.settleIndex({
+    files: [note, canvas],
+    nonce: "x",
+    limit: 60000,
+    recoverAfter: 2000,
+    ...clock,
+    recover: async () => {
+      reloads++;
+      wedged = false;
+    },
+    put: () => void (phase = wedged ? 0 : 1),
+    marks: () => (wedged ? seen(["zzsettlexn0"])() : phase === 0 ? new Set(["zzsettlexn0", "zzsettlexn1"]) : new Set()),
+  }).catch(() => {});
+  assert.equal(reloads, 1);
+  // Notes still unread at the same age are slow, not stuck, so no reload.
+  t = 0;
+  let noteReloads = 0;
+  await assert.rejects(
+    cliTest.settleIndex({ files: [note], nonce: "x", limit: 5000, recoverAfter: 1000, ...clock, recover: async () => void noteReloads++, put: () => {}, marks: () => new Set() }),
+    /hasn't read/,
+  );
+  assert.equal(noteReloads, 0);
+  // It doesn't reload again and again: a second stall ends in the error.
+  t = 0;
+  let again = 0;
+  await assert.rejects(
+    cliTest.settleIndex({ files: [canvas], nonce: "x", limit: 5000, recoverAfter: 1000, ...clock, recover: async () => void again++, put: () => {}, marks: () => new Set() }),
+    /hasn't read these files: 1, c\.canvas/,
+  );
+  assert.equal(again, 1);
+});
+
+test("a canvas that can't be parsed can't be marked", () => {
+  for (const bad of ["{ cut off", "[]", '{"nodes":{}}']) assert.equal(cliTest.markFor({ rel: "x.canvas", bytes: Buffer.from(bad) }, "m"), null);
+  const good = JSON.parse(cliTest.markFor({ rel: "x.canvas", bytes: Buffer.from('{"nodes":[],"edges":[]}') }, "m").toString());
+  assert.equal(good.nodes[0].text, "[[m]]");
+  assert.deepEqual(good.edges, []);
 });
 
 test("settling gives up with an error instead of letting a golden through", async () => {
   let t = 0;
-  const base = { notes: [{ rel: "a.md", bytes: Buffer.from("A") }], nonce: "x", limit: 500, now: () => t, wait: async (ms) => void (t += ms), put: () => {} };
-  await assert.rejects(cliTest.settleIndex({ ...base, tags: () => new Set() }), /hasn't read these notes: 1, a\.md/);
+  const base = { files: [{ rel: "a.md", bytes: Buffer.from("A") }], nonce: "x", limit: 500, now: () => t, wait: async (ms) => void (t += ms), put: () => {} };
+  await assert.rejects(cliTest.settleIndex({ ...base, marks: () => new Set() }), /hasn't read these files: 1, a\.md/);
   t = 0;
-  await assert.rejects(cliTest.settleIndex({ ...base, tags: () => new Set(["#zzsettlexn0"]) }), /still holds these settle tags: 1, #zzsettlexn0/);
-  // A run stopped midway left its tags in the index, even with no notes in this case.
+  await assert.rejects(cliTest.settleIndex({ ...base, marks: () => new Set(["zzsettlexn0"]) }), /still holds these settle marks: 1, zzsettlexn0/);
+  // A run stopped midway left its marks in the index, even with nothing to mark in this case.
   t = 0;
-  await assert.rejects(cliTest.settleIndex({ ...base, notes: [], tags: () => new Set(["#keep", "#zzsettleoldn3"]) }), /zzsettleoldn3/);
-  await cliTest.settleIndex({ ...base, notes: [], tags: () => new Set(["#keep"]) });
+  await assert.rejects(cliTest.settleIndex({ ...base, files: [], marks: () => new Set(["zzsettleoldn3"]) }), /zzsettleoldn3/);
+  await cliTest.settleIndex({ ...base, files: [], marks: () => new Set() });
 });
 
 test("steady holds out for a value that stops changing", async () => {
@@ -298,6 +356,104 @@ test("steady holds out for a value that stops changing", async () => {
   await assert.rejects(cliTest.steady(() => String(t), { hold: 400, every: 100, limit: 500, ...clock }), /still changing/);
 });
 
+test("a read that never gets its answer is asked again, and a write isn't", () => {
+  const dir = tmp();
+  const bin = join(dir, "obsidian");
+  const count = join(dir, "count");
+  // The first call in a run hangs, as a client sometimes does while others are answered.
+  writeFileSync(bin, `#!${process.execPath}
+const fs = require("node:fs");
+const n = fs.existsSync(${JSON.stringify(count)}) ? Number(fs.readFileSync(${JSON.stringify(count)}, "utf8")) : 0;
+fs.writeFileSync(${JSON.stringify(count)}, String(n + 1));
+if (n === 0) setTimeout(() => {}, 8000); else process.stdout.write("answered\\n");
+`, { mode: 0o755 });
+  process.env.PARITY_OBSIDIAN_CLI = bin;
+  process.env.PARITY_OBSIDIAN_READ_TIMEOUT_MS = "1500";
+  process.env.PARITY_OBSIDIAN_TIMEOUT_MS = "1500";
+  try {
+    assert.equal(cliTest.cli("fx", "tags", { format: "json" }, ["counts"]), "answered\n");
+    assert.equal(readFileSync(count, "utf8"), "2");
+    // A write that timed out may still land, so it stops the run rather than going twice.
+    rmSync(count);
+    assert.throws(() => cliTest.cli("fx", "rename", { path: "a.md", name: "b" }), /didn't answer/);
+    assert.equal(readFileSync(count, "utf8"), "1");
+  } finally {
+    cliTest.unstick();
+    delete process.env.PARITY_OBSIDIAN_CLI;
+    delete process.env.PARITY_OBSIDIAN_READ_TIMEOUT_MS;
+    delete process.env.PARITY_OBSIDIAN_TIMEOUT_MS;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a write with a lost reply counts if the disk shows it landed, and stops the run if not", async () => {
+  const dir = tmp();
+  const bin = join(dir, "obsidian");
+  writeFileSync(bin, `#!${process.execPath}\nsetTimeout(() => {}, 8000);\n`, { mode: 0o755 });
+  process.env.PARITY_OBSIDIAN_CLI = bin;
+  process.env.PARITY_OBSIDIAN_TIMEOUT_MS = "1500";
+  let t = 0;
+  const clock = { now: () => t, wait: async (ms) => void (t += ms), grace: 1000 };
+  const hangs = () => cliTest.cli("fx", "rename", { path: "a.md", name: "b" });
+  const fail = () => assert.fail("no reply to check");
+  const quiet = process.stderr.write;
+  process.stderr.write = () => true;
+  try {
+    let tries = 0;
+    await cliTest.write(hangs, () => ++tries > 2, fail, clock);
+    assert.equal(tries, 3);
+    delete process.env.PARITY_OBSIDIAN_CLI;
+    process.env.PARITY_OBSIDIAN_CLI = "/bin/echo";
+    assert.ok(cliTest.cli("fx", "rename").includes("vault=fx"), "the run stopped though the write landed");
+    process.env.PARITY_OBSIDIAN_CLI = bin;
+    t = 0;
+    await assert.rejects(cliTest.write(hangs, () => false, fail, clock), /didn't answer/);
+    assert.throws(() => cliTest.cli("fx", "tags"), /didn't answer/);
+    cliTest.unstick();
+    // A reply that does come is still checked, and an ordinary failure isn't excused.
+    await assert.rejects(cliTest.write(() => "Created: x 1.md", () => true, (o) => cliTest.expect(o, "Created: x.md"), clock), Skip);
+    await assert.rejects(cliTest.write(() => { throw new Skip("no such file"); }, () => true, fail, clock), Skip);
+  } finally {
+    process.stderr.write = quiet;
+    cliTest.unstick();
+    delete process.env.PARITY_OBSIDIAN_CLI;
+    delete process.env.PARITY_OBSIDIAN_TIMEOUT_MS;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("one lost answer costs a case, and two in a row stop the run", async () => {
+  const dir = tmp();
+  const bin = join(dir, "obsidian");
+  writeFileSync(bin, `#!${process.execPath}\nsetTimeout(() => {}, 8000);\n`, { mode: 0o755 });
+  process.env.PARITY_OBSIDIAN_CLI = bin;
+  process.env.PARITY_OBSIDIAN_TIMEOUT_MS = "1500";
+  const quiet = process.stderr.write;
+  process.stderr.write = () => true;
+  let reloads = 0;
+  const reloadWindow = async () => void reloads++;
+  const stall = () => assert.throws(() => cliTest.cli("fx", "command", { id: "x" }), /didn't answer/);
+  try {
+    await cliTest.afterStall("fx", reloadWindow);
+    assert.equal(reloads, 0, "nothing stalled, so nothing to reload");
+    stall();
+    await cliTest.afterStall("fx", reloadWindow);
+    assert.equal(reloads, 1);
+    assert.equal(cliTest.stuckNow(), null, "the next case should run");
+    stall();
+    await cliTest.afterStall("fx", reloadWindow);
+    assert.equal(reloads, 1);
+    assert.match(cliTest.stuckNow(), /didn't answer/, "two in a row should stop the run");
+  } finally {
+    process.stderr.write = quiet;
+    cliTest.unstick();
+    cliTest.resetStalls();
+    delete process.env.PARITY_OBSIDIAN_CLI;
+    delete process.env.PARITY_OBSIDIAN_TIMEOUT_MS;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a client that ignores SIGTERM can't hold the run forever", () => {
   const dir = tmp();
   const bin = join(dir, "obsidian");
@@ -307,9 +463,10 @@ test("a client that ignores SIGTERM can't hold the run forever", () => {
   process.env.PARITY_OBSIDIAN_TIMEOUT_MS = "2000";
   const t0 = Date.now();
   try {
-    assert.throws(() => cliTest.cli("fx", "tags"), /didn't answer in 2s/);
+    assert.throws(() => cliTest.cli("fx", "rename"), /didn't answer in 2s/);
     assert.ok(Date.now() - t0 < 6000, `took ${Date.now() - t0} ms`);
   } finally {
+    cliTest.unstick();
     delete process.env.PARITY_OBSIDIAN_CLI;
     delete process.env.PARITY_OBSIDIAN_TIMEOUT_MS;
     rmSync(dir, { recursive: true, force: true });
