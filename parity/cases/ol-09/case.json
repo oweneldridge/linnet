@@ -1,0 +1,15 @@
+{
+  "title": "Moved note's links to itself, shortest format",
+  "source": "https://help.obsidian.md/settings",
+  "obsidian": "1.14",
+  "settings": {
+    "app.json": {
+      "newLinkFormat": "shortest",
+      "alwaysUpdateLinks": true
+    }
+  },
+  "tags": [
+    "own-links-on-move",
+    "manual"
+  ]
+}

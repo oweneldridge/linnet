@@ -1,0 +1,15 @@
+{
+  "title": "Moved note's embeds, shortest format",
+  "source": "https://help.obsidian.md/embeds",
+  "obsidian": "1.14",
+  "settings": {
+    "app.json": {
+      "newLinkFormat": "shortest",
+      "alwaysUpdateLinks": true
+    }
+  },
+  "tags": [
+    "own-links-on-move",
+    "manual"
+  ]
+}

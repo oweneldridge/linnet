@@ -1,0 +1,15 @@
+{
+  "title": "Moved note's bare name and partial path wikilinks, absolute format",
+  "source": "https://help.obsidian.md/settings",
+  "obsidian": "1.14",
+  "settings": {
+    "app.json": {
+      "newLinkFormat": "absolute",
+      "alwaysUpdateLinks": true
+    }
+  },
+  "tags": [
+    "own-links-on-move",
+    "manual"
+  ]
+}

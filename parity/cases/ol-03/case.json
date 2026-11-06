@@ -1,0 +1,15 @@
+{
+  "title": "Moved note's wikilink to a sibling, relative format",
+  "source": "https://help.obsidian.md/settings",
+  "obsidian": "1.14",
+  "settings": {
+    "app.json": {
+      "newLinkFormat": "relative",
+      "alwaysUpdateLinks": true
+    }
+  },
+  "tags": [
+    "own-links-on-move",
+    "manual"
+  ]
+}
