@@ -1,0 +1,4 @@
+{
+  "t-quote": "a b 1 2 lazy",
+  "t-list": "item | a | b | | - | - | | 1 | 2 | lazy"
+}
