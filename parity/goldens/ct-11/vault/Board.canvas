@@ -1,0 +1,30 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 400,
+      "height": 200,
+      "text": "One"
+    },
+    {
+      "id": "n2",
+      "type": "text",
+      "x": 500,
+      "y": 0,
+      "width": 400,
+      "height": 200,
+      "text": "Two"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n1",
+      "toNode": "n2",
+      "label": "[[Target]]"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "file",
+      "x": 0,
+      "y": 0,
+      "width": 400,
+      "height": 200,
+      "file": "Target.md",
+      "custom": {
+        "a": 1
+      }
+    }
+  ],
+  "edges": [],
+  "custom": {
+    "a": 1
+  }
+}

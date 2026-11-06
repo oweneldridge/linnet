@@ -1,0 +1,23 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "link",
+      "x": 0,
+      "y": 0,
+      "width": 400,
+      "height": 200,
+      "url": "https://example.com/Target"
+    },
+    {
+      "id": "n2",
+      "type": "link",
+      "x": 500,
+      "y": 0,
+      "width": 400,
+      "height": 200,
+      "url": "Target.md"
+    }
+  ],
+  "edges": []
+}

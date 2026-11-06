@@ -1,0 +1,18 @@
+[
+  {
+    "do": "rename",
+    "path": "img.png",
+    "to": "img2.png"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "Target.md",
+    "to": "Renamed.md"
+  },
+  {
+    "do": "wait"
+  }
+]

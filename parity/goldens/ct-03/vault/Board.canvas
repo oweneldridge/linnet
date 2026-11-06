@@ -1,0 +1,7 @@
+{
+	"nodes":[
+		{"id":"n1","type":"file","x":0,"y":0,"width":400,"height":200,"file":"Sub/Target.md"},
+		{"id":"n2","type":"text","x":500,"y":0,"width":400,"height":200,"text":"[[Target]]"}
+	],
+	"edges":[]
+}

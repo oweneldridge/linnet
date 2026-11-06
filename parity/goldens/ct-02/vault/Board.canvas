@@ -1,0 +1,6 @@
+{
+	"nodes":[
+		{"id":"n1","type":"file","x":0,"y":0,"width":400,"height":200,"file":"Renamed.md"}
+	],
+	"edges":[]
+}
