@@ -33,7 +33,7 @@ parity/cases/<id>/
 
 - `source`: the public help page or changelog entry the case comes from. Required. A case with no public source isn't accepted.
 - `settings`: each key is a file under `.obsidian/`, written as JSON before the run, on top of whatever `vault/.obsidian/` holds. Both apps get the same files.
-- `tags`: free text, used for filtering (`--tag links`) and for the scoreboard.
+- `tags`: free text, used for filtering (`--tag=links`) and for the scoreboard.
 
 ### vault/
 
@@ -148,8 +148,8 @@ What the CLI does, as seen on 1.14.4:
 ## Running
 
 ```
-npm run parity:record -- --obsidian=manual|cli [--tag links] [--case <id>]
-npm run parity:check [-- --tag links] [--case <id>]
+npm run parity:record -- --obsidian=manual|cli [--tag=links] [--case=<id>]
+npm run parity:check [-- [--tag=links] [--case=<id>]]
 ```
 
 `record` prepares the run folder, runs Obsidian's side with the chosen driver and writes goldens. `check` builds Basalt (`vite build`, `cargo build -p basalt-server`), runs Basalt's side unattended against every case that has a fresh golden, and writes the report. It exits non-zero if any case differs.
