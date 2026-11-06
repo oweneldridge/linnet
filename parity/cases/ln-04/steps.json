@@ -1,0 +1,38 @@
+[
+  {
+    "do": "key",
+    "path": "five.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "zero.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "ones.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "wait"
+  }
+]

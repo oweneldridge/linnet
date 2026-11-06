@@ -1,0 +1,15 @@
+[
+  {
+    "do": "key",
+    "path": "n.md",
+    "at": {
+      "line": 1,
+      "ch": 0
+    },
+    "keys": "Mod-Shift-k",
+    "note": "This should delete the line. If it does not on this platform, use the platform line-delete chord and write down which one you used."
+  },
+  {
+    "do": "wait"
+  }
+]

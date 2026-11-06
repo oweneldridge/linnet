@@ -1,0 +1,38 @@
+[
+  {
+    "do": "type",
+    "path": "para.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "text": "\nx"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "type",
+    "path": "blank.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "text": "\nx"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "type",
+    "path": "quote.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "text": "\nx"
+  },
+  {
+    "do": "wait"
+  }
+]
