@@ -1,0 +1,5 @@
+---
+link: "[[Other]]"
+links:
+  - "[[Other]]"
+---

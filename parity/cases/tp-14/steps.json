@@ -1,0 +1,17 @@
+[
+  {
+    "do": "command",
+    "name": "Templates: Insert template",
+    "path": "n.md",
+    "note": "Before this step, turn on the Templates core plugin and set Template folder location to Templates. The settings file key is unconfirmed, so this is done by hand. In the picker, choose the template t."
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks",
+    "what": "backlinks",
+    "path": "Other.md"
+  }
+]

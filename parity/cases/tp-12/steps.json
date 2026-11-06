@@ -1,0 +1,20 @@
+[
+  {
+    "do": "type",
+    "path": "n.md",
+    "at": {
+      "line": 1,
+      "ch": 2
+    },
+    "text": "",
+    "note": "Before this step, turn on the Templates core plugin and set Template folder location to Templates. The settings file key is unconfirmed, so this is done by hand. Switch this note to Source mode first, so the caret can sit on the line a: 1. This only places the caret, there is nothing to type."
+  },
+  {
+    "do": "command",
+    "name": "Templates: Insert template",
+    "note": "In the picker, choose the template t."
+  },
+  {
+    "do": "wait"
+  }
+]
