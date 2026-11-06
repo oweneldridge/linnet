@@ -254,6 +254,68 @@ test("the CLI driver puts vault= first and treats printed errors as failures", (
   }
 });
 
+test("settling waits for each note's own tag to arrive and then leave", async () => {
+  const notes = [{ rel: "a.md", bytes: Buffer.from("---\nt: 1\n---\nA") }, { rel: "b.md", bytes: Buffer.from("B") }];
+  const disk = new Map();
+  const index = new Map();
+  let t = 0;
+  const log = [];
+  const clock = { now: () => t, wait: async (ms) => void (t += ms) };
+  // Stands still for a long spell, then reads one note at a time.
+  const tags = () => {
+    if (t >= 1000) for (const [rel, text] of disk) if (rel === "b.md" || t >= 1500) index.set(rel, text);
+    // Only line 1 counts: anything lower could sit in a fence or a comment the note leaves open.
+    return new Set([...index.values()].flatMap((x) => x.match(/^#zzsettle\w+/) ?? []));
+  };
+  await cliTest.settleIndex({ notes, nonce: "x", limit: 9000, ...clock, tags, put: (rel, b) => (disk.set(rel, b.toString()), log.push([t, rel])) });
+  assert.ok(t >= 1500, `returned at ${t}, before the index got there`);
+  assert.equal(disk.get("a.md"), "---\nt: 1\n---\nA");
+  assert.equal(disk.get("b.md"), "B");
+  assert.equal(log.length, 4);
+  assert.ok(log.slice(2).every(([at]) => at >= 1500), "real text went back before both tags showed");
+  assert.deepEqual([...tags()], []);
+});
+
+test("settling gives up with an error instead of letting a golden through", async () => {
+  let t = 0;
+  const base = { notes: [{ rel: "a.md", bytes: Buffer.from("A") }], nonce: "x", limit: 500, now: () => t, wait: async (ms) => void (t += ms), put: () => {} };
+  await assert.rejects(cliTest.settleIndex({ ...base, tags: () => new Set() }), /hasn't read these notes: 1, a\.md/);
+  t = 0;
+  await assert.rejects(cliTest.settleIndex({ ...base, tags: () => new Set(["#zzsettlexn0"]) }), /still holds these settle tags: 1, #zzsettlexn0/);
+  // A run stopped midway left its tags in the index, even with no notes in this case.
+  t = 0;
+  await assert.rejects(cliTest.settleIndex({ ...base, notes: [], tags: () => new Set(["#keep", "#zzsettleoldn3"]) }), /zzsettleoldn3/);
+  await cliTest.settleIndex({ ...base, notes: [], tags: () => new Set(["#keep"]) });
+});
+
+test("steady holds out for a value that stops changing", async () => {
+  let t = 0;
+  const clock = { now: () => t, wait: async (ms) => void (t += ms) };
+  const read = () => (t < 900 ? `v${Math.floor(t / 300)}` : "final");
+  assert.equal(await cliTest.steady(read, { hold: 400, every: 100, limit: 5000, ...clock }), "final");
+  assert.ok(t >= 1300);
+  t = 0;
+  await assert.rejects(cliTest.steady(() => String(t), { hold: 400, every: 100, limit: 500, ...clock }), /still changing/);
+});
+
+test("a client that ignores SIGTERM can't hold the run forever", () => {
+  const dir = tmp();
+  const bin = join(dir, "obsidian");
+  writeFileSync(bin, `#!${process.execPath}\nprocess.on("SIGTERM", () => {});\nsetTimeout(() => {}, 8000);\n`, { mode: 0o755 });
+  process.env.PARITY_OBSIDIAN_CLI = bin;
+  // Long enough for the client to reach its handler before the signal comes.
+  process.env.PARITY_OBSIDIAN_TIMEOUT_MS = "2000";
+  const t0 = Date.now();
+  try {
+    assert.throws(() => cliTest.cli("fx", "tags"), /didn't answer in 2s/);
+    assert.ok(Date.now() - t0 < 6000, `took ${Date.now() - t0} ms`);
+  } finally {
+    delete process.env.PARITY_OBSIDIAN_CLI;
+    delete process.env.PARITY_OBSIDIAN_TIMEOUT_MS;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the manual checklist says what to do with each step", () => {
   assert.match(say({ do: "rename", path: "A.md", to: "F/B.md" }), /"A\.md".*"F\/B\.md"/);
   assert.match(say({ do: "type", path: "A.md", at: { line: 2, ch: 3 }, text: "a\nb" }), /line 3, after 3 characters[\s\S]*a⏎/);

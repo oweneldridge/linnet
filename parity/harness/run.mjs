@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// node parity/harness/run.mjs record --obsidian=manual|cli [--case id] [--tag t]
-// node parity/harness/run.mjs check [--case id] [--tag t] [--no-build]
+// node parity/harness/run.mjs record --obsidian=manual|cli [--case=id] [--tag=t]
+// node parity/harness/run.mjs check [--case=id] [--tag=t] [--no-build]
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";

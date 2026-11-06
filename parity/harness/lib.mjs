@@ -126,7 +126,7 @@ export function loadCases(dir, { id, tag } = {}) {
 }
 
 // Files, plus each empty folder as "path/" so a folder left behind counts.
-function walk(dir, base = dir, out = [], folders = false) {
+export function walk(dir, base = dir, out = [], folders = false) {
   const names = readdirSync(dir).sort();
   if (folders && !names.length && dir !== base) out.push(`${relative(base, dir).split(sep).join("/")}/`);
   for (const name of names) {
