@@ -1,0 +1,15 @@
+{
+  "reading": "a b a b a b h a b a b a b a %%c%% b No%%c%%te2",
+  "outline": [
+    [
+      0,
+      "a %%c%% b"
+    ]
+  ],
+  "unresolved": [
+    [
+      "Note.md",
+      "No%%c%%te2"
+    ]
+  ]
+}

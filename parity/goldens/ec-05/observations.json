@@ -1,0 +1,13 @@
+{
+  "reading": "#tag #ta \\g #tag #x a #b \\ #tag",
+  "tags": [
+    [
+      "#ta",
+      1
+    ],
+    [
+      "#tag",
+      2
+    ]
+  ]
+}
