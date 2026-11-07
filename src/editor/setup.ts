@@ -25,12 +25,13 @@ import {
   closeBracketsKeymap,
 } from "@codemirror/autocomplete";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
-import { commonmarkLanguage, insertNewlineContinueMarkupCommand, markdown } from "@codemirror/lang-markdown";
+import { commonmarkLanguage, markdown } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { editorMarkdown } from "./markdownExt";
 import { vim } from "@replit/codemirror-vim";
 
 import { markdownKeys } from "./markdownKeys";
+import { continueListMarkup } from "./listContinue";
 import { indentListItem, outdentListItem } from "./listIndent";
 
 // Context-aware Tab (Obsidian-like): accept an open completion; indent list
@@ -334,7 +335,7 @@ export function createEditorState(
     // turning a tight list loose (Obsidian); Backspace eats list markup.
     Prec.high(
       keymap.of([
-        { key: "Enter", run: insertNewlineContinueMarkupCommand({ nonTightLists: false }) },
+        { key: "Enter", run: continueListMarkup },
         { key: "Backspace", run: deleteMarkupOnly },
       ]),
     ),
