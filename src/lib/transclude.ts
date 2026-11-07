@@ -359,7 +359,7 @@ export function embedBody(
       }
       void host.resolveImage(target, resolved.rel).then((url) => {
         if (url) img.src = url;
-        else img.replaceWith(box("md-image-missing", `🖼 ${target}`));
+        else img.replaceWith(box("md-image-missing", `“${target}” could not be found.`));
       });
     });
     // Render math + sanitize raw HTML inside the embed (lazy, like the reader).

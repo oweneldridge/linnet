@@ -524,8 +524,9 @@ class Inline {
         return;
       }
       case "Wikilink": {
-        const inner = this.src(n).slice(2, -2).replace(/\\\|/g, "|");
-        const bar = inner.indexOf("|");
+        // In a table only the first \| splits the link (ld-10); a bar with nothing before it doesn't (ld-04).
+        const inner = this.src(n).slice(2, -2).replace(/\\\|/, "|");
+        const bar = inner.indexOf("|", 1);
         const target = (bar < 0 ? inner : inner.slice(0, bar)).trim();
         const label = bar < 0 ? wikilinkLabel(target) : inner.slice(bar + 1).trim();
         this.out += `<a class="md-wikilink" data-target="${escapeHtml(target)}">${escapeHtml(label)}</a>`;
@@ -592,9 +593,7 @@ class Inline {
       return;
     }
     this.out += `<a class="md-link" data-href="${escapeHtml(href)}">`;
-    const before = this.out.length;
     this.range(n, open.to, close.from);
-    if (this.out.length === before) this.out += escapeHtml(href);
     this.out += "</a>";
   }
 }

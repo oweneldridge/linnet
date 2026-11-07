@@ -212,7 +212,7 @@ export function ReadingView({
             img.replaceWith(
               Object.assign(document.createElement("span"), {
                 className: "md-image-missing",
-                textContent: `🖼 ${target}`,
+                textContent: `“${target}” could not be found.`,
               }),
             );
           }

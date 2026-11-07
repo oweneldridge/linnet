@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockDepths, internalLinkTarget, mdLinkRegexGlobal, parseMarkdownLink, proseMask, tagRegex, wikilinkRegex } from "./markdown";
+import { blockDepths, internalLinkTarget, mdLinkRegexGlobal, parseMarkdownLink, proseMask, tagRegex, wikilinkLabel, wikilinkRegex } from "./markdown";
 
 describe("internalLinkTarget", () => {
   it("reads any href that isn't a URL as a vault link, decoded", () => {
@@ -41,6 +41,26 @@ describe("tags", () => {
   });
   it("end at punctuation", () => {
     expect(tags("see #tag, then #other. and #q?")).toEqual(["tag", "other", "q"]);
+  });
+});
+
+describe("wikilinkLabel", () => {
+  // ld-01, ld-03, ld-06, ld-07, ld-08.
+  it.each([
+    ["Note", "Note"],
+    ["Note.md", "Note.md"],
+    ["Folder/Note", "Folder/Note"],
+    ["Folder/Note.md", "Folder/Note.md"],
+    ["NOTE.md", "NOTE.md"],
+    ["Note#Heading", "Note > Heading"],
+    ["Note#A#B", "Note > A > B"],
+    ["Note#^block", "Note > ^block"],
+    ["#Local", "Local"],
+    ["#^lb", "^lb"],
+    ["doc.pdf#page=2", "doc.pdf > page=2"],
+    ["Missing#H", "Missing > H"],
+  ])("%s shows %s", (target, shown) => {
+    expect(wikilinkLabel(target)).toBe(shown);
   });
 });
 
