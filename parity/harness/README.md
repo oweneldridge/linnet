@@ -85,7 +85,7 @@ Some behaviour leaves nothing on disk. `observe` records a named value from a fi
 | `unresolved` | `[source path, link text]` pairs for links that go nowhere, sorted; no `path` |
 | `reading-text` | Reading view's visible text for the note, whitespace collapsed. Manual and UI drivers only |
 
-New probes get added to this table first, then to every driver. A driver that lacks a probe skips the case. Probes compare values, not how an app lays them out.
+New probes get added to this table first, then to every driver. A driver that lacks a probe skips the case. Basalt's driver can also leave one probe unread; see [Basalt's driver](#basalts-driver). Probes compare values, not how an app lays them out.
 
 ### compare.json
 
@@ -137,9 +137,9 @@ Each driver is a module in `parity/harness/drivers/` with the same small interfa
 - `cli`: the documented Obsidian CLI (needs the 1.12.7+ installer and the one-time switch in Settings > General). Only the documented, non-developer commands: never `eval`, any `dev:` command or `devtools`. It works in one vault registered once by hand, `~/parity-vaults/obsidian-fixture` (or `PARITY_OBSIDIAN_VAULT`). That vault keeps Obsidian's default settings except "Automatically update internal links", which is on, because otherwise a rename waits on a dialog; the run stops if it's off. Each case's files are swapped into it, and cases with `settings` are skipped for now. `vault=` comes first on every call, and before touching anything the driver checks that `vault=` reaches the fixture's own folder. Rename, move and delete targets must resolve inside it. If the fixture vault isn't registered with Obsidian, the run stops and says so; it never edits Obsidian's config to register one.
 - `ui`: macOS System Events, for what the CLI can't do: `type`, `key`, a `command` with no `id`, the `reading-text` probe, and `settings` files. Everything else goes through `cli`, with the same fixture and settling. Same rules as `cli`, and never CDP. Close the real vaults first, keep the screen unlocked, and leave the Mac alone: a run takes keyboard focus. `caffeinate` keeps an idle Mac from locking.
   - Right before every Return and every chord with Cmd, Ctrl or Option, in the same script as the key, it checks that Obsidian is the frontmost app and that every Obsidian window is the fixture's. If not, the run stops and no later key is sent. A newline in `type` text is a Return, and so are the Returns the driver presses itself. Plain keys go unchecked, and the run also stops if a `type` ends with Obsidian no longer in front.
-  - After moving the caret it selects back to one end and compares with the file. A caret that isn't where the case asked skips the case. This fails in notes with frontmatter, where the caret doesn't reach the expected line.
+  - After moving the caret it selects back to one end and compares with the file. A caret that isn't where the case asked skips the case. So far this has skipped 3 of 3 notes with frontmatter and 0 of 2 without. The cause hasn't been tested.
   - `reading-text` comes from the accessibility tree, without the note's name or its properties: copying from Reading view gives the source. Runs are joined by where they sit on the page, so spacing can differ from a browser's `innerText`.
-  - A `command` with no `id` goes through the palette, and nothing checks it picked the right row. `type` text outside plain ASCII skips the case. A case's `settings` go into the fixture's own `.obsidian` and come back after the case.
+  - A `command` with no `id` goes through the palette, and nothing checks it picked the right row. Nothing notices a dialog the case leaves unanswered either: a note left unchanged gets recorded as the result, so a case that opens a picker or prompt needs a step that answers it. `type` text outside plain ASCII skips the case. A case's `settings` go into the fixture's own `.obsidian` and come back after the case.
   - Not built: `paste`, `select`, clicking Link on a mention, `type` at the last caret, view options, Live Preview text, suggestion choices, prompts, folder moves, status bar text. Computed colour and style need devtools, so they stay out.
 
 What the CLI does, as seen on 1.14.4:
@@ -168,6 +168,14 @@ npm run parity:check [-- [--tag=links] [--case=<id>]]
 ```
 
 `record` prepares the run folder, runs Obsidian's side with the chosen driver and writes goldens. `check` builds Basalt (`vite build`, `cargo build -p basalt-server`), runs Basalt's side unattended against every case that has a fresh golden, and writes the report. It exits non-zero if any case differs.
+
+### Basalt's driver
+
+`check` goes through the web build's UI, and that can't read everything:
+
+- A `settings` key Basalt doesn't read skips the case, because it would otherwise run as if the key weren't set. `alwaysUpdateLinks: true` still runs, since Basalt's rename always does that. As Basalt learns a key, add it to `READS` in `drivers/basalt.spec.ts`.
+- The side panels only follow notes, so a probe whose `path` isn't a `.md` file goes unread. The rest of the case still counts: the report says `not read:` beside it and the summary counts those cases. A case that only reads and has nothing left to read is skipped.
+- `unresolved` reads the Links view one note at a time. No default layout shows that view, so the driver adds it to the saved layout before the case's steps. It lists a dead link once per note, ignoring case, and keeps the text as written, so `[[Nope.md]]` reads as `Nope.md`. A vault with a canvas leaves the probe unread.
 
 ## Tests
 

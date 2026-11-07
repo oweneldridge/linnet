@@ -39,7 +39,8 @@ function writeReport(run, results) {
   const lines = [`# Parity ${results.mode}, ${results.at}`, ""];
   if (results.mode === "check") lines.splice(1, 0, "", "In diffs, `-` is Obsidian's golden and `+` is Basalt.");
   const count = (s) => results.cases.filter((r) => r.status === s).length;
-  const summary = `${count("same")} same, ${count("differs")} differ, ${count("skipped")} skipped, ${count("stale")} stale, ${count("error")} errors, ${count("recorded")} recorded`;
+  const partly = results.cases.filter((r) => r.partly).length;
+  const summary = `${count("same")} same, ${count("differs")} differ, ${count("skipped")} skipped, ${count("stale")} stale, ${count("error")} errors, ${count("recorded")} recorded${partly ? `; ${partly} of those compared only in part` : ""}`;
   lines.push(summary, "");
   for (const r of results.cases) {
     lines.push(`## ${r.id}: ${r.status}${r.reason ? ` (${r.reason})` : ""}`);
@@ -150,8 +151,16 @@ async function check(opts) {
     }
     const g = goldens.get(c.id);
     const files = compareTrees(g.vault, join(run, "basalt", c.id), c.compare);
-    const obs = compareObservations(g.observations, out.observations, c.compare.observations);
-    results.cases.push({ id: c.id, status: files.same && obs.same ? "same" : "differs", files: files.diffs, observations: obs.diffs });
+    const unread = out.unread ?? {};
+    const reasons = Object.values(unread).join("; ");
+    const onlyReads = c.steps.every((s) => ["observe", "wait"].includes(s.do));
+    if (reasons && onlyReads && Object.keys(g.observations).every((n) => n in unread)) {
+      results.cases.push({ id: c.id, status: "skipped", reason: `Basalt's driver: ${reasons}` });
+      continue;
+    }
+    const obs = compareObservations(g.observations, out.observations, c.compare.observations, unread);
+    const partly = reasons ? { partly: true, reason: `not read: ${reasons}` } : {};
+    results.cases.push({ id: c.id, status: files.same && obs.same ? "same" : "differs", ...partly, files: files.diffs, observations: obs.diffs });
   }
   results.cases.sort((a, b) => (a.id < b.id ? -1 : 1));
   writeReport(run, results);

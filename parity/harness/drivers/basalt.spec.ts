@@ -3,7 +3,7 @@
 // vault in <run>/basalt/<id> and what it observed in <run>/basalt-out/<id>.json.
 import { test, expect, type Page } from "@playwright/test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,23 @@ type Step =
   | { do: "wait"; ms?: number };
 
 class Skip extends Error {}
+/** One probe Basalt has nowhere to read. The case's other probes still count. */
+class Unread extends Error {}
+
+// What Basalt reads from .obsidian. Any other setting would run as if it weren't set, so the case skips.
+const READS = new Set(["newLinkFormat", "useMarkdownLinks", "strictLineBreaks", "promptDelete", "showLineNumber", "readableLineLength", "openBehavior", "attachmentFolderPath"].map((k) => `app.json:${k}`));
+
+function settingGap(id: string) {
+  const { settings = {} } = JSON.parse(readFileSync(join(RUN, "cases", id, "case.json"), "utf8")) as { settings?: Record<string, Record<string, unknown>> };
+  for (const [file, values] of Object.entries(settings)) {
+    for (const [key, value] of Object.entries(values)) {
+      // Basalt's rename always does this, so true is what it already runs as.
+      if (READS.has(`${file}:${key}`) || (file === "app.json" && key === "alwaysUpdateLinks" && value === true)) continue;
+      return `Basalt doesn't read ${key}=${JSON.stringify(value)} from ${file}`;
+    }
+  }
+  return null;
+}
 
 async function serve(dir: string) {
   const port = await new Promise<number>((resolve, reject) => {
@@ -50,37 +67,50 @@ const editor = (page: Page) => page.locator(".pane:not(.dock) .cm-content").firs
 const segments = (p: string) => p.split("/");
 const stem = (name: string) => name.replace(/\.md$/, "");
 
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const folders = (page: Page) => page.locator(".tree-row.folder");
+
+/** Walks down from the top, because two folders can share a name at one depth. */
+async function folderRow(page: Page, parts: string[]) {
+  const rows = await folders(page).evaluateAll((els) =>
+    els.map((e) => ({ name: e.querySelector(".tree-name")?.textContent ?? "", pad: parseFloat((e as HTMLElement).style.paddingLeft) })),
+  );
+  let at = -1;
+  for (const [depth, name] of parts.entries()) {
+    const pad = 8 + depth * 14;
+    let i = at + 1;
+    while (i < rows.length && rows[i].pad >= pad && !(rows[i].pad === pad && rows[i].name === name)) i++;
+    if (i === rows.length || rows[i].pad !== pad || rows[i].name !== name) return null;
+    at = i;
+  }
+  return folders(page).nth(at);
+}
+
 /** Opens every folder above `path` in the tree. */
 async function reveal(page: Page, path: string) {
   const parts = segments(path).slice(0, -1);
   for (let depth = 0; depth < parts.length; depth++) {
-    const row = page.locator(".tree-row.folder").filter({ has: page.locator(".tree-name", { hasText: new RegExp(`^${esc(parts[depth])}$`) }) });
-    const at = await row.evaluateAll((els, pad) => els.findIndex((e) => (e as HTMLElement).style.paddingLeft === pad), `${8 + depth * 14}px`);
-    if (at < 0) throw new Skip(`folder ${parts.slice(0, depth + 1).join("/")} isn't in the file tree`);
-    const r = row.nth(at);
+    const r = await folderRow(page, parts.slice(0, depth + 1));
+    if (!r) throw new Skip(`folder ${parts.slice(0, depth + 1).join("/")} isn't in the file tree`);
     if (!(await r.locator(".chevron.open").count())) await r.click();
   }
 }
 
-const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const quoted = (s: string) => `"${s.replace(/["\\]/g, "\\$&")}"`;
 
-async function fileRow(page: Page, path: string) {
+async function fileRow(page: Page, dir: string, path: string) {
   await reveal(page, path);
-  const row = page.locator(`.tree-row.file[data-path="${path}"], .tree-row.file[data-path$="/${path}"]`).first();
+  const row = page.locator(`.tree-row.file[data-path=${quoted(`${realpathSync(dir)}/${path}`)}]`);
   if (!(await row.count())) throw new Skip(`${path} isn't in the file tree`);
   return row;
 }
 
-async function folderRow(page: Page, path: string) {
-  await reveal(page, `${path}/x`);
-  const parts = segments(path);
-  const row = page.locator(".tree-row.folder").filter({ has: page.locator(".tree-name", { hasText: new RegExp(`^${esc(parts.at(-1)!)}$`) }) });
-  const at = await row.evaluateAll((els, pad) => els.findIndex((e) => (e as HTMLElement).style.paddingLeft === pad), `${8 + (parts.length - 1) * 14}px`);
-  return at < 0 ? null : row.nth(at);
-}
+const isNote = (path: string) => /\.md$/i.test(path);
 
-async function openNote(page: Page, path: string) {
-  await (await fileRow(page, path)).click();
+async function openNote(page: Page, dir: string, path: string) {
+  if (!isNote(path)) throw new Skip(`${path} isn't a note, so it doesn't open in Basalt's editor`);
+  await (await fileRow(page, dir, path)).click();
   await expect(page.locator(".pane:not(.dock) .tab.active .tab-name").first()).toHaveText(stem(segments(path).at(-1)!));
   await expect(editor(page)).toBeVisible();
 }
@@ -111,14 +141,15 @@ const chord = (keys: string) => keys.split("-").map((k) => (k === "Mod" ? "Contr
 const isFolder = (dir: string, path: string) => statSync(join(dir, path), { throwIfNoEntry: false })?.isDirectory() ?? false;
 
 async function rename(page: Page, dir: string, path: string, to: string) {
-  const folder = isFolder(dir, path) ? await folderRow(page, path) : null;
-  if (isFolder(dir, path) && !folder) throw new Skip(`folder ${path} isn't in the file tree`);
-  if (folder) {
+  if (isFolder(dir, path)) {
+    await reveal(page, `${path}/x`);
+    const folder = await folderRow(page, segments(path));
+    if (!folder) throw new Skip(`folder ${path} isn't in the file tree`);
     await folder.click({ button: "right" });
     await page.locator(".ctx-item", { hasText: /^Rename folder/ }).click();
     await page.locator(".prompt-input").fill(to);
   } else {
-    await (await fileRow(page, path)).click({ button: "right" });
+    await (await fileRow(page, dir, path)).click({ button: "right" });
     await page.locator(".ctx-item", { hasText: /^Rename/ }).click();
     const ext = /\.[^./]+$/.exec(path)?.[0];
     await page.locator(".prompt-input").fill(ext && to.endsWith(ext) ? to.slice(0, -ext.length) : to);
@@ -144,7 +175,8 @@ async function create(page: Page, path: string, content: string) {
 
 async function remove(page: Page, dir: string, path: string) {
   page.once("dialog", (d) => void d.accept());
-  const row = isFolder(dir, path) ? await folderRow(page, path) : await fileRow(page, path);
+  if (isFolder(dir, path)) await reveal(page, `${path}/x`);
+  const row = isFolder(dir, path) ? await folderRow(page, segments(path)) : await fileRow(page, dir, path);
   if (!row) throw new Skip(`${path} isn't in the file tree`);
   await row.click({ button: "right" });
   await page.locator(".ctx-item.danger", { hasText: /^Delete/ }).click();
@@ -158,16 +190,47 @@ async function command(page: Page, name: string) {
   await option.first().click();
 }
 
+/**
+ * Basalt's Links view exists, but no default layout shows it. It's added to the
+ * saved layout before any step, so a reload can't lose work. A layout it can't
+ * read just leaves the probe unread.
+ */
+async function addLinksTab(page: Page) {
+  const saved = () => page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith("basalt.workspace.")));
+  await expect.poll(saved).toBe(true);
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((k) => k.startsWith("basalt.workspace."))!;
+    const ws = JSON.parse(localStorage.getItem(key)!) as { panes: Record<string, { tabs?: string[] }> };
+    const dock = Object.values(ws.panes).find((p) => p.tabs?.some((t) => t.endsWith("view:backlinks")));
+    dock?.tabs?.push(`${String.fromCharCode(0)}view:links`);
+    localStorage.setItem(key, JSON.stringify(ws));
+  });
+  await page.reload();
+  await expect(page.locator(".sidebar")).toBeVisible();
+}
+
 async function dockTab(page: Page, name: string) {
-  const tab = page.getByRole("tab", { name, exact: true });
+  // A note's own tab can have the same name, as Links.md does.
+  const tab = page.locator(".pane.dock").getByRole("tab", { name, exact: true });
   if (!(await tab.count())) throw new Skip(`no ${name} panel`);
   await tab.first().click();
+}
+
+/** Every file in the vault, relative. Hidden ones aren't part of it to either app. */
+function vaultFiles(dir: string, under = ""): string[] {
+  return readdirSync(join(dir, under), { withFileTypes: true }).flatMap((e) => {
+    if (e.name.startsWith(".")) return [];
+    const rel = under ? `${under}/${e.name}` : e.name;
+    return e.isDirectory() ? vaultFiles(dir, rel) : [rel];
+  });
 }
 
 const int = (s: string | null) => Number((s ?? "").replace(/[^\d]/g, ""));
 
 async function observe(page: Page, dir: string, s: Extract<Step, { do: "observe" }>): Promise<unknown> {
-  if (s.path) await openNote(page, s.path);
+  // The side panels stay on the last note when an image or canvas is opened, so they'd answer for the wrong file.
+  if (s.path && !isNote(s.path)) throw new Unread(`Basalt's ${s.what} panel only follows notes, so it can't show ${s.path}`);
+  if (s.path) await openNote(page, dir, s.path);
   await page.waitForTimeout(500);
   switch (s.what) {
     case "words": {
@@ -212,9 +275,31 @@ async function observe(page: Page, dir: string, s: Extract<Step, { do: "observe"
       if (!m) throw new Skip("couldn't read Search's count");
       return Number(m[1]);
     }
+    case "unresolved": {
+      const files = vaultFiles(dir);
+      const canvas = files.find((f) => /\.canvas$/i.test(f));
+      if (canvas) throw new Unread(`Basalt's Links panel only follows notes, so it can't read the links in ${canvas}`);
+      if (!(await page.locator(".pane.dock").getByRole("tab", { name: "Links", exact: true }).count())) throw new Unread("no Links panel");
+      const pairs: [string, string][] = [];
+      for (const note of files.filter(isNote)) {
+        await openNote(page, dir, note);
+        await dockTab(page, "Links");
+        await expect(page.locator(".outgoing")).toBeVisible();
+        await page.waitForTimeout(200);
+        for (const link of await page.locator(".outgoing-item.unresolved").allTextContents()) pairs.push([note, link]);
+      }
+      return pairs.sort((a, b) => (a.join("\0") < b.join("\0") ? -1 : 1));
+    }
     case "reading-text": {
       await page.locator('button[title^="Toggle Reading view"]').first().click();
-      const text = await page.locator(".pane:not(.dock) .reading-view").first().innerText();
+      // Embeds fill in after the page shows, so read once it stops changing. A blank page gets longer, but can be the answer.
+      const view = page.locator(".pane:not(.dock) .reading-view").first();
+      let text = await view.innerText();
+      for (let i = 0, last: string | null = null; text !== last || (!text && i < 5); i++) {
+        last = text;
+        await page.waitForTimeout(500);
+        text = await view.innerText();
+      }
       await page.locator('button[title^="Toggle Reading view"]').first().click();
       return text.replace(/\s+/g, " ").trim();
     }
@@ -228,11 +313,18 @@ for (const id of PLAN) {
   test(id, async ({ page }) => {
     const dir = join(RUN, "basalt", id);
     const steps = JSON.parse(readFileSync(join(RUN, "cases", id, "steps.json"), "utf8")) as Step[];
-    const out: { observations: Record<string, unknown>; skipped?: string } = { observations: {} };
+    const out: { observations: Record<string, unknown>; unread: Record<string, string>; skipped?: string } = { observations: {}, unread: {} };
+    const gap = settingGap(id);
+    if (gap) {
+      mkdirSync(join(RUN, "basalt-out"), { recursive: true });
+      writeFileSync(join(RUN, "basalt-out", `${id}.json`), JSON.stringify({ ...out, skipped: gap }, null, 2));
+      return;
+    }
     const server = await serve(dir);
     try {
       await page.goto(server.url + "/");
       await expect(page.locator(".sidebar")).toBeVisible();
+      if (steps.some((s) => s.do === "observe" && s.what === "unresolved")) await addLinksTab(page);
       for (const s of steps) {
         switch (s.do) {
           case "rename":
@@ -245,21 +337,26 @@ for (const id of PLAN) {
             await remove(page, dir, s.path);
             break;
           case "type":
-            await openNote(page, s.path);
+            await openNote(page, dir, s.path);
             await caret(page, s.at);
             await page.keyboard.type(s.text);
             break;
           case "key":
-            await openNote(page, s.path);
+            await openNote(page, dir, s.path);
             await caret(page, s.at);
             await page.keyboard.press(chord(s.keys));
             break;
           case "command":
-            if (s.path) await openNote(page, s.path);
+            if (s.path) await openNote(page, dir, s.path);
             await command(page, s.name);
             break;
           case "observe":
-            out.observations[s.name] = await observe(page, dir, s);
+            try {
+              out.observations[s.name] = await observe(page, dir, s);
+            } catch (e) {
+              if (!(e instanceof Unread)) throw e;
+              out.unread[s.name] = e.message;
+            }
             break;
           case "wait":
             await page.waitForTimeout(s.ms ?? 2000);
