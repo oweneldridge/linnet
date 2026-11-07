@@ -1,0 +1,9 @@
+{
+  "title": "A deep copy first by path against a shallow one, from the root",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

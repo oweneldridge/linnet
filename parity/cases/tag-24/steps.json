@@ -1,0 +1,362 @@
+[
+  {
+    "do": "observe",
+    "name": "N01",
+    "what": "tags",
+    "path": "N01.md"
+  },
+  {
+    "do": "observe",
+    "name": "N02",
+    "what": "tags",
+    "path": "N02.md"
+  },
+  {
+    "do": "observe",
+    "name": "N03",
+    "what": "tags",
+    "path": "N03.md"
+  },
+  {
+    "do": "observe",
+    "name": "N04",
+    "what": "tags",
+    "path": "N04.md"
+  },
+  {
+    "do": "observe",
+    "name": "N05",
+    "what": "tags",
+    "path": "N05.md"
+  },
+  {
+    "do": "observe",
+    "name": "N06",
+    "what": "tags",
+    "path": "N06.md"
+  },
+  {
+    "do": "observe",
+    "name": "N07",
+    "what": "tags",
+    "path": "N07.md"
+  },
+  {
+    "do": "observe",
+    "name": "N08",
+    "what": "tags",
+    "path": "N08.md"
+  },
+  {
+    "do": "observe",
+    "name": "N09",
+    "what": "tags",
+    "path": "N09.md"
+  },
+  {
+    "do": "observe",
+    "name": "N10",
+    "what": "tags",
+    "path": "N10.md"
+  },
+  {
+    "do": "observe",
+    "name": "N11",
+    "what": "tags",
+    "path": "N11.md"
+  },
+  {
+    "do": "observe",
+    "name": "N12",
+    "what": "tags",
+    "path": "N12.md"
+  },
+  {
+    "do": "observe",
+    "name": "N13",
+    "what": "tags",
+    "path": "N13.md"
+  },
+  {
+    "do": "observe",
+    "name": "N14",
+    "what": "tags",
+    "path": "N14.md"
+  },
+  {
+    "do": "observe",
+    "name": "N15",
+    "what": "tags",
+    "path": "N15.md"
+  },
+  {
+    "do": "observe",
+    "name": "N16",
+    "what": "tags",
+    "path": "N16.md"
+  },
+  {
+    "do": "observe",
+    "name": "N17",
+    "what": "tags",
+    "path": "N17.md"
+  },
+  {
+    "do": "observe",
+    "name": "N18",
+    "what": "tags",
+    "path": "N18.md"
+  },
+  {
+    "do": "observe",
+    "name": "N19",
+    "what": "tags",
+    "path": "N19.md"
+  },
+  {
+    "do": "observe",
+    "name": "N20",
+    "what": "tags",
+    "path": "N20.md"
+  },
+  {
+    "do": "observe",
+    "name": "N21",
+    "what": "tags",
+    "path": "N21.md"
+  },
+  {
+    "do": "observe",
+    "name": "N22",
+    "what": "tags",
+    "path": "N22.md"
+  },
+  {
+    "do": "observe",
+    "name": "N23",
+    "what": "tags",
+    "path": "N23.md"
+  },
+  {
+    "do": "observe",
+    "name": "N24",
+    "what": "tags",
+    "path": "N24.md"
+  },
+  {
+    "do": "observe",
+    "name": "N25",
+    "what": "tags",
+    "path": "N25.md"
+  },
+  {
+    "do": "observe",
+    "name": "N26",
+    "what": "tags",
+    "path": "N26.md"
+  },
+  {
+    "do": "observe",
+    "name": "N27",
+    "what": "tags",
+    "path": "N27.md"
+  },
+  {
+    "do": "observe",
+    "name": "N28",
+    "what": "tags",
+    "path": "N28.md"
+  },
+  {
+    "do": "observe",
+    "name": "N29",
+    "what": "tags",
+    "path": "N29.md"
+  },
+  {
+    "do": "observe",
+    "name": "N30",
+    "what": "tags",
+    "path": "N30.md"
+  },
+  {
+    "do": "observe",
+    "name": "N31",
+    "what": "tags",
+    "path": "N31.md"
+  },
+  {
+    "do": "observe",
+    "name": "N32",
+    "what": "tags",
+    "path": "N32.md"
+  },
+  {
+    "do": "observe",
+    "name": "N33",
+    "what": "tags",
+    "path": "N33.md"
+  },
+  {
+    "do": "observe",
+    "name": "N34",
+    "what": "tags",
+    "path": "N34.md"
+  },
+  {
+    "do": "observe",
+    "name": "N35",
+    "what": "tags",
+    "path": "N35.md"
+  },
+  {
+    "do": "observe",
+    "name": "N36",
+    "what": "tags",
+    "path": "N36.md"
+  },
+  {
+    "do": "observe",
+    "name": "N37",
+    "what": "tags",
+    "path": "N37.md"
+  },
+  {
+    "do": "observe",
+    "name": "N38",
+    "what": "tags",
+    "path": "N38.md"
+  },
+  {
+    "do": "observe",
+    "name": "N39",
+    "what": "tags",
+    "path": "N39.md"
+  },
+  {
+    "do": "observe",
+    "name": "N40",
+    "what": "tags",
+    "path": "N40.md"
+  },
+  {
+    "do": "observe",
+    "name": "N41",
+    "what": "tags",
+    "path": "N41.md"
+  },
+  {
+    "do": "observe",
+    "name": "N42",
+    "what": "tags",
+    "path": "N42.md"
+  },
+  {
+    "do": "observe",
+    "name": "N43",
+    "what": "tags",
+    "path": "N43.md"
+  },
+  {
+    "do": "observe",
+    "name": "N44",
+    "what": "tags",
+    "path": "N44.md"
+  },
+  {
+    "do": "observe",
+    "name": "N45",
+    "what": "tags",
+    "path": "N45.md"
+  },
+  {
+    "do": "observe",
+    "name": "N46",
+    "what": "tags",
+    "path": "N46.md"
+  },
+  {
+    "do": "observe",
+    "name": "N47",
+    "what": "tags",
+    "path": "N47.md"
+  },
+  {
+    "do": "observe",
+    "name": "N48",
+    "what": "tags",
+    "path": "N48.md"
+  },
+  {
+    "do": "observe",
+    "name": "N49",
+    "what": "tags",
+    "path": "N49.md"
+  },
+  {
+    "do": "observe",
+    "name": "N50",
+    "what": "tags",
+    "path": "N50.md"
+  },
+  {
+    "do": "observe",
+    "name": "N51",
+    "what": "tags",
+    "path": "N51.md"
+  },
+  {
+    "do": "observe",
+    "name": "N52",
+    "what": "tags",
+    "path": "N52.md"
+  },
+  {
+    "do": "observe",
+    "name": "N53",
+    "what": "tags",
+    "path": "N53.md"
+  },
+  {
+    "do": "observe",
+    "name": "N54",
+    "what": "tags",
+    "path": "N54.md"
+  },
+  {
+    "do": "observe",
+    "name": "N55",
+    "what": "tags",
+    "path": "N55.md"
+  },
+  {
+    "do": "observe",
+    "name": "N56",
+    "what": "tags",
+    "path": "N56.md"
+  },
+  {
+    "do": "observe",
+    "name": "N57",
+    "what": "tags",
+    "path": "N57.md"
+  },
+  {
+    "do": "observe",
+    "name": "N58",
+    "what": "tags",
+    "path": "N58.md"
+  },
+  {
+    "do": "observe",
+    "name": "N59",
+    "what": "tags",
+    "path": "N59.md"
+  },
+  {
+    "do": "observe",
+    "name": "N60",
+    "what": "tags",
+    "path": "N60.md"
+  }
+]
