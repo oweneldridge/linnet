@@ -22,10 +22,11 @@ function fromSourceFolder(path: string, sourceRel: string | null): string {
 
 /**
  * The candidate a link path points at. In order: a file at that path from the
- * vault root, one at that path from the source note's folder, then the shallowest
- * file whose path ends with it, then the first by path. A path starting with ./,
- * ../ or / only means that one place. Letter case doesn't matter. `defaultExt` is
- * tried after the path as written.
+ * vault root, one at that path from the source note's folder, then a file whose
+ * path ends with it, those under the source note's folder first, then the shallowest,
+ * then the first by path. The ending needn't start at a folder (lr-50). A leading /
+ * means that one place, and ./ and ../ are worked out from the source note's folder
+ * first (lr-48). Letter case doesn't matter. `defaultExt` is tried after the path as written.
  */
 export function linkpathDest<T>(
   linkpath: string,
@@ -34,22 +35,29 @@ export function linkpathDest<T>(
   relOf: (c: T) => string,
   defaultExt = "",
 ): T | null {
-  const path = fold(linkpath.replace(/\\/g, "/"));
+  const path = fold(linkpath);
   if (!path || path.endsWith("/")) return null;
   const files = cands.map((c) => ({ c, rel: fold(relOf(c)) }));
   const ext = fold(defaultExt);
   const at = (full: string) =>
     files.find((f) => f.rel === full) ?? (ext ? files.find((f) => f.rel === full + ext) : undefined);
 
-  if (path.startsWith("./") || path.startsWith("../")) return at(fromSourceFolder(path, sourceRel))?.c ?? null;
   if (path.startsWith("/")) return at(path.slice(1))?.c ?? null;
 
+  const relative = path.startsWith("./") || path.startsWith("../");
+  const want = relative ? fromSourceFolder(path, sourceRel) : path;
   const folder = sourceRel ? fold(sourceRel).split("/").slice(0, -1).join("/") : "";
+  const inFolder = folder ? `${folder}/` : null;
   const ending = (tail: string) => {
-    const hits = files.filter((f) => f.rel.endsWith(`/${tail}`));
-    return hits.sort((a, b) => compareRels(a.rel, b.rel))[0];
+    const suffix = tail.includes("/") ? tail : `/${tail}`;
+    const hits = files.filter((f) => f.rel.endsWith(suffix));
+    const near = inFolder ? hits.filter((f) => f.rel.startsWith(inFolder)) : [];
+    return (near.length ? near : hits).sort((a, b) => compareRels(a.rel, b.rel))[0];
   };
   const hit =
-    at(path) ?? (folder ? at(`${folder}/${path}`) : undefined) ?? ending(path) ?? (ext ? ending(path + ext) : undefined);
+    at(want) ??
+    (folder && !relative ? at(`${folder}/${want}`) : undefined) ??
+    ending(want) ??
+    (ext ? ending(want + ext) : undefined);
   return hit?.c ?? null;
 }

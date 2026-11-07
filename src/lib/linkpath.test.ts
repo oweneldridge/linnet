@@ -52,13 +52,26 @@ describe("linkpathDest", () => {
     expect(dest("Figure.PNG", "Src.md", ["Figure.png"], "")).toBe("Figure.png");
   });
 
-  it("matches a partial path only at a folder boundary", () => {
-    expect(dest("B/Target", "Src.md", ["AB/Target.md"])).toBe(null);
+  it("lr-50 a partial path can start inside a folder name, but a name must be whole", () => {
+    expect(dest("B/Target", "Src.md", ["AB/Target.md"])).toBe("AB/Target.md");
     expect(dest("arget", "Src.md", ["Target.md"])).toBe(null);
   });
 
-  it("treats a backslash as a folder separator", () => {
-    expect(dest("Sub\\Target", "Src.md", ["Sub/Target.md"])).toBe("Sub/Target.md");
+  it("lr-44 a copy under the source note's folder beats a shallower one elsewhere", () => {
+    expect(dest("Target", "X/Note.md", ["A/Target.md", "X/Deep/Target.md"])).toBe("X/Deep/Target.md");
+  });
+
+  it("lr-43 a copy in a parent of the source note's folder gets no such preference", () => {
+    expect(dest("Target", "X/Y/Note.md", ["A/Target.md", "X/Target.md"])).toBe("A/Target.md");
+  });
+
+  it("lr-48 a relative path is worked out from the source note's folder, then searched", () => {
+    expect(dest("../Target", "Sub/Note.md", ["A/Target.md"])).toBe("A/Target.md");
+    expect(dest("./Target", "Sub/Note.md", ["A/Target.md"])).toBe(null);
+  });
+
+  it("reads a backslash as part of the name", () => {
+    expect(dest("Sub\\Target", "Src.md", ["Sub/Target.md"])).toBeNull();
   });
 
   it("works with no source note", () => {
