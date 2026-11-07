@@ -17,6 +17,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { blockDepths, frontmatterEnd, mdImageTarget, proseMask, TAG_BEFORE, TAG_NAME, wikilinkLabel } from "./markdown";
 
 const TAG_AT = new RegExp(`^#(${TAG_NAME})`, "u");
+import { findComments } from "./comments";
 import { parseFm } from "./frontmatter";
 import { calloutColor, calloutIcon } from "./callouticons";
 import { ObsidianTasks } from "./mdTasks";
@@ -1114,19 +1115,11 @@ function renderDoc(text: string, map: number[] | undefined, ctx: Ctx, depth: num
 // ---------------------------------------------------------------------------
 // Line-preserving pre-passes.
 
-/** Remove Obsidian `%%comments%%` (inline + multi-line) outside code spans, so
- * reading mode and export hide them (matching Obsidian). Fenced and inline code
- * are preserved. */
+/** The note as Reading view reads it, with its `%%comments%%` taken out. */
 export function stripComments(md: string): string {
   return stripCommentsMapped(md).text;
 }
 
-/** stripComments plus, for each output line, the source line it starts on, so
- * a reading-view checkbox can point back at the right line after a multi-line
- * comment is removed. */
-/** Code (left alone: ``` and ~~~ fences, `` `` `` and ` spans) or an
- * Obsidian `%%comment%%`, inline or over lines. */
-const COMMENT_OR_CODE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|``[^\n]*?``|`[^`\n]*`)|%%[\s\S]*?%%/g;
 
 /** A line indented four spaces or a tab past any quote or list markers, which
  * may be code depending on the lines around it (more than that, as it only
@@ -1501,31 +1494,32 @@ export function mayNestDeep(md: string): boolean {
 // A tab is up to four columns, so a line needs at least this many of them.
 const DEEP_HINT = new RegExp(`(?:^|\\n)[ \\t>*+\\-.)0-9]{${Math.ceil((MAX_DEPTH + 1) / 4)}}`);
 
-/** `md` with its `%%comments%%` taken out, as Reading view takes them out, and
- * where each offset of that text was in `md`. */
+/** The note without its comments, and how to turn an offset in that back into one in the note. */
 function withoutComments(md: string): { text: string; at: (p: number) => number } {
-  if (!md.includes("%%")) return { text: md, at: (p) => p };
-  const kept: [number, number][] = []; // where each kept stretch starts: [in the text, in md]
+  const spans = md.includes("%%") ? commentRanges(md) : [];
+  if (!spans.length) return { text: md, at: (p) => p };
+  const cuts: { after: number; shift: number }[] = [];
   let text = "";
-  let last = 0;
-  for (const r of commentsAndCode(md)) {
-    if (r.code || r.from < last) continue;
-    kept.push([text.length, last]);
-    text += md.slice(last, r.from);
-    last = r.to;
+  let kept = 0;
+  let shift = 0;
+  for (const [from, to] of spans) {
+    text += md.slice(kept, from);
+    shift += to - from;
+    cuts.push({ after: text.length, shift });
+    kept = to;
   }
-  kept.push([text.length, last]);
-  text += md.slice(last);
-  const at = (p: number) => {
-    let lo = 0;
-    for (let hi = kept.length - 1; lo < hi; ) {
-      const mid = (lo + hi + 1) >> 1;
-      if (kept[mid][0] <= p) lo = mid;
-      else hi = mid - 1;
-    }
-    return kept[lo][1] + p - kept[lo][0];
+  text += md.slice(kept);
+  return {
+    text,
+    at: (p) => {
+      let by = 0;
+      for (const c of cuts) {
+        if (c.after > p) break;
+        by = c.shift;
+      }
+      return p + by;
+    },
   };
-  return { text, at };
 }
 
 /** `rawRanges` as Reading view sees the note: with its `%%comments%%` taken
@@ -1536,54 +1530,30 @@ export function rawRangesBeyondComments(md: string, indented: boolean, withHtml 
   return rawRanges(text, indented, withHtml, 0, false, deep).map(back);
 }
 
-/** The code and comments in `md`, in order: `code` is true for code (left as
- * written), false for a `%%comment%%`. */
-function* commentsAndCode(md: string): Generator<{ from: number; to: number; code: boolean }> {
-  const re = new RegExp(COMMENT_OR_CODE.source, "g");
-  const blocks = indentedCode(md);
-  let b = 0;
-  for (let m; (m = re.exec(md)); ) {
-    while (b < blocks.length && blocks[b][1] <= m.index) b++;
-    const block = blocks[b];
-    if (block && block[0] <= m.index) {
-      yield { from: block[0], to: block[1], code: true };
-      re.lastIndex = block[1];
-      continue;
-    }
-    yield { from: m.index, to: m.index + m[0].length, code: m[1] !== undefined };
-  }
-}
-
-/** Where each `%%comment%%` is, as [from, to) offsets, skipping code. */
+/** Where the `%%comments%%` in a note are, from one `%%` to the other. */
 export function commentRanges(md: string): [number, number][] {
-  const out: [number, number][] = [];
-  for (const r of commentsAndCode(md)) if (!r.code) out.push([r.from, r.to]);
-  return out;
+  return findComments(md, indentedCode(md));
 }
 
+/** The note without its comments, and for each line of that the source line it starts on. */
 export function stripCommentsMapped(md: string): { text: string; map: number[] } {
   const map = [0];
-  if (!md.includes("%%")) {
-    for (let p = md.indexOf("\n"); p !== -1; p = md.indexOf("\n", p + 1)) map.push(map.length);
-    return { text: md, map };
-  }
   let text = "";
-  let src = 0; // source line at the current position
-  const copy = (chunk: string) => {
-    text += chunk;
-    for (let p = chunk.indexOf("\n"); p !== -1; p = chunk.indexOf("\n", p + 1)) map.push(++src);
+  let line = 0;
+  let at = 0;
+  const newlines = (from: number, to: number, each: () => void) => {
+    for (let n = md.indexOf("\n", from); n >= 0 && n < to; n = md.indexOf("\n", n + 1)) each();
   };
-  let last = 0;
-  for (const r of commentsAndCode(md)) {
-    if (r.from < last) continue;
-    const found = md.slice(r.from, r.to);
-    copy(md.slice(last, r.from));
-    if (r.code) copy(found);
-    else for (let p = found.indexOf("\n"); p !== -1; p = found.indexOf("\n", p + 1)) src++;
-    last = r.to;
+  const skip = () => line++;
+  const keep = () => map.push(++line);
+  for (const [from, to] of md.includes("%%") ? commentRanges(md) : []) {
+    newlines(at, from, keep);
+    newlines(from, to, skip);
+    text += md.slice(at, from);
+    at = to;
   }
-  copy(md.slice(last));
-  return { text, map };
+  newlines(at, md.length, keep);
+  return { text: text + md.slice(at), map };
 }
 
 /** Conceal Obsidian block-reference markers (`^blockid` at a line's end or on

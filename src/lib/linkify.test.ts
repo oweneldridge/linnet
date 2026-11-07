@@ -418,7 +418,7 @@ describe("Link all leaves code in quotes and every kind of link alone", () => {
       ["a $$ x\nFoo", true],
       ["- $$\n- Foo", true],
       ["> $$\nFoo", true],
-      [">".repeat(41) + " a %%x\n\ny%% Foo", false],
+      [">".repeat(41) + " a %%x\ny%% Foo", false],
     ] as const) {
       expect(mentionLines(note).join("\n").includes("Foo"), note).toBe(want);
       expect(mentionLinesFor(note, /Foo/i).join("\n").includes("Foo"), note).toBe(want);

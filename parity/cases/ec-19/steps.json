@@ -1,0 +1,101 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "N01",
+    "what": "reading-text",
+    "path": "N01.md"
+  },
+  {
+    "do": "observe",
+    "name": "N02",
+    "what": "reading-text",
+    "path": "N02.md"
+  },
+  {
+    "do": "observe",
+    "name": "N03",
+    "what": "reading-text",
+    "path": "N03.md"
+  },
+  {
+    "do": "observe",
+    "name": "N04",
+    "what": "reading-text",
+    "path": "N04.md"
+  },
+  {
+    "do": "observe",
+    "name": "N05",
+    "what": "reading-text",
+    "path": "N05.md"
+  },
+  {
+    "do": "observe",
+    "name": "N06",
+    "what": "reading-text",
+    "path": "N06.md"
+  },
+  {
+    "do": "observe",
+    "name": "N07",
+    "what": "reading-text",
+    "path": "N07.md"
+  },
+  {
+    "do": "observe",
+    "name": "N08",
+    "what": "reading-text",
+    "path": "N08.md"
+  },
+  {
+    "do": "observe",
+    "name": "N09",
+    "what": "reading-text",
+    "path": "N09.md"
+  },
+  {
+    "do": "observe",
+    "name": "N10",
+    "what": "reading-text",
+    "path": "N10.md"
+  },
+  {
+    "do": "observe",
+    "name": "N11",
+    "what": "reading-text",
+    "path": "N11.md"
+  },
+  {
+    "do": "observe",
+    "name": "N12",
+    "what": "reading-text",
+    "path": "N12.md"
+  },
+  {
+    "do": "observe",
+    "name": "N13",
+    "what": "reading-text",
+    "path": "N13.md"
+  },
+  {
+    "do": "observe",
+    "name": "N14",
+    "what": "reading-text",
+    "path": "N14.md"
+  },
+  {
+    "do": "observe",
+    "name": "N15",
+    "what": "reading-text",
+    "path": "N15.md"
+  },
+  {
+    "do": "observe",
+    "name": "N16",
+    "what": "reading-text",
+    "path": "N16.md"
+  }
+]
