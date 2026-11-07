@@ -12,6 +12,7 @@ const BASALT_CHOICES = new Set([
   "lr-42", // Obsidian's answer depends on which copy arrived first. Basalt goes by path: see linkpath.test.ts.
   "lr-30", // Basalt also lets a plain [[alias]] reach its note. Obsidian leaves it unresolved.
   "ld-09", // The same choice as lr-30.
+  "lr-65", // Obsidian drops a Markdown link with a malformed escape. Basalt still follows it.
 ]);
 
 function walk(dir: string, base = dir, out: string[] = []): string[] {

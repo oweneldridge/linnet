@@ -1,0 +1,34 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "b1",
+    "what": "backlinks",
+    "path": "100%.md"
+  },
+  {
+    "do": "observe",
+    "name": "b2",
+    "what": "backlinks",
+    "path": "100%25%.md"
+  },
+  {
+    "do": "observe",
+    "name": "b3",
+    "what": "backlinks",
+    "path": "100%%.md"
+  },
+  {
+    "do": "observe",
+    "name": "b4",
+    "what": "backlinks",
+    "path": "100% done.md"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved",
+    "what": "unresolved"
+  }
+]
