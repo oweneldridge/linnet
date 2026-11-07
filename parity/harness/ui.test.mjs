@@ -27,14 +27,22 @@ if (deny && script.includes("frontmost")) { process.stderr.write("execution erro
   cliVersion.cached = "1.14.5 (installer 1.14.4)";
   uiTest.reset();
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
-  try {
-    return fn(calls);
-  } finally {
+  const end = () => {
     delete process.env.PARITY_OSASCRIPT;
     delete process.env.FAKE_DENY;
     uiTest.reset();
     rmSync(dir, { recursive: true, force: true });
+  };
+  let out;
+  try {
+    out = fn(calls);
+  } catch (e) {
+    end();
+    throw e;
   }
+  if (out?.then) return out.finally(end);
+  end();
+  return out;
 }
 const pressesReturn = (s) => s.includes("key code 36");
 const isChord = (s) => s.includes(" using {");
@@ -134,4 +142,141 @@ test("the UI driver's scripts compile", { skip: process.platform !== "darwin" },
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const page = (...top) => ({ minimized: false, sheet: false, top: ["app-container", ...top] });
+
+test("a scan reports what's left open by class, and never by title", () => {
+  assert.deepEqual(uiTest.readScan({ windows: [page()] }), { open: [] });
+  assert.deepEqual(uiTest.readScan({ windows: [page("modal-container,mod-dim")] }), { open: ["modal-container"] });
+  assert.deepEqual(uiTest.readScan({ windows: [page("something-new")] }), { open: ["something-new"] });
+  assert.deepEqual(uiTest.readScan({ windows: [page("notice-container")] }), { open: [] });
+  assert.deepEqual(uiTest.readScan({ windows: [page("")] }), { open: ["an unnamed element"] });
+  assert.deepEqual(uiTest.readScan({ windows: [{ ...page(), sheet: true }] }), { open: ["a system dialog"] });
+  assert.deepEqual(uiTest.readScan({ windows: [page()], menus: 1 }), { open: ["a native menu"] });
+  assert.deepEqual(uiTest.readScan({ windows: [page(), { minimized: false, sheet: false, top: null }] }), { open: ["another window"] });
+  assert.deepEqual(uiTest.readScan({ windows: [{ minimized: false, sheet: false, top: ["titlebar", "vertical-tab-header"] }, page()] }), { open: ["another window"] });
+});
+
+test("a scan that can't see the page never says nothing is open", () => {
+  for (const scan of [{ windows: [] }, { windows: [{ minimized: false, sheet: false, top: null }] }, { windows: [{ minimized: false, sheet: false, top: [] }] }]) {
+    const r = uiTest.readScan(scan);
+    assert.ok(r.blind, JSON.stringify(scan));
+    assert.equal(r.open, undefined);
+    assert.equal(r.final, undefined);
+  }
+  const min = uiTest.readScan({ windows: [{ minimized: true, sheet: false, top: null }] });
+  assert.match(min.blind, /minimized/);
+  assert.equal(min.final, true);
+});
+
+// Answers a scan from the list, in order. The last answer repeats.
+const scans = (...answers) => {
+  let i = 0;
+  const look = async () => answers[Math.min(i++, answers.length - 1)];
+  look.count = () => i;
+  return look;
+};
+const reloads = () => {
+  const r = async () => void r.count++;
+  r.count = 0;
+  return r;
+};
+
+test("a case that ends with a dialog open fails, and the run goes on", async () => {
+  uiTest.reset();
+  await assert.rejects(uiTest.endCheck(scans({ open: ["modal-container"] })), (e) => {
+    assert.match(e.message, /modal-container/);
+    assert.doesNotMatch(e.message, /stopped the run/);
+    return true;
+  });
+  assert.equal(uiTest.haltedNow(), null);
+});
+
+test("a case that ends with nothing open passes", async () => {
+  uiTest.reset();
+  await uiTest.endCheck(scans({ open: [] }));
+  assert.equal(uiTest.haltedNow(), null);
+});
+
+test("not seeing the page at the end of a case stops the run", async () => {
+  uiTest.reset();
+  await assert.rejects(uiTest.endCheck(scans({ blind: "the fixture window is minimized", final: true })), /stopped the run: the fixture window is minimized/);
+  uiTest.reset();
+});
+
+const noEscape = () => assert.fail("Escape wasn't needed");
+
+test("an open dialog is reloaded away, and only checked again after that", async () => {
+  uiTest.reset();
+  const r = reloads();
+  const look = scans({ open: ["modal-container"] }, { open: [] });
+  await uiTest.closeDialogs("v", look, r, noEscape);
+  assert.equal(r.count, 1);
+  assert.equal(look.count(), 2);
+  assert.equal(uiTest.haltedNow(), null);
+});
+
+test("what outlives a reload gets one Escape, in the guarded form", async () => {
+  uiTest.reset();
+  const r = reloads();
+  let escapes = 0;
+  await uiTest.closeDialogs("v", scans({ open: ["a native menu"] }, { open: ["a native menu"] }, { open: [] }), r, () => void escapes++);
+  assert.equal(r.count, 1);
+  assert.equal(escapes, 1);
+  assert.equal(uiTest.haltedNow(), null);
+});
+
+test("the real Escape checks the front app first, and a refusal stops the run", async () => {
+  await fakeOsascript(async (calls) => {
+    process.env.FAKE_DENY = "the frontmost app is Terminal, not Obsidian";
+    await assert.rejects(uiTest.closeDialogs("v", scans({ open: ["a native menu"] }), async () => {}), /stopped the run: the frontmost app is Terminal/);
+    const [{ script }] = calls();
+    assert.ok(guardedFirst(script, "key code 53"));
+  });
+});
+
+test("nothing open means no reload", async () => {
+  uiTest.reset();
+  const r = reloads();
+  await uiTest.closeDialogs("v", scans({ open: [] }), r, noEscape);
+  assert.equal(r.count, 0);
+});
+
+test("a dialog a reload and Escape can't close stops the run", async () => {
+  uiTest.reset();
+  const r = reloads();
+  let escapes = 0;
+  await assert.rejects(uiTest.closeDialogs("v", scans({ open: ["a system dialog"] }), r, () => void escapes++), /stopped the run: a system dialog stayed open after a reload and Escape/);
+  assert.equal(r.count, 1);
+  assert.equal(escapes, 1);
+  assert.throws(() => uiTest.press("Enter"), /stopped the run/);
+  uiTest.reset();
+});
+
+test("a blind scan after the reload stops the run too", async () => {
+  uiTest.reset();
+  await assert.rejects(uiTest.closeDialogs("v", scans({ open: ["modal-container"] }, { blind: "can't see the page" }), reloads(), noEscape), /stopped the run: can't see the page/);
+  uiTest.reset();
+});
+
+test("the scan script reads only: no keys, no text", () => {
+  const src = readFileSync(new URL("./drivers/ui-dialogs.js", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /keystroke|keyCode|key code|\.click\(|perform/);
+  assert.doesNotMatch(src, /\.value\(\)\s*\?\?|\.title\(\)|\.name\(\)|\.description\(\)/);
+});
+
+test("the check runs after the case's writes settle and before anything is kept", () => {
+  const src = readFileSync(new URL("./drivers/cli.mjs", import.meta.url), "utf8");
+  const settled = src.indexOf("await steady(fixtureHash, { hold: 2000 })");
+  const checked = src.indexOf("await ui?.ended()");
+  const copied = src.indexOf("cpSync(join(FIXTURE, e), join(vaultDir, e)");
+  assert.ok(settled > 0 && settled < checked && checked < copied);
+});
+
+test("a case that didn't end clean gets its dialogs closed, whatever ended it", () => {
+  const src = readFileSync(new URL("./drivers/ui.mjs", import.meta.url), "utf8");
+  assert.match(src, /async after\(_c, vault\) \{\s+await restoreSettings\(vault\);\s+if \(!endedClean && !halted\) await closeDialogs\(vault\);/);
+  assert.match(src, /async ended\(\) \{\s+await endCheck\(\);\s+endedClean = true;/);
+  assert.match(src, /if \(first\) await closeDialogs\(vault\);/);
 });

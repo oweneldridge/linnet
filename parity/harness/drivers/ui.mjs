@@ -19,6 +19,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let halted = null;
 let activated = false;
 let clipboard = null;
+let endedClean = false;
+
+// Passing messages, not questions. Nothing waits on them.
+const HARMLESS = new Set(["notice-container", "tooltip"]);
 
 const KEY_CODES = { Enter: 36, Return: 36, Tab: 48, Space: 49, Backspace: 51, Delete: 117, Escape: 53, ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126, Home: 115, End: 119, PageUp: 116, PageDown: 121 };
 const MODS = { Mod: "command down", Cmd: "command down", Meta: "command down", Ctrl: "control down", Control: "control down", Alt: "option down", Option: "option down", Shift: "shift down" };
@@ -129,6 +133,68 @@ function preflight() {
     execFileSync(osa(), ["-e", "delay 0.5"], { timeout: 30_000, killSignal: "SIGKILL", stdio: "ignore" });
   }
   frontCheck();
+}
+
+/**
+ * What a scan found waiting on someone, by class and never by title. Anything
+ * on top of the page that isn't known to be harmless counts, so a new kind
+ * fails a case by name rather than slipping through. A scan that couldn't see
+ * the page says so: seeing nothing isn't the same as nothing open.
+ */
+export function readScan({ windows, menus = 0 }) {
+  if (!windows.length) return { blind: "Obsidian shows no windows" };
+  const open = [];
+  if (windows.length > 1) open.push("another window");
+  if (windows.some((w) => w.sheet)) open.push("a system dialog");
+  if (menus) open.push("a native menu");
+  for (const w of windows) {
+    const entries = (w.top ?? []).map((entry) => entry.split(","));
+    if (!entries.some((classes) => classes.includes("app-container"))) continue;
+    for (const classes of entries) {
+      if (classes.includes("app-container") || classes.some((c) => HARMLESS.has(c))) continue;
+      open.push(classes[0] || "an unnamed element");
+    }
+  }
+  if (open.length) return { open };
+  const [w] = windows;
+  if (w.minimized) return { blind: "the fixture window is minimized", final: true };
+  if (!w.top?.some((entry) => entry.split(",").includes("app-container"))) return { blind: "can't see the page in the fixture window" };
+  return { open };
+}
+
+async function scan() {
+  for (let tries = 0; ; tries++) {
+    const out = execFileSync(osa(), ["-l", "JavaScript", here("ui-dialogs.js")], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] });
+    const found = readScan(JSON.parse(out));
+    if (!found.blind) return found;
+    if (lockedNow()) return { blind: "the screen is locked. Unlock it and leave it unlocked for the run", final: true };
+    // The tree takes a moment to come back after a reload.
+    if (found.final || tries >= 20) return found;
+    await sleep(500);
+  }
+}
+
+/** A case whose dialog nobody answered can leave its note unchanged, and that would read as the result. */
+async function endCheck(look = scan) {
+  const { open, blind } = await look();
+  if (blind) halt(blind);
+  if (open.length) throw new Error(`the case left ${open.join(", ")} open at its end, so nothing was recorded. Add a step that answers it`);
+}
+
+/** So one case's dialog can't swallow the next case's keys. A native menu outlives a reload, so Escape gets a turn. */
+async function closeDialogs(vault, look = scan, reloadWindow = reload, escape = () => osascript(`key code ${KEY_CODES.Escape}`, true)) {
+  let found = await look();
+  if (found.blind) halt(found.blind);
+  if (!found.open.length) return;
+  await reloadWindow(vault);
+  found = await look();
+  if (found.open?.length) {
+    escape();
+    await sleep(300);
+    found = await look();
+  }
+  if (found.blind) halt(found.blind);
+  if (found.open.length) halt(`${found.open.join(", ")} stayed open after a reload and Escape. Close it by hand`);
 }
 
 const paste = () => execFileSync("pbpaste", { encoding: "utf8" });
@@ -246,8 +312,11 @@ async function restoreSettings(vault) {
 
 const hooks = {
   async before(c, vault) {
+    endedClean = false;
     await restoreSettings(vault);
+    const first = !activated;
     preflight();
+    if (first) await closeDialogs(vault);
     const entries = Object.entries(c.case.settings ?? {});
     if (!entries.length) return;
     const saved = {};
@@ -262,8 +331,13 @@ const hooks = {
     await reload(vault);
     frontCheck();
   },
+  async ended() {
+    await endCheck();
+    endedClean = true;
+  },
   async after(_c, vault) {
     await restoreSettings(vault);
+    if (!endedClean && !halted) await closeDialogs(vault);
   },
   steps: {
     async type(s, vault) {
@@ -306,4 +380,4 @@ export function close() {
   clipboard = null;
 }
 
-export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, reset: () => void (halted = null) };
+export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, endCheck, closeDialogs, haltedNow: () => halted, reset: () => void (halted = null) };
