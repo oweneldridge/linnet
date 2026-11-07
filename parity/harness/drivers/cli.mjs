@@ -456,6 +456,7 @@ async function steps_(c, vaultDir, rawDir, ui, vault) {
     }
   }
   await steady(fixtureHash, { hold: 2000 });
+  await ui?.ended();
   for (const e of readdirSync(vaultDir)) if (e !== ".obsidian") rmSync(join(vaultDir, e), { recursive: true, force: true });
   for (const e of readdirSync(FIXTURE)) if (e !== ".obsidian") cpSync(join(FIXTURE, e), join(vaultDir, e), { recursive: true });
   return { observations };
