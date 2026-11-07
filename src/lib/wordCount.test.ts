@@ -79,6 +79,7 @@ describe('countableText', () => {
     ['removes a block', '---\na: 1\n---\nbody\n', 'body\n'],
     ['removes a CRLF block', '---\r\na: 1\r\n---\r\nbody', 'body'],
     ['removes an empty block', '---\n---\nbody', 'body'],
+    ['removes a block after a byte order mark', '﻿---\na: 1\n---\nbody\n', 'body\n'],
     ['removes a block closed at the end of the file', '---\na: 1\n---', ''],
     ['removes invalid YAML', '---\n: : :\n---\nbody', 'body'],
     ['leaves a second block', '---\na\n---\n---\nb\n---\n', '---\nb\n---\n'],
