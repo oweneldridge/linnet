@@ -1,0 +1,23 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "type",
+    "path": "digit.md",
+    "at": {
+      "line": 1,
+      "ch": 0
+    },
+    "text": "9"
+  },
+  {
+    "do": "type",
+    "path": "after.md",
+    "at": {
+      "line": 1,
+      "ch": 1
+    },
+    "text": "9"
+  }
+]

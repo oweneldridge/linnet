@@ -1,0 +1,83 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "U206F",
+    "what": "tags",
+    "path": "U206F.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2070",
+    "what": "tags",
+    "path": "U2070.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2065",
+    "what": "tags",
+    "path": "U2065.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2DFF",
+    "what": "tags",
+    "path": "U2DFF.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2E00",
+    "what": "tags",
+    "path": "U2E00.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2E5D",
+    "what": "tags",
+    "path": "U2E5D.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2E5E",
+    "what": "tags",
+    "path": "U2E5E.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2E5F",
+    "what": "tags",
+    "path": "U2E5F.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2E60",
+    "what": "tags",
+    "path": "U2E60.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2E63",
+    "what": "tags",
+    "path": "U2E63.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2E64",
+    "what": "tags",
+    "path": "U2E64.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2E7F",
+    "what": "tags",
+    "path": "U2E7F.md"
+  },
+  {
+    "do": "observe",
+    "name": "U2E80",
+    "what": "tags",
+    "path": "U2E80.md"
+  }
+]
