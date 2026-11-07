@@ -6,7 +6,7 @@ import { RangeSetBuilder } from "@codemirror/state";
 import type { EditorState, Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin } from "@codemirror/view";
 import type { DecorationSet, ViewUpdate } from "@codemirror/view";
-import { tagRegex } from "../lib/markdown";
+import { scanTags } from "../lib/markdown";
 import { isInExcludedRegion, isInHtml, isInLinkContext, frontmatterRange, treeChanged } from "./regions";
 
 const TAG = Decoration.mark({ class: "cm-tag" });
@@ -17,12 +17,9 @@ export function findTags(state: EditorState, ranges: readonly { from: number; to
   const fm = frontmatterRange(state);
   for (const { from, to } of ranges) {
     const text = state.doc.sliceString(from, to);
-    const re = tagRegex();
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text))) {
-      const hashIdx = m[0].indexOf("#");
-      const tagStart = from + m.index + hashIdx;
-      const tagEnd = tagStart + m[1].length;
+    for (const tag of scanTags(text)) {
+      const tagStart = from + tag.from;
+      const tagEnd = from + tag.to;
       if (fm && tagStart < fm.to) continue; // YAML `tags:` lines aren't chips
       if (isInExcludedRegion(state, tagStart)) continue; // code / tables
       if (isInHtml(state, tagStart)) continue; // `fill="#e8710a"` is a colour

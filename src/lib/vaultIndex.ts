@@ -9,7 +9,8 @@
 // `./`/`../` relative forms are all supported.
 import type { VaultNote } from "./vault";
 import { linkpathDest } from "./linkpath";
-import { htmlBlockRanges } from "./htmlBlocks";
+import { parser as commonmark } from "@lezer/markdown";
+import { parseDocument } from "yaml";
 import { keepsEmphasis, mentionLinesFor, mentionRegex } from "./linkify";
 import { indentedCodeLines, quoteMarkOffsets } from "./render";
 import {
@@ -21,8 +22,8 @@ import {
   yamlLinkAt,
   yamlValueLines,
   yamlUnescape,
-  TAG_NAME,
-  tagRegex,
+  scanTags,
+  frontmatterEnd,
   targetPathPart,
   wikilinkRegex,
 } from "./markdown";
@@ -129,42 +130,24 @@ export interface TagCount {
   count: number; // notes containing it
 }
 
-const WHOLE_TAG = new RegExp(`^${TAG_NAME}$`, "u");
-
-/** Tags declared in a leading YAML `tags:` key: a block list (`- a`), a flow list
- * (`[a, b]`) or one value (`a`). A value that isn't a whole tag name gives no tag, so
- * `tags: a, b` and `- a b` give none. */
+/** Tags from a note's frontmatter: the first key that reads `tags` in any letter case, holding
+ * one value or a list of them. A value has to be a string with no space in it, and frontmatter
+ * that isn't valid YAML holds none (tag-22, tag-24, tag-25). */
 function frontmatterTags(lines: string[]): string[] {
-  if (lines.length < 2 || lines[0].trim() !== "---") return [];
-  let end = -1;
-  for (let j = 1; j < lines.length; j++) {
-    const t = lines[j].trim();
-    if (t === "---" || t === "...") {
-      end = j;
-      break;
-    }
-  }
-  if (end === -1) return [];
+  const end = frontmatterEnd(lines);
+  if (end < 2 || !lines.slice(1, end).some((l) => /tags/i.test(l))) return [];
+  const doc = parseDocument(lines.slice(1, end).join("\n"));
+  if (doc.errors.length) return [];
+  const props = doc.toJS() as unknown;
+  if (typeof props !== "object" || props === null || Array.isArray(props)) return [];
+  const key = Object.keys(props).find((k) => k.toLowerCase() === "tags");
+  if (key === undefined) return [];
+  const value = (props as Record<string, unknown>)[key];
   const out: string[] = [];
-  const add = (s: string) => {
-    const v = s.trim().replace(/^['"]|['"]$/g, "").replace(/^#/, "").trim();
-    if (WHOLE_TAG.test(v)) out.push(v);
-  };
-  for (let j = 1; j < end; j++) {
-    const m = /^tags\s*:\s*(.*)$/i.exec(lines[j]);
-    if (!m) continue;
-    const rest = m[1].trim();
-    if (rest.startsWith("[")) {
-      for (const part of rest.replace(/^\[|\]$/g, "").split(",")) add(part);
-    } else if (rest) {
-      add(rest);
-    } else {
-      for (let k = j + 1; k < end; k++) {
-        const lm = /^\s*-\s+(.*)$/.exec(lines[k]);
-        if (!lm) break;
-        add(lm[1]);
-      }
-    }
+  for (const v of Array.isArray(value) ? value : [value]) {
+    if (typeof v !== "string") continue;
+    const name = v.trim().replace(/^#/, "");
+    if (name && !/\s/.test(name)) out.push(name);
   }
   return out;
 }
@@ -250,20 +233,54 @@ const ESCAPE = /\\[!-/:-@[-`{-~]/g;
 const missingName = (raw: string) => targetPathPart(raw).trim().replace(/\.md$/i, "");
 
 // What may come before a quote's `>`: indent, list marks and other quote marks.
+const MATH_ON_LINE = /\$\$[^\n]*?\$\$|\$(?!\s)(?:\\.|[^$\n\\`])+?(?<!\s)\$(?!\d)/g;
+
+/** The lines of a note that can't hold a tag because of a block they're in: CommonMark's HTML
+ * blocks, comments among them, and $ math. Null for a note that can't have any. */
+function linesWithoutTags(content: string, lines: string[]): Set<number> | null {
+  const html = content.includes("<");
+  if (!html && !content.includes("$")) return null;
+  const out = new Set<number>();
+  if (html) {
+    const starts = [0];
+    for (const l of lines) starts.push(starts[starts.length - 1] + l.length + 1);
+    const lineAt = (pos: number) => {
+      let lo = 0;
+      let hi = lines.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid] <= pos) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    };
+    commonmark.parse(content).iterate({
+      enter(n) {
+        if (n.name !== "HTMLBlock" && n.name !== "CommentBlock" && n.name !== "ProcessingInstructionBlock") return;
+        const last = lineAt(n.to);
+        for (let i = lineAt(n.from); i <= last; i++) out.add(i);
+      },
+    });
+  }
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*\$\$/.test(lines[i]) || /\$\$.*\$\$/.test(lines[i])) continue;
+    let close = i + 1;
+    while (close < lines.length && !lines[close].includes("$")) close++;
+    if (close === lines.length) continue;
+    for (let j = i; j <= close; j++) out.add(j);
+    i = close;
+  }
+  return out;
+}
+
 const QUOTE_MARKS_RE = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+|>[ \t]*)*$/;
 
 export function extractTags(content: string, lines = content.split("\n"), mask = proseMask(lines)): string[] {
-  let prose = mask;
-  // An SVG drawing's markup and labels aren't prose (its colours aren't tags), nor is a comment.
-  for (const b of htmlBlockRanges(content)) {
-    if (!/^\s*<(?:svg[\s>]|!--)/i.test(lines[b.fromLine])) continue;
-    if (prose === mask) prose = [...mask];
-    for (let i = b.fromLine; i <= b.toLine; i++) prose[i] = false;
-  }
+  const skipped = linesWithoutTags(content, lines);
   const seen = new Set<string>();
   const out: string[] = [];
   const add = (raw: string) => {
-    const t = raw.replace(/^#/, "").trim();
+    const t = raw.trim();
     if (!t) return;
     const key = t.toLowerCase();
     if (seen.has(key)) return;
@@ -280,24 +297,27 @@ export function extractTags(content: string, lines = content.split("\n"), mask =
   let codeLines: Set<number> | null = null;
   let at = 0;
   const blank = (s: string) => " ".repeat(s.length);
-  const re = tagRegex();
   for (let i = 0; i < lines.length; at += lines[i].length + 1, i++) {
-    if (!prose[i] || !lines[i].includes("#")) continue;
+    if (!mask[i] || !lines[i].includes("#") || skipped?.has(i)) continue;
     if (/^(?: {4}| {0,3}\t)/.test(lines[i]) && (codeLines ??= indentedCodeLines(content)).has(i)) continue;
     const line = lines[i]
       .replace(HTML_COMMENT, blank)
       .replace(INLINE_CODE_RE, blank) // `#x` in code isn't a tag
       .replace(ESCAPE, blank) // `\#x` isn't either, and `\\#x` is (ec-05)
-      .replace(HTML_TAG, blank); // nor is a colour in an HTML attribute
-    re.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(line))) {
-      if (line[m.index - 1] === ">") {
-        const marks = lines[i].slice(0, m.index - 1);
+      .replace(HTML_TAG, blank) // nor is a colour in an HTML attribute
+      .replace(MATH_ON_LINE, blank);
+    const rest = () => {
+      const after: string[] = [];
+      for (let j = i + 1; j < lines.length && lines[j].trim(); j++) after.push(lines[j]);
+      return after.join("\n");
+    };
+    for (const tag of scanTags(line, rest)) {
+      if (line[tag.from - 1] === ">") {
+        const marks = lines[i].slice(0, tag.from - 1);
         if (!QUOTE_MARKS_RE.test(marks)) continue;
-        if (!(plainNote && /^(?: {0,3}> ?)*$/.test(marks)) && !(quoteMarks ??= quoteMarkOffsets(content)).has(at + m.index - 1)) continue;
+        if (!(plainNote && /^(?: {0,3}> ?)*$/.test(marks)) && !(quoteMarks ??= quoteMarkOffsets(content)).has(at + tag.from - 1)) continue;
       }
-      add(m[2]);
+      add(tag.name);
     }
   }
   return out;

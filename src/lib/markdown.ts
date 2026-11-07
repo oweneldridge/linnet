@@ -489,13 +489,11 @@ const BLANK_LINE = /^[ \t\r]*$/;
 // Reading view's nesting limit: deeper, a block shows as its source.
 const MAX_DEPTH = 40;
 
-/** Index of the line closing a leading `---` frontmatter block, or -1. */
+/** Index of the line closing a leading `---` frontmatter block, or -1. The opening line is
+ * only the dashes, while a closing line only has to start with them (tag-24, tag-25). */
 export function frontmatterEnd(lines: string[]): number {
-  if (lines.length < 2 || lines[0].trim() !== "---") return -1;
-  for (let j = 1; j < lines.length; j++) {
-    const t = lines[j].trim();
-    if (t === "---" || t === "...") return j;
-  }
+  if (lines.length < 2 || !/^\uFEFF?---\r?$/.test(lines[0])) return -1;
+  for (let j = 1; j < lines.length; j++) if (lines[j].startsWith("---")) return j;
   return -1;
 }
 
@@ -572,7 +570,7 @@ function flowDepth(line: string, depth: number): number {
 // A tag or an anchor in front of a value.
 const NODE_PROPS = /^(?:(?:!\S*|&\S+)\s+)+/;
 // A block scalar that drops its last line break, so one line of it is the whole value (pl-16).
-const STRIPPED_BLOCK = /^[|>](?:[1-9]?-|-[1-9]?)(?:\s+#.*)?$/;
+const STRIPPED_BLOCK = /^[|>]-(?:\s+#.*)?$/;
 
 /** Marks a stripped block scalar's only line, if it opens with a bracket and nothing follows it. */
 function markBlockLink(lines: string[], out: YamlLine[], first: number, end: number, parent: number): void {
@@ -601,7 +599,7 @@ export function yamlValueLines(lines: string[]): YamlLine[] {
   if (end < 2) return out;
   const block = lines.slice(1, end);
   if (!block.some((l) => l.includes("["))) return out;
-  if (parseDocument(block.join("\n"), { uniqueKeys: false }).errors.length) return out;
+  if (parseDocument(block.join("\n")).errors.length) return out;
   let textIndent = -1;
   let flow = 0;
   let openQuote = false;
@@ -692,18 +690,100 @@ export function highlightRegex(): RegExp {
 // What a tag name can't hold: each of these ends a tag, and one right after the # means no
 // tag. Recorded one code point at a time (specs/tags.md). That leaves - / _ and digits in
 // ASCII, and everything outside these ranges, astral code points included.
-const NOT_IN_TAG = " \\t\\r\\n!-,.:-@\\[-^`{-~\\u00a0\\u1680\\u2000-\\u206f\\u2e00-\\u2e7f\\u3000\\ufeff";
+const NOT_IN_TAG = " \\t\\v\\f\\r\\n!-,.:-@\\[-^`{-~\\u00a0\\u1680\\u2000-\\u206f\\u2e00-\\u2e7f\\u3000\\ufeff";
 
 /** A tag name as regex source: a run of allowed characters that isn't all digits. */
 export const TAG_NAME = `(?![0-9]+(?![^${NOT_IN_TAG}]))[^${NOT_IN_TAG}]+`;
 
-/** The character that may sit right before a tag's #, other than a line start. A `>` is only
- * right as a quote mark, which callers check, since `a>#b` needs the whole line to tell. */
-export const TAG_BEFORE = /[ \t\r\n[%>]/;
+/** A character that can sit right before a tag's #, other than a line start, for readers with
+ * only that one character to go on. `scanTags` has the whole rule. */
+export const TAG_BEFORE = /[\s>*[%]/;
 
-/** Finds tags. Each match starts at the #: group 1 is the tag with its #, group 2 the name. */
+/** Finds tags going by the character before each. Each match starts at the #: group 1 is the
+ * tag with its #, group 2 the name. */
 export function tagRegex(): RegExp {
   return new RegExp(`(?<=^|${TAG_BEFORE.source})(#(${TAG_NAME}))`, "gmu");
+}
+
+const TAG_AT = new RegExp(`#(${TAG_NAME})`, "uy");
+
+/** Whether the ] ending `s` closes a [. */
+function closesBracket(s: string): boolean {
+  let open = 0;
+  let closed = false;
+  for (const c of s) {
+    if (c === "[") open++;
+    else if (c === "]") {
+      closed = open > 0;
+      if (closed) open--;
+    }
+  }
+  return closed;
+}
+
+/**
+ * Whether a # at `at` can start a tag, going by what comes before it. `rest` gives the
+ * paragraph's lines after `text`. Space or nothing will do, and so will the end of a [bracket]
+ * or [link](x), an open %%, code or math that has closed, the first bracket of a pair, or
+ * a *, _, ~~ or == that has a partner in the paragraph (tag-23, tag-24, tag-25). A > is only
+ * right as a quote mark, which callers check.
+ */
+function tagMayFollow(text: string, at: number, rest: () => string): boolean {
+  const c = text[at - 1];
+  if (c === undefined || c === ">" || /\s/.test(c)) return true;
+  const start = text.lastIndexOf("\n\n", at) + 1;
+  const end = text.indexOf("\n\n", at);
+  const after = () => (end < 0 ? `${text.slice(at)}\n${rest()}` : text.slice(at, end));
+  const runStart = () => {
+    let i = at - 1;
+    while (text[i - 1] === c) i--;
+    return i;
+  };
+  switch (c) {
+    case "%":
+      return text[at - 2] === "%";
+    case "`":
+    case "$":
+      return text.slice(start, at - 1).includes(c);
+    case "[":
+      return text[at - 2] !== "[" && text[at - 2] !== "!" && after().includes("]");
+    case "]":
+      return closesBracket(text.slice(start, at));
+    case ")": {
+      const open = text.lastIndexOf("](", at);
+      return open >= start && !/[()\n]/.test(text.slice(open + 2, at - 1)) && closesBracket(text.slice(start, open + 1));
+    }
+    case "*":
+      return text.slice(start, runStart()).includes("*") || after().includes("*");
+    case "_":
+      return text.slice(start, runStart()).includes("_") || /_(?![\p{L}\p{N}])/u.test(after());
+    case "~":
+    case "=":
+      if (text[at - 2] !== c) return false;
+      return text.slice(start, runStart()).includes(c + c) || after().includes(c + c);
+    default:
+      return false;
+  }
+}
+
+/**
+ * The tags in `text`. One straight after another needs nothing between them (`#a#b`), and in
+ * `_` emphasis the closing marks aren't part of the name (`_#a_`).
+ */
+export function scanTags(text: string, rest: () => string = () => ""): { from: number; to: number; name: string }[] {
+  const out: { from: number; to: number; name: string }[] = [];
+  let lastEnd = -1;
+  for (let at = text.indexOf("#"); at >= 0; at = text.indexOf("#", at + 1)) {
+    TAG_AT.lastIndex = at;
+    const m = TAG_AT.exec(text);
+    if (!m || (at !== lastEnd && !tagMayFollow(text, at, rest))) continue;
+    const name = text[at - 1] === "_" ? m[1].replace(/_+$/, "") : m[1];
+    if (!name || /^[0-9]+$/.test(name)) continue;
+    lastEnd = at + 1 + name.length;
+    out.push({ from: at, to: lastEnd, name });
+    at = lastEnd - 1;
+  }
+  return out;
 }
 
 /**

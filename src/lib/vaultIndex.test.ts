@@ -555,7 +555,7 @@ describe("tags and raw HTML", () => {
   it("still reads tags after inline HTML on a line", () => {
     expect(extractTags('<span style="color:red">Important</span> #todo')).toEqual(["todo"]);
     expect(extractTags('<font color="red">Due</font> #deadline')).toEqual(["deadline"]);
-    expect(extractTags("<p>Para</p> #ptag")).toEqual(["ptag"]);
+    expect(extractTags("<p>Para</p> #ptag")).toEqual([]); // a block, not inline: tag-26 N05
     expect(extractTags("x<y and #between z>w")).toEqual(["between"]);
   });
 });
@@ -593,7 +593,7 @@ describe("tags after a `>`", () => {
   });
 
   it("leave a mask passed in as it was", () => {
-    const content = '<svg>\n<text fill="#1a73e8">#x</text>\n</svg>\n#real';
+    const content = '<svg>\n<text fill="#1a73e8">#x</text>\n</svg>\n\n#real';
     const lines = content.split("\n");
     const mask = proseMask(lines);
     expect(extractTags(content, lines, mask)).toEqual(["real"]);
@@ -601,12 +601,12 @@ describe("tags after a `>`", () => {
   });
 
   it("read the note as Reading view does when one is indented", () => {
-    expect(extractTags("<div>x</div>\n- a\n    >#b")).toEqual(["b"]);
+    expect(extractTags("<div>x</div>\n- a\n    >#b")).toEqual([]); // tag-26 N02
     expect(extractTags("[^1]: fn >#q\n2. two\n    >#r")).toEqual(["r"]);
     expect(extractTags("---\nk: |\n  ```\n---\n- a\n    >#c")).toEqual(["c"]);
     expect(extractTags("%% a\nb %%- a\n    >#d")).toEqual(["d"]);
-    expect(extractTags("<div>x</div>\n>#a")).toEqual(["a"]);
-    expect(extractTags("</details>\n> [!note]\n>#e")).toEqual(["e"]);
+    expect(extractTags("<div>x</div>\n>#a")).toEqual([]); // tag-26 N03
+    expect(extractTags("</details>\n> [!note]\n>#e")).toEqual([]); // tag-26 N04
     expect(extractTags(Array.from({ length: 5000 }, (_, i) => `<p>${i}</p>`).join("\n") + "\n- a\n    >#t")).toEqual([]);
   });
 

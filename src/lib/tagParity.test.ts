@@ -8,7 +8,7 @@ type Step = { do: string; name?: string; what?: string; path?: string };
 
 // The tags probe lists a tag once per spelling, with a count. extractTags keeps one spelling
 // per tag, so this compares the set of tags, ignoring case.
-const fold = (names: string[]) => [...new Set(names.map((n) => n.replace(/^#/, "").toLowerCase()))].sort();
+const fold = (names: string[]) => [...new Set(names.map((n) => n.toLowerCase()))].sort();
 
 function recorded() {
   const out: { id: string; name: string; text: string; want: string[] }[] = [];
@@ -21,7 +21,7 @@ function recorded() {
     for (const s of steps) {
       if (s.do !== "observe" || s.what !== "tags" || !s.path) continue;
       const text = readFileSync(join("parity/cases", id, "vault", s.path), "utf8");
-      out.push({ id, name: s.name as string, text, want: fold(observed[s.name as string].map(([t]) => t)) });
+      out.push({ id, name: s.name as string, text, want: fold(observed[s.name as string].map(([t]) => t.slice(1))) });
     }
   }
   return out;
