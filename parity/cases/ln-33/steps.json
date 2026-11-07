@@ -1,0 +1,41 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "end.md",
+    "at": {
+      "line": 1,
+      "ch": 8
+    },
+    "keys": "Tab"
+  },
+  {
+    "do": "key",
+    "path": "loose.md",
+    "at": {
+      "line": 2,
+      "ch": 8
+    },
+    "keys": "Tab"
+  },
+  {
+    "do": "key",
+    "path": "back.md",
+    "at": {
+      "line": 1,
+      "ch": 8
+    },
+    "keys": "Shift-Tab"
+  },
+  {
+    "do": "key",
+    "path": "back2.md",
+    "at": {
+      "line": 1,
+      "ch": 8
+    },
+    "keys": "Shift-Tab"
+  }
+]
