@@ -95,7 +95,7 @@ function extractLinks(lines: string[], prose: boolean[]): LinkOccurrence[] {
     const yaml = yamlLines[i];
     if ((!prose[i] && !yaml) || !lines[i].includes("[")) continue;
     const line = yaml ? lines[i] : lines[i].replace(INLINE_CODE_RE, " "); // `[[x]]` in code isn't a link
-    const ctxAt = (pos: number, len: number) => (yaml ? yamlLinkAt(line, pos, len) : { ok: true, quote: null });
+    const ctxAt = (pos: number, len: number) => (yaml ? yamlLinkAt(line, pos, len, yaml) : { ok: true, quote: null });
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(line))) {

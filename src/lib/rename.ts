@@ -11,6 +11,7 @@ import {
   wikilinkRegex,
   yamlEscape,
   yamlLinkAt,
+  type YamlLine,
   yamlValueLines,
   yamlUnescape,
 } from "./markdown";
@@ -43,7 +44,7 @@ function rewriteMdLine(
   original: string,
   masked: string,
   mapTarget: LinkMapper,
-  yaml = false,
+  yaml: YamlLine = false,
 ): string | null {
   const re = mdLinkRegexGlobal();
   let m: RegExpExecArray | null;
@@ -53,7 +54,7 @@ function rewriteMdLine(
   while ((m = re.exec(masked))) {
     const parts = MD_PARTS.exec(m[0]);
     if (!parts) continue;
-    const ctx = yaml ? yamlLinkAt(original, m.index, m[0].length) : null;
+    const ctx = yaml ? yamlLinkAt(original, m.index, m[0].length, yaml) : null;
     if (ctx && !ctx.ok) continue;
     let urlToken = yamlUnescape(parts[2], ctx?.quote ?? null);
     const angled = urlToken.startsWith("<") && urlToken.endsWith(">");
@@ -122,7 +123,7 @@ export function rewriteLinks(content: string, mapTarget: LinkMapper): string | n
     let out = "";
     let last = 0;
     while ((m = re.exec(masked))) {
-      const ctx = yaml ? yamlLinkAt(original, m.index, m[0].length) : null;
+      const ctx = yaml ? yamlLinkAt(original, m.index, m[0].length, yaml) : null;
       if (ctx && !ctx.ok) continue;
       const quote = ctx?.quote ?? null;
       const alias = m[2];

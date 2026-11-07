@@ -1,5 +1,6 @@
 // Pure Markdown/wikilink helpers shared by the editor and the index, so the two
 // can never disagree about what a link is or what it points to.
+import { parseDocument } from "yaml";
 import { RefScan } from "./mdLinear";
 
 /**
@@ -568,14 +569,39 @@ function flowDepth(line: string, depth: number): number {
   return Math.max(d, 0);
 }
 
+// A tag or an anchor in front of a value.
+const NODE_PROPS = /^(?:(?:!\S*|&\S+)\s+)+/;
+// A block scalar that drops its last line break, so one line of it is the whole value (pl-16).
+const STRIPPED_BLOCK = /^[|>](?:[1-9]?-|-[1-9]?)(?:\s+#.*)?$/;
+
+/** Marks a stripped block scalar's only line, if it opens with a bracket and nothing follows it. */
+function markBlockLink(lines: string[], out: YamlLine[], first: number, end: number, parent: number): void {
+  const indentOf = (s: string) => s.length - s.trimStart().length;
+  if (first >= end || !lines[first].trim().startsWith("[") || indentOf(lines[first]) <= parent) return;
+  for (let j = first + 1; j < end; j++) {
+    if (!lines[j].trim()) continue;
+    if (indentOf(lines[j]) > parent) return;
+    break;
+  }
+  out[first] = "block";
+}
+
+/** Whether a line can hold a property link: true for one in quotes, "block" for one that is a whole block scalar. */
+export type YamlLine = boolean | "block";
+
 /**
  * For each line of a note, whether it can hold a link as a property value. That
- * means a frontmatter line with a quoted scalar or a flow list on it. Comments,
- * block scalars and plain text, including its continuation lines, can't.
+ * means a frontmatter line with a quoted scalar or a flow list on it, or the one line
+ * of a stripped block scalar. Comments, other block scalars and plain text, including
+ * its continuation lines, can't. Frontmatter that isn't valid YAML holds no links.
  */
-export function yamlValueLines(lines: string[]): boolean[] {
-  const out = lines.map(() => false);
+export function yamlValueLines(lines: string[]): YamlLine[] {
+  const out: YamlLine[] = lines.map(() => false);
   const end = frontmatterEnd(lines);
+  if (end < 2) return out;
+  const block = lines.slice(1, end);
+  if (!block.some((l) => l.includes("["))) return out;
+  if (parseDocument(block.join("\n"), { uniqueKeys: false }).errors.length) return out;
   let textIndent = -1;
   let flow = 0;
   let openQuote = false;
@@ -598,15 +624,20 @@ export function yamlValueLines(lines: string[]): boolean[] {
       if (indent > textIndent) continue;
       textIndent = -1;
     }
-    const first = parsed.value[0];
+    const props = NODE_PROPS.exec(parsed.value)?.[0].length ?? 0;
+    const value = parsed.value.slice(props);
+    const first = value[0];
     if (first === undefined || first === "#") continue;
     if (first === '"' || first === "'") {
-      if (quoteEnd(line, parsed.at) < 0) openQuote = true;
+      if (quoteEnd(line, parsed.at + props) < 0) openQuote = true;
       else out[i] = true;
     } else if (first === "[" || first === "{") {
       out[i] = true;
-      flow = flowDepth(parsed.value, 0);
-    } else textIndent = parsed.parent;
+      flow = flowDepth(value, 0);
+    } else {
+      textIndent = parsed.parent;
+      if (STRIPPED_BLOCK.test(value)) markBlockLink(lines, out, i + 1, end, parsed.parent);
+    }
   }
   return out;
 }
@@ -615,8 +646,15 @@ export function yamlValueLines(lines: string[]): boolean[] {
  * Whether the link at `pos`, `len` long, on a line `yamlValueLines` marked is a
  * property link: it has to be the whole of a quoted value. Gives the quote too.
  */
-export function yamlLinkAt(line: string, pos: number, len: number): { ok: boolean; quote: '"' | "'" | null } {
+export function yamlLinkAt(
+  line: string,
+  pos: number,
+  len: number,
+  kind: YamlLine = true,
+): { ok: boolean; quote: '"' | "'" | null } {
   const no = { ok: false, quote: null };
+  if (line[pos] === "!") return no;
+  if (kind === "block") return line.slice(0, pos).trim() || line.slice(pos + len).trim() ? no : { ok: true, quote: null };
   const q = line[pos - 1];
   if ((q !== '"' && q !== "'") || line[pos + len] !== q) return no;
   if (!opensScalar(line, pos - 1)) return no;
