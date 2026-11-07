@@ -709,7 +709,7 @@ export function targetNoteName(raw: string): string {
 // balanced parens (so `(.../Foo_(bar))` isn't truncated), plus optional "title".
 // The bracket alternation is first-char-disjoint, so matching stays linear.
 const MD_LINK_RE =
-  /^!?\[((?:[^\][\n]|\[[^\][\n]*\])*)\]\(\s*(<[^>]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)$/;
+  /^!?\[((?:\\.|[^\\\][\n]|\[[^\][\n]*\])*)\]\(\s*(<[^>]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)$/;
 
 /**
  * Parse a single Markdown link/image. The one place link syntax is interpreted,
@@ -727,7 +727,7 @@ export function parseMarkdownLink(raw: string): { text: string; href: string } |
 /** Global scanner for inline markdown links/images. Same ReDoS-safe character
  * classes as the anchored MD_LINK_RE; each match is re-parsed for parts. */
 export function mdLinkRegexGlobal(): RegExp {
-  return /!?\[(?:[^\][\n]|\[[^\][\n]*\])*?\]\((?:[^()\n]|\([^()\n]*\))*\)/g;
+  return /!?\[(?:\\.|[^\\\][\n]|\[[^\][\n]*\])*?\]\((?:[^()\n]|\([^()\n]*\))*\)/g;
 }
 
 /**
@@ -772,9 +772,10 @@ export function internalLinkTarget(href: string): string | null {
       return s;
     }
   };
-  const hashAt = href.indexOf("#");
-  if (hashAt < 0) return decode(href);
-  return decode(href.slice(0, hashAt)) + "#" + decode(href.slice(hashAt + 1));
+  const plain = href.replace(/\\([!-/:-@[-`{-~])/g, "$1"); // a CommonMark backslash escape
+  const hashAt = plain.indexOf("#");
+  if (hashAt < 0) return decode(plain);
+  return decode(plain.slice(0, hashAt)) + "#" + decode(plain.slice(hashAt + 1));
 }
 
 /** The file a markdown image names: a URL as written, a vault path without

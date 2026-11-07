@@ -239,6 +239,9 @@ function splitOutsideQuotes(s: string): string[] {
 const HTML_TAG =
   /<[a-zA-Z][a-zA-Z0-9-]*(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>|<\/[a-zA-Z][a-zA-Z0-9-]*\s*>/g;
 
+/** What a link that goes nowhere is called: its path, without a heading or one `.md`. */
+const missingName = (raw: string) => targetPathPart(raw).trim().replace(/\.md$/i, "");
+
 // What may come before a quote's `>`: indent, list marks and other quote marks.
 const QUOTE_MARKS_RE = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+|>[ \t]*)*$/;
 
@@ -531,7 +534,7 @@ export class VaultIndex {
         const to = target ? this.meta.get(target)?.rel : other?.(o.rawTarget, from);
         if (to) found[to] = (found[to] ?? 0) + 1;
         else if (other) {
-          const name = targetPathPart(o.rawTarget).trim().replace(/\.md$/i, "");
+          const name = missingName(o.rawTarget);
           missing[name] = (missing[name] ?? 0) + 1;
         }
       }
@@ -599,7 +602,11 @@ export class VaultIndex {
 
   /** The outbound links of the note at `path`, split into those that resolve to
    * an existing note and those that don't (deduped, in first-seen order). */
-  outgoingLinksFor(path: string): { resolved: { target: string; path: string; name: string }[]; unresolved: string[] } {
+  outgoingLinksFor(
+    path: string,
+    other?: (rawTarget: string, sourceRel: string) => string | null,
+  ): { resolved: { target: string; path: string; name: string }[]; unresolved: string[] } {
+    const from = this.meta.get(path)?.rel ?? "";
     const resolved: { target: string; path: string; name: string }[] = [];
     const unresolved: string[] = [];
     const seenR = new Set<string>();
@@ -612,8 +619,8 @@ export class VaultIndex {
           seenR.add(dest);
           resolved.push({ target: o.rawTarget, path: dest, name: meta.name });
         }
-      } else {
-        const key = o.rawTarget.trim();
+      } else if (!other?.(o.rawTarget, from)) {
+        const key = missingName(o.rawTarget);
         if (key && !seenU.has(key.toLowerCase())) {
           seenU.add(key.toLowerCase());
           unresolved.push(key);

@@ -4427,7 +4427,7 @@ export default function App() {
 
   const outgoing = useMemo(() => {
     if (!lastNotePath) return { resolved: [], unresolved: [] };
-    return index.current.outgoingLinksFor(lastNotePath);
+    return index.current.outgoingLinksFor(lastNotePath, (raw, from) => resolveAttachment(attachmentsRef.current, raw, from)?.rel ?? null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastNotePath, indexVersion, structureVersion]);
 

@@ -11,6 +11,7 @@ type Step = { do: string; name?: string; what?: string; path?: string; content?:
 const BASALT_CHOICES = new Set([
   "lr-42", // Obsidian's answer depends on which copy arrived first. Basalt goes by path: see linkpath.test.ts.
   "lr-30", // Basalt also lets a plain [[alias]] reach its note. Obsidian leaves it unresolved.
+  "ld-09", // The same choice as lr-30.
 ]);
 
 function walk(dir: string, base = dir, out: string[] = []): string[] {
@@ -41,7 +42,7 @@ const note = (rel: string, content: string): VaultNote => ({ path: `/v/${rel}`, 
 const attachment = (rel: string) =>
   ({ path: `/v/${rel}`, rel, name: rel.split("/").pop() ?? rel }) as unknown as Attachment;
 
-describe.each(recorded(["lr", "pl"]))("$id", ({ id, steps, observed }) => {
+describe.each(recorded(["lr", "pl", "ec", "ld", "ol"]))("$id", ({ id, steps, observed }) => {
   const vault = join("parity/cases", id, "vault");
   const files = new Map(walk(vault).map((f) => [f, readFileSync(join(vault, f), "utf8")]));
 

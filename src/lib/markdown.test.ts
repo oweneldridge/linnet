@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockDepths, internalLinkTarget, proseMask, tagRegex, wikilinkRegex } from "./markdown";
+import { blockDepths, internalLinkTarget, mdLinkRegexGlobal, parseMarkdownLink, proseMask, tagRegex, wikilinkRegex } from "./markdown";
 
 describe("internalLinkTarget", () => {
   it("reads any href that isn't a URL as a vault link, decoded", () => {
@@ -41,6 +41,19 @@ describe("tags", () => {
   });
   it("end at punctuation", () => {
     expect(tags("see #tag, then #other. and #q?")).toEqual(["tag", "other", "q"]);
+  });
+});
+
+describe("Markdown links with escapes", () => {
+  // ec-04.
+  it("takes an escaped bracket in the text and an escaped dot in the path", () => {
+    const [link] = "[a\\]b](Note2\\.md)".match(mdLinkRegexGlobal()) ?? [];
+    expect(link).toBe("[a\\]b](Note2\\.md)");
+    expect(parseMarkdownLink(link as string)?.text).toBe("a\\]b");
+    expect(internalLinkTarget("Note2\\.md")).toBe("Note2.md");
+  });
+  it("leaves a backslash before anything else", () => {
+    expect(internalLinkTarget("Note\\2.md")).toBe("Note\\2.md");
   });
 });
 
