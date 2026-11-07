@@ -70,6 +70,15 @@ describe("linkpathDest", () => {
     expect(dest("./Target", "Sub/Note.md", ["A/Target.md"])).toBe(null);
   });
 
+  it("lr-60 a path worked out that way gets no preference for the source note's folder", () => {
+    expect(dest("../Target", "Sub/Note.md", ["A/Target.md", "Sub/Target.md"])).toBe("A/Target.md");
+  });
+
+  it("lr-58 and lr-59 the shallowest copy comes next", () => {
+    expect(dest("Target", "X/Note.md", ["X/A/B/Target.md", "X/C/Target.md"])).toBe("X/C/Target.md");
+    expect(dest("Target", "Z.md", ["A/B/Target.md", "C/Target.md"])).toBe("C/Target.md");
+  });
+
   it("reads a backslash as part of the name", () => {
     expect(dest("Sub\\Target", "Src.md", ["Sub/Target.md"])).toBeNull();
   });

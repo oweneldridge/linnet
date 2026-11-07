@@ -25,8 +25,8 @@ function fromSourceFolder(path: string, sourceRel: string | null): string {
  * vault root, one at that path from the source note's folder, then a file whose
  * path ends with it, those under the source note's folder first, then the shallowest,
  * then the first by path. The ending needn't start at a folder (lr-50). A leading /
- * means that one place, and ./ and ../ are worked out from the source note's folder
- * first (lr-48). Letter case doesn't matter. `defaultExt` is tried after the path as written.
+ * means that one place, and ./ and ../ are worked out from the source note's folder,
+ * then searched from the root (lr-48, lr-60). Letter case doesn't matter. `defaultExt` is tried after the path as written.
  */
 export function linkpathDest<T>(
   linkpath: string,
@@ -47,7 +47,7 @@ export function linkpathDest<T>(
   const relative = path.startsWith("./") || path.startsWith("../");
   const want = relative ? fromSourceFolder(path, sourceRel) : path;
   const folder = sourceRel ? fold(sourceRel).split("/").slice(0, -1).join("/") : "";
-  const inFolder = folder ? `${folder}/` : null;
+  const inFolder = folder && !relative ? `${folder}/` : null;
   const ending = (tail: string) => {
     const suffix = tail.includes("/") ? tail : `/${tail}`;
     const hits = files.filter((f) => f.rel.endsWith(suffix));
