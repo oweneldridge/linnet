@@ -23,7 +23,6 @@ export function findTags(state: EditorState, ranges: readonly { from: number; to
       const hashIdx = m[0].indexOf("#");
       const tagStart = from + m.index + hashIdx;
       const tagEnd = tagStart + m[1].length;
-      if (/^\d+$/.test(m[2])) continue; // pure-numeric isn't a tag (Obsidian rule)
       if (fm && tagStart < fm.to) continue; // YAML `tags:` lines aren't chips
       if (isInExcludedRegion(state, tagStart)) continue; // code / tables
       if (isInHtml(state, tagStart)) continue; // `fill="#e8710a"` is a colour

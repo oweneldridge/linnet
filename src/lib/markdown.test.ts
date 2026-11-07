@@ -24,23 +24,68 @@ describe("internalLinkTarget", () => {
   });
 });
 
-describe("tags", () => {
-  const tags = (s: string) => [...s.matchAll(tagRegex())].map((m) => m[2]);
-  it("take letters of any script, digits, emoji, - _ and /", () => {
-    expect(tags("#café #日本 #plain #a-b_c/d #🎉party")).toEqual(["café", "日本", "plain", "a-b_c/d", "🎉party"]);
-    expect(tags("line one\n#second-line")).toEqual(["second-line"]);
+describe("tagRegex", () => {
+  const names = (s: string) => [...s.matchAll(tagRegex())].map((m) => m[2]);
+  const hex = (c: number) => `U+${c.toString(16).toUpperCase()}`;
+
+  it("gives the tag with its # and the bare name, and matches at the #", () => {
+    const [m] = [..."x #a/b y".matchAll(tagRegex())];
+    expect([m.index, m[1], m[2]]).toEqual([2, "#a/b", "a/b"]);
   });
-  it("start the text or follow a space or a formatting mark, as in Obsidian", () => {
-    expect(tags("a#b \\#escaped (#paren) http://x.com/#frag")).toEqual([]);
-    expect(tags("**#bold** ==#lit==")).toEqual(["bold", "lit"]);
+
+  it("starts at a line start, or after a space or tab", () => {
+    expect(names("#a\nx #b\nx\t#c\r\n#d")).toEqual(["a", "b", "c", "d"]);
   });
-  it("start a quote's text, right after its marks", () => {
-    expect(tags(">#one\n>>#two\n> >#three\nx\n>a\n>#four")).toEqual(["one", "two", "three", "four"]);
-    expect(tags("a>#no -#no")).toEqual([]);
-    expect(tags(" >#five\n+ >#six\n> - >#seven\n1. > >#eight")).toEqual(["five", "six", "seven", "eight"]);
+
+  // tag-07, tag-13. Quote marks are for the callers to tell apart from HTML.
+  it("takes a [ or % or > before the #, as recorded", () => {
+    expect(names("[#a](x.md)")).toEqual(["a"]);
+    expect(names("%%#a%%")).toEqual(["a"]);
+    expect(names(">#a")).toEqual(["a"]);
   });
-  it("end at punctuation", () => {
-    expect(tags("see #tag, then #other. and #q?")).toEqual(["tag", "other", "q"]);
+
+  it("doesn't start after anything else recorded", () => {
+    for (const s of ["x#a", "1#a", "##a", "###a", "(#a)", '"#a"', "-#a", "/#a", ".#a", "$#a$"]) {
+      expect(names(s), s).toEqual([]);
+    }
+  });
+
+  // tag-02, tag-17.
+  it("needs something other than digits", () => {
+    expect(names("#1984\n#0\n#365 x\n#12.5")).toEqual([]);
+    expect(names("#1/2\n#1-2\n#1_2\n#y1984\n#1984y\n#-1\n#_1\n#2024/q1\n#3d")).toEqual([
+      "1/2",
+      "1-2",
+      "1_2",
+      "y1984",
+      "1984y",
+      "-1",
+      "_1",
+      "2024/q1",
+      "3d",
+    ]);
+  });
+
+  // The edges of each range in the code point sweep: specs/sweeps/tags.json.
+  const STOPS = [
+    0x20, 0x21, 0x2c, 0x2e, 0x3a, 0x40, 0x5b, 0x5e, 0x60, 0x7b, 0x7e, 0xa0, 0x1680, 0x2000, 0x2013, 0x2019, 0x200d, 0x2064,
+    0x2066, 0x206f, 0x2e00, 0x2e5d, 0x2e60, 0x2e63, 0x3000, 0xfeff,
+  ];
+  const KEEPS = [
+    0x2d, 0x2f, 0x30, 0x39, 0x41, 0x5a, 0x5f, 0x61, 0x7a, 0xa1, 0xad, 0xb7, 0xe9, 0x1681, 0x20ac, 0x2122, 0x2190, 0x3001, 0x4e00,
+    0xfe0f, 0xff01, 0x1f600,
+  ];
+
+  it.each(STOPS.map((c) => [hex(c), c] as const))("%s ends a tag and can't follow the #", (_, c) => {
+    const x = String.fromCodePoint(c);
+    expect(names(`#a${x}b`)[0]).toBe("a");
+    expect(names(`#${x}b`).filter((n) => n === `${x}b`)).toEqual([]);
+  });
+
+  it.each(KEEPS.map((c) => [hex(c), c] as const))("%s stays in a tag and can follow the #", (_, c) => {
+    const x = String.fromCodePoint(c);
+    expect(names(`#a${x}b`)).toEqual([`a${x}b`]);
+    expect(names(`#${x}b`)).toEqual([`${x}b`]);
   });
 });
 

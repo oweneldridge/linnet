@@ -262,7 +262,11 @@ describe("extractTags", () => {
   });
   it("reads frontmatter tags in inline-array, comma, and list forms", () => {
     expect(extractTags(["---", "tags: [a, b]", "---", "body"].join("\n")).sort()).toEqual(["a", "b"]);
-    expect(extractTags(["---", "tags: c, d", "---"].join("\n")).sort()).toEqual(["c", "d"]);
+    expect(extractTags(["---", "tags: c", "---"].join("\n"))).toEqual(["c"]);
+    // ec-05.
+    expect(extractTags("\\#tag\n\n#ta\\g\n\n#tag\\#x\n\na \\#b\n\n\\\\#tag")).toEqual(["ta", "tag"]);
+    // tag-12 N02: one value holding a comma isn't a tag name.
+    expect(extractTags(["---", "tags: c, d", "---"].join("\n"))).toEqual([]);
     expect(extractTags(["---", "tags:", "  - e", "  - f", "---"].join("\n")).sort()).toEqual(["e", "f"]);
   });
   it("strips a leading # in frontmatter and dedupes against body, case-insensitively", () => {

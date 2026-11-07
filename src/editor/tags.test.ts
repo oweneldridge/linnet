@@ -32,6 +32,7 @@ describe("Live Preview tags", () => {
   });
 
   it("still chips ordinary tags", () => {
-    expect(chips("a #one and **#two** #42")).toEqual(["#one", "#two"]);
+    expect(chips("a #one and #42")).toEqual(["#one"]);
   });
+  it.todo("**#two**: whether * can come before a tag is waiting on a recording");
 });

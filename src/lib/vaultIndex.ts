@@ -11,7 +11,7 @@ import type { VaultNote } from "./vault";
 import { linkpathDest } from "./linkpath";
 import { htmlBlockRanges } from "./htmlBlocks";
 import { keepsEmphasis, mentionLinesFor, mentionRegex } from "./linkify";
-import { quoteMarkOffsets } from "./render";
+import { indentedCodeLines, quoteMarkOffsets } from "./render";
 import {
   internalLinkTarget,
   mdLinkRegexGlobal,
@@ -21,6 +21,7 @@ import {
   yamlLinkAt,
   yamlValueLines,
   yamlUnescape,
+  TAG_NAME,
   tagRegex,
   targetPathPart,
   wikilinkRegex,
@@ -128,9 +129,11 @@ export interface TagCount {
   count: number; // notes containing it
 }
 
-/** Tags declared in a leading YAML `tags:`/`tag:` key. Handles the inline
- * (`[a, b]` / `a, b` / `a`) and block-list (`- a`) forms — the same subset the
- * Properties parser understands; richer YAML is left for the body scan. */
+const WHOLE_TAG = new RegExp(`^${TAG_NAME}$`, "u");
+
+/** Tags declared in a leading YAML `tags:` key: a block list (`- a`), a flow list
+ * (`[a, b]`) or one value (`a`). A value that isn't a whole tag name gives no tag, so
+ * `tags: a, b` and `- a b` give none. */
 function frontmatterTags(lines: string[]): string[] {
   if (lines.length < 2 || lines[0].trim() !== "---") return [];
   let end = -1;
@@ -142,23 +145,24 @@ function frontmatterTags(lines: string[]): string[] {
     }
   }
   if (end === -1) return [];
-  const unquote = (s: string) => s.trim().replace(/^['"]|['"]$/g, "").replace(/^#/, "").trim();
   const out: string[] = [];
+  const add = (s: string) => {
+    const v = s.trim().replace(/^['"]|['"]$/g, "").replace(/^#/, "").trim();
+    if (WHOLE_TAG.test(v)) out.push(v);
+  };
   for (let j = 1; j < end; j++) {
-    const m = /^(tags|tag)\s*:\s*(.*)$/i.exec(lines[j]);
+    const m = /^tags\s*:\s*(.*)$/i.exec(lines[j]);
     if (!m) continue;
-    const rest = m[2].trim();
-    if (rest && rest !== "[]") {
-      for (const part of rest.replace(/^\[|\]$/g, "").split(",")) {
-        const v = unquote(part);
-        if (v) out.push(v);
-      }
+    const rest = m[1].trim();
+    if (rest.startsWith("[")) {
+      for (const part of rest.replace(/^\[|\]$/g, "").split(",")) add(part);
+    } else if (rest) {
+      add(rest);
     } else {
       for (let k = j + 1; k < end; k++) {
         const lm = /^\s*-\s+(.*)$/.exec(lines[k]);
         if (!lm) break;
-        const v = unquote(lm[1]);
-        if (v) out.push(v);
+        add(lm[1]);
       }
     }
   }
@@ -239,6 +243,9 @@ function splitOutsideQuotes(s: string): string[] {
 const HTML_TAG =
   /<[a-zA-Z][a-zA-Z0-9-]*(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>|<\/[a-zA-Z][a-zA-Z0-9-]*\s*>/g;
 
+const HTML_COMMENT = /<!--.*?-->/g;
+const ESCAPE = /\\[!-/:-@[-`{-~]/g;
+
 /** What a link that goes nowhere is called: its path, without a heading or one `.md`. */
 const missingName = (raw: string) => targetPathPart(raw).trim().replace(/\.md$/i, "");
 
@@ -247,9 +254,9 @@ const QUOTE_MARKS_RE = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+|>[ \t]*)*$/;
 
 export function extractTags(content: string, lines = content.split("\n"), mask = proseMask(lines)): string[] {
   let prose = mask;
-  // An SVG drawing's markup and labels aren't prose (its colours aren't tags).
+  // An SVG drawing's markup and labels aren't prose (its colours aren't tags), nor is a comment.
   for (const b of htmlBlockRanges(content)) {
-    if (!/^\s*<svg[\s>]/i.test(lines[b.fromLine])) continue;
+    if (!/^\s*<(?:svg[\s>]|!--)/i.test(lines[b.fromLine])) continue;
     if (prose === mask) prose = [...mask];
     for (let i = b.fromLine; i <= b.toLine; i++) prose[i] = false;
   }
@@ -270,18 +277,21 @@ export function extractTags(content: string, lines = content.split("\n"), mask =
   // tell, so the note is parsed only then.
   const plainNote = !content.includes("<") && !content.includes("$$");
   let quoteMarks: Set<number> | null = null;
+  let codeLines: Set<number> | null = null;
   let at = 0;
   const blank = (s: string) => " ".repeat(s.length);
   const re = tagRegex();
   for (let i = 0; i < lines.length; at += lines[i].length + 1, i++) {
     if (!prose[i] || !lines[i].includes("#")) continue;
+    if (/^(?: {4}| {0,3}\t)/.test(lines[i]) && (codeLines ??= indentedCodeLines(content)).has(i)) continue;
     const line = lines[i]
+      .replace(HTML_COMMENT, blank)
       .replace(INLINE_CODE_RE, blank) // `#x` in code isn't a tag
+      .replace(ESCAPE, blank) // `\#x` isn't either, and `\\#x` is (ec-05)
       .replace(HTML_TAG, blank); // nor is a colour in an HTML attribute
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(line))) {
-      if (/^\d+$/.test(m[2])) continue; // group 2 = bare name; `#42` isn't a tag
       if (line[m.index - 1] === ">") {
         const marks = lines[i].slice(0, m.index - 1);
         if (!QUOTE_MARKS_RE.test(marks)) continue;

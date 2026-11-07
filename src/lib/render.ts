@@ -207,8 +207,6 @@ const ObsidianSyntax: MarkdownConfig = {
       },
     },
     {
-      // `#tag`, `#nested/tag`, as Obsidian reads them (TAG_NAME, TAG_BEFORE);
-      // `#42` isn't a tag.
       name: "Tag",
       before: "Emphasis",
       parse(cx, next, pos) {
@@ -216,7 +214,7 @@ const ObsidianSyntax: MarkdownConfig = {
         const prev = cx.slice(pos - 1, pos);
         if (prev && !TAG_BEFORE.test(prev)) return -1;
         const m = TAG_AT.exec(cx.slice(pos, cx.end));
-        if (!m || /^\d+$/.test(m[1])) return -1;
+        if (!m) return -1;
         return cx.addElement(cx.elt("Tag", pos, pos + m[0].length));
       },
     },
@@ -1151,6 +1149,20 @@ export function mayHaveIndentedComment(md: string): boolean {
  * literal. Only parsed for when an indented line holds a `%%`. */
 function indentedCode(md: string): [number, number][] {
   return mayHaveIndentedComment(md) ? indentedCodeRanges(md) : [];
+}
+
+/** The 0-based lines inside indented code blocks. */
+export function indentedCodeLines(md: string): Set<number> {
+  const out = new Set<number>();
+  blockParser.parse(md).iterate({
+    enter: (n) => {
+      if (n.name !== "CodeBlock") return;
+      const first = md.slice(0, n.from).split("\n").length - 1;
+      const count = md.slice(n.from, n.to).split("\n").length;
+      for (let i = 0; i < count; i++) out.add(first + i);
+    },
+  });
+  return out;
 }
 
 /** Offsets of the `>` marks that open quote lines, as Reading view reads them:

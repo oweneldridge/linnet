@@ -651,25 +651,21 @@ export function highlightRegex(): RegExp {
   return /==([^=\n]+)==/g;
 }
 
-/** A tag's name as Obsidian reads it: letters of any script, digits, emoji,
- * `-`, `_` and `/`; anything but spaces and punctuation. */
-export const TAG_NAME = "[^\\u2000-\\u206F\\u2E00-\\u2E7F'!\"#$%&()*+,.:;<=>?@^`{|}~\\[\\]\\\\\\s]+";
+// What a tag name can't hold: each of these ends a tag, and one right after the # means no
+// tag. Recorded one code point at a time (specs/tags.md). That leaves - / _ and digits in
+// ASCII, and everything outside these ranges, astral code points included.
+const NOT_IN_TAG = " \\t\\r\\n!-,.:-@\\[-^`{-~\\u00a0\\u1680\\u2000-\\u206f\\u2e00-\\u2e7f\\u3000\\ufeff";
 
-/** What may come right before a tag's `#`: nothing, a space, or the opening
- * of bold, italics, highlight or strikethrough (`**#tag**` is a tag to
- * Obsidian's index). So `a#b`, `\#escaped`, `(#x)` and a URL's `/#frag` aren't. */
-export const TAG_BEFORE = /[\s*_~=]/;
+/** A tag name as regex source: a run of allowed characters that isn't all digits. */
+export const TAG_NAME = `(?![0-9]+(?![^${NOT_IN_TAG}]))[^${NOT_IN_TAG}]+`;
 
-// A quote's last `>` at the start of a line, after any list marks and quote
-// marks before it: the quote's text starts right after it.
-const QUOTE_START = String.raw`(?:^|\n)[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+|>[ \t]*)*>`;
+/** The character that may sit right before a tag's #, other than a line start. A `>` is only
+ * right as a quote mark, which callers check, since `a>#b` needs the whole line to tell. */
+export const TAG_BEFORE = /[ \t\r\n[%>]/;
 
-/** Tags `#tag` / `#nested/tag`, as Obsidian finds them (see TAG_BEFORE), and
- * right after a quote's marks, where the quote's text starts.
- * Group 1 = `#tag`, group 2 = bare name; a name of digits only (`#42`) is for
- * the caller to skip. */
+/** Finds tags. Each match starts at the #: group 1 is the tag with its #, group 2 the name. */
 export function tagRegex(): RegExp {
-  return new RegExp(`(?=#)(?<=^|${TAG_BEFORE.source}|${QUOTE_START})(#(${TAG_NAME}))`, "gu");
+  return new RegExp(`(?<=^|${TAG_BEFORE.source})(#(${TAG_NAME}))`, "gmu");
 }
 
 /**
