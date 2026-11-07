@@ -205,6 +205,9 @@ describe("markdown-style link rewriting", () => {
     const b = rewriteLinks("[x](<Old.md>)", pct);
     expect(b).toBe("[x](Rate%20%2541.md)");
     expect(hrefOf(b)?.path).toBe("Rate %41.md");
+    // lr-57: braces are written as they are.
+    const braces = (raw: string) => (targetPathPart(raw) === "Old.md" ? "{y}" : null);
+    expect(rewriteLinks("[x](Old.md)", braces)).toBe("[x]({y}.md)");
     // A bare % that isn't an escape reads back fine, so it stays angled.
     const bare = (raw: string) => (targetPathPart(raw) === "Old.md" ? "100% done" : null);
     expect(rewriteLinks("[x](<Old.md#Sec>)", bare)).toBe("[x](<100% done.md#Sec>)");

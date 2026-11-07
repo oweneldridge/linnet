@@ -902,5 +902,5 @@ export function mdImageTarget(href: string): string {
 
 /** A vault path as a Markdown link destination. Only what would end or change the destination is escaped. */
 export function encodeMdPath(path: string): string {
-  return path.replace(/[\s%#?<>\\[\]^`{|}"]/g, encodeURIComponent);
+  return path.replace(/[\s%#?<>\\[\]^`|"]/g, encodeURIComponent);
 }
