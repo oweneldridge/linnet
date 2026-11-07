@@ -85,7 +85,7 @@ Some behaviour leaves nothing on disk. `observe` records a named value from a fi
 | `unresolved` | `[source path, link text]` pairs for links that go nowhere, sorted; no `path` |
 | `reading-text` | Reading view's visible text for the note, whitespace collapsed. Manual and UI drivers only |
 
-New probes get added to this table first, then to every driver. A driver that lacks a probe skips the case. Probes compare values, not how an app lays them out.
+New probes get added to this table first, then to every driver. A driver that lacks a probe skips the case. Basalt's driver can also leave one probe unread; see [Basalt's driver](#basalts-driver). Probes compare values, not how an app lays them out.
 
 ### compare.json
 
@@ -168,6 +168,14 @@ npm run parity:check [-- [--tag=links] [--case=<id>]]
 ```
 
 `record` prepares the run folder, runs Obsidian's side with the chosen driver and writes goldens. `check` builds Basalt (`vite build`, `cargo build -p basalt-server`), runs Basalt's side unattended against every case that has a fresh golden, and writes the report. It exits non-zero if any case differs.
+
+### Basalt's driver
+
+`check` goes through the web build's UI, and that can't read everything:
+
+- A `settings` key Basalt doesn't read skips the case, because it would otherwise run as if the key weren't set. `alwaysUpdateLinks: true` still runs, since Basalt's rename always does that. As Basalt learns a key, add it to `READS` in `drivers/basalt.spec.ts`.
+- The side panels only follow notes, so a probe whose `path` isn't a `.md` file goes unread. The rest of the case still counts: the report says `not read:` beside it and the summary counts those cases. A case that only reads and has nothing left to read is skipped.
+- `unresolved` reads the Links view one note at a time. No default layout shows that view, so the driver adds it to the saved layout before the case's steps. It lists a dead link once per note, ignoring case, and keeps the text as written, so `[[Nope.md]]` reads as `Nope.md`. A vault with a canvas leaves the probe unread.
 
 ## Tests
 

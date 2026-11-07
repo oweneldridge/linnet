@@ -225,10 +225,11 @@ export function compareTrees(wantDir, gotDir, cmp) {
 const canon = (v) => JSON.stringify(sortKeys(v));
 
 /** Compare observations by value. A missing value on either side is a difference. */
-export function compareObservations(want, got, which) {
+export function compareObservations(want, got, which, unread = {}) {
   const names = which === "none" ? [] : which === "all" ? [...new Set([...Object.keys(want), ...Object.keys(got)])].sort() : which;
   const diffs = [];
   for (const n of names) {
+    if (n in unread) continue;
     if (!(n in want) || !(n in got) || canon(want[n]) !== canon(got[n])) diffs.push({ name: n, want: want[n], got: got[n] });
   }
   return { same: !diffs.length, diffs };

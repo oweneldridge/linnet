@@ -133,6 +133,9 @@ test("observations compare by value, and a missing side differs", () => {
   assert.ok(compareObservations({ w: { words: 2, characters: 9 } }, { w: { characters: 9, words: 2 } }, "all").same);
   assert.deepEqual(compareObservations({ w: 1 }, { w: 2 }, "all").diffs, [{ name: "w", want: 1, got: 2 }]);
   assert.equal(compareObservations({ w: 1 }, {}, "all").same, false);
+  assert.ok(compareObservations({ w: 1, x: 2 }, { x: 2 }, "all", { w: "no panel" }).same);
+  assert.equal(compareObservations({ w: 1, x: 2 }, { x: 3 }, "all", { w: "no panel" }).same, false);
+  assert.ok(compareObservations({ w: 1 }, {}, ["w"], { w: "no panel" }).same);
   assert.equal(compareObservations({}, { w: 1 }, "all").same, false);
   assert.ok(compareObservations({ w: 1, v: 1 }, { w: 1, v: 2 }, ["w"]).same);
   assert.equal(compareObservations({}, {}, ["w"]).same, false, "a named observation neither side has");
