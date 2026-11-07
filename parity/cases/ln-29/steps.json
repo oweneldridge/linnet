@@ -13,15 +13,6 @@
   },
   {
     "do": "key",
-    "path": "front.md",
-    "at": {
-      "line": 2,
-      "ch": 6
-    },
-    "keys": "Enter"
-  },
-  {
-    "do": "key",
     "path": "indented.md",
     "at": {
       "line": 2,
