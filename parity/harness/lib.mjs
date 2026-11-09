@@ -15,6 +15,7 @@ export const STEPS = {
   command: ["name"],
   observe: ["name", "what"],
   wait: [],
+  answer: ["button"],
 };
 const OPTIONAL = { observe: ["path", "query"], wait: ["ms"], command: ["path", "id"] };
 
@@ -89,6 +90,7 @@ export function validateCase(id, c) {
       if (names.has(s.name)) throw new CaseError(`${at}: observe name "${s.name}" is used twice`);
       names.add(s.name);
     }
+    if (s.do === "answer" && (typeof s.button !== "string" || !s.button.trim())) throw new CaseError(`${at}: button must be the label of a button, as text`);
     if (s.do === "wait" && s.ms !== undefined && !(Number.isInteger(s.ms) && s.ms >= 0)) throw new CaseError(`${at}: ms must be a whole number`);
   });
   const cmp = c.compare;

@@ -21,7 +21,8 @@ type Step =
   | { do: "key"; path: string; at: At; keys: string }
   | { do: "command"; path?: string; name: string }
   | { do: "observe"; name: string; what: string; path?: string; query?: string }
-  | { do: "wait"; ms?: number };
+  | { do: "wait"; ms?: number }
+  | { do: "answer"; button: string };
 
 class Skip extends Error {}
 /** One probe Basalt has nowhere to read. The case's other probes still count. */
@@ -180,6 +181,26 @@ async function remove(page: Page, dir: string, path: string) {
   if (!row) throw new Skip(`${path} isn't in the file tree`);
   await row.click({ button: "right" });
   await page.locator(".ctx-item.danger", { hasText: /^Delete/ }).click();
+}
+
+/** Basalt's own dialogs are <dialog>s. A browser confirm() has no labels to go by, so it isn't one of them. */
+async function answer(page: Page, label: string) {
+  const open = page.locator("dialog[open]");
+  try {
+    await open.first().waitFor({ state: "visible", timeout: 5000 });
+  } catch {
+    throw new Error(`Basalt asked nothing within 5 s, so there was no "${label}" to click`);
+  }
+  const before = await open.count();
+  const top = open.last();
+  const hits = top.getByRole("button", { name: label, exact: true });
+  const n = await hits.count();
+  if (n !== 1) {
+    const labels = (await top.getByRole("button").allInnerTexts()).map((l) => JSON.stringify(l.trim()));
+    throw new Error(n > 1 ? `Basalt's dialog has ${n} buttons "${label}"` : `Basalt's dialog has no button "${label}". Its buttons: ${labels.join(", ")}`);
+  }
+  await hits.click();
+  await expect(open).toHaveCount(before - 1, { timeout: 5000 });
 }
 
 async function command(page: Page, name: string) {
@@ -361,6 +382,11 @@ for (const id of PLAN) {
           case "wait":
             await page.waitForTimeout(s.ms ?? 2000);
             break;
+          case "answer":
+            await answer(page, s.button);
+            break;
+          default:
+            throw new Skip(`Basalt's driver has no step "${(s as { do: string }).do}"`);
         }
       }
       await page.waitForTimeout(2000);

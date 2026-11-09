@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { outlineDepths } from "../lib.mjs";
 
 export const name = "manual";
-export const steps = new Set(["rename", "create", "delete", "type", "key", "command", "observe", "wait"]);
+export const steps = new Set(["rename", "create", "delete", "type", "key", "command", "observe", "wait", "answer"]);
 export const probes = new Set(["words", "backlinks", "outline", "tags", "search", "unresolved", "reading-text"]);
 
 const where = (at) => (at === "end" ? "at the very end of the note" : `on line ${at.line + 1}, after ${at.ch} character${at.ch === 1 ? "" : "s"}`);
@@ -28,6 +28,8 @@ export function describe(s) {
       return `Note down ${probeText(s)}.${note}`;
     case "wait":
       return `Wait ${Math.round((s.ms ?? 2000) / 1000)} seconds.${note}`;
+    case "answer":
+      return `Click "${s.button}" in the dialog that's open.${note}`;
   }
   return JSON.stringify(s);
 }

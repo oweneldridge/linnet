@@ -11,7 +11,7 @@ import { Skip } from "../lib.mjs";
 
 export { version };
 export const name = "ui";
-export const steps = new Set([...cliSteps, "type", "key"]);
+export const steps = new Set([...cliSteps, "type", "key", "answer"]);
 export const probes = new Set([...cliProbes, "reading-text"]);
 
 const osa = () => process.env.PARITY_OSASCRIPT ?? "osascript";
@@ -73,15 +73,21 @@ function screenLocked() {
   return JSON.parse(out).locked === true;
 }
 
+const jxa = (file, ...args) => execFileSync(osa(), ["-l", "JavaScript", here(file), ...args], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] });
+
+function failed(e, guarded) {
+  const why = (e.stderr || e.message || "").toString().trim().replace(/^.*execution error: /, "").replace(/ \(-?\d+\)\s*$/, "").slice(0, 200);
+  // Say the plain reason: locked, System Events reports no windows and no frontmost app.
+  if (e.status !== undefined && lockedNow()) halt("the screen is locked. Unlock it and leave it unlocked for the run");
+  halt(guarded ? why : `System Events said: ${why}`);
+}
+
 function osascript(action, guarded, ...args) {
   if (halted) throw new Error(halted);
   try {
     return execFileSync(osa(), ["-e", script(action, guarded), titleSuffix(), ...args], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] });
   } catch (e) {
-    const why = (e.stderr || e.message || "").toString().trim().replace(/^.*execution error: /, "").replace(/ \(-?\d+\)\s*$/, "").slice(0, 200);
-    // Say the plain reason: locked, System Events reports no windows and no frontmost app.
-    if (e.status !== undefined && lockedNow()) halt("the screen is locked. Unlock it and leave it unlocked for the run");
-    halt(guarded ? why : `System Events said: ${why}`);
+    failed(e, guarded);
   }
 }
 
@@ -164,8 +170,7 @@ export function readScan({ windows, menus = 0 }) {
 
 async function scan() {
   for (let tries = 0; ; tries++) {
-    const out = execFileSync(osa(), ["-l", "JavaScript", here("ui-dialogs.js")], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] });
-    const found = readScan(JSON.parse(out));
+    const found = readScan(JSON.parse(jxa("ui-dialogs.js")));
     if (!found.blind) return found;
     if (lockedNow()) return { blind: "the screen is locked. Unlock it and leave it unlocked for the run", final: true };
     // The tree takes a moment to come back after a reload.
@@ -174,11 +179,66 @@ async function scan() {
   }
 }
 
+const quoted = (labels) => labels.map((l) => JSON.stringify(l)).join(", ");
+
 /** A case whose dialog nobody answered can leave its note unchanged, and that would read as the result. */
-async function endCheck(look = scan) {
+async function endCheck(look = scan, buttons = listButtons) {
   const { open, blind } = await look();
   if (blind) halt(blind);
-  if (open.length) throw new Error(`the case left ${open.join(", ")} open at its end, so nothing was recorded. Add a step that answers it`);
+  if (!open.length) return;
+  let labels = [];
+  // Only to say what the dialog offers. Not seeing its buttons doesn't change the outcome.
+  if (open.includes("modal-container")) {
+    try {
+      labels = buttons();
+    } catch {}
+  }
+  const left = `the case left ${open.join(", ")} open at its end, so nothing was recorded.`;
+  if (labels.length) throw new Error(`${left} Its buttons: ${quoted(labels)}. Add an answer step that clicks one`);
+  throw new Error(`${left} Add a step that answers it`);
+}
+
+const listButtons = () => JSON.parse(jxa("ui-answer.js", titleSuffix())).labels ?? [];
+
+function clickButton(label) {
+  if (halted) throw new Error(halted);
+  try {
+    return JSON.parse(jxa("ui-answer.js", titleSuffix(), label));
+  } catch (e) {
+    failed(e, false);
+  }
+}
+
+/** Only in Obsidian's own dialog: with a menu, a sheet or another window open too, it can't tell which one asked. */
+async function answer(label, { look = scan, click = clickButton, now = Date.now, wait = sleep, limit = 5000 } = {}) {
+  const seen = async () => {
+    const found = await look();
+    if (found.blind) halt(found.blind);
+    return found.open;
+  };
+  const dialogs = (open) => open.filter((o) => o === "modal-container").length;
+  const asked = now() + limit;
+  let open = await seen();
+  while (!open.length) {
+    if (now() >= asked) throw new Error(`nothing asked for an answer within ${limit / 1000} s, so there was no "${label}" to click`);
+    await wait(250);
+    open = await seen();
+  }
+  const other = open.filter((o) => o !== "modal-container");
+  if (other.length) throw new Error(`${other.join(", ")} is open, and answer only clicks buttons in Obsidian's own dialogs`);
+  const r = click(label);
+  if (r.error) throw new Error(`couldn't click "${label}": ${r.error}`);
+  if (!r.pressed) {
+    const labels = r.labels ?? [];
+    const n = labels.filter((l) => l === label).length;
+    throw new Error(n > 1 ? `the dialog has ${n} buttons "${label}"` : `the dialog has no button "${label}". Its buttons: ${quoted(labels)}`);
+  }
+  const closed = now() + limit;
+  for (;;) {
+    await wait(250);
+    if (dialogs(await seen()) < dialogs(open)) return;
+    if (now() >= closed) throw new Error(`a dialog was still open ${limit / 1000} s after clicking "${label}"`);
+  }
 }
 
 /** So one case's dialog can't swallow the next case's keys. A native menu outlives a reload, so Escape gets a turn. */
@@ -353,6 +413,9 @@ const hooks = {
       if (s.id) expect(cli(vault, "command", { id: s.id }), `Executed: ${s.id}`);
       else await paletteCommand(s.name);
     },
+    async answer(s) {
+      await answer(s.button);
+    },
   },
   probes: {
     async "reading-text"(s, vault) {
@@ -380,4 +443,4 @@ export function close() {
   clipboard = null;
 }
 
-export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, endCheck, closeDialogs, haltedNow: () => halted, reset: () => void (halted = null) };
+export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, endCheck, closeDialogs, answer, clickButton, listButtons, haltedNow: () => halted, reset: () => void (halted = null) };

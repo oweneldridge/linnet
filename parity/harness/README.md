@@ -62,10 +62,11 @@ Step kinds in the first version:
 | `command` | `name`, `path` and `id` (optional) | run a command from the command palette by its visible name, with this note open. The CLI driver runs commands by `id` and skips a step without one |
 | `observe` | `name`, `what` | record a value for comparison (below) |
 | `wait` | `ms` (optional) | let the app settle and save; default 2000 |
+| `answer` | `button` | click the button with exactly this label in the dialog the app is showing. It fails if nothing asks within 5 s, or if the dialog has no button with that label, and the error lists the labels it has. The CLI driver can't |
 
 Planned: `paste` (HTML or text on the clipboard), `drag`, `select`, and setting properties through the Properties view.
 
-Any step can carry `"note"`: free text shown to a person running the manual driver (for example what to answer if the app asks a question). Automated drivers ignore it, so a case must not depend on it for anything a script has to do.
+Any step can carry `"note"`: free text shown to a person running the manual driver (for example a setting to check before starting). Automated drivers ignore it, so a case must not depend on it for anything a script has to do.
 
 The CLI covers `rename`, `create`, `delete`, `command` and the read-back probes, for files only: it can't rename or move a folder. It has no typing or key commands, so a case with `type` or `key` steps is recorded with the manual driver.
 
@@ -140,7 +141,8 @@ Each driver is a module in `parity/harness/drivers/` with the same small interfa
   - After moving the caret it selects back to one end and compares with the file. A caret that isn't where the case asked skips the case. So far this has skipped 3 of 3 notes with frontmatter and 0 of 2 without. The cause hasn't been tested.
   - `reading-text` comes from the accessibility tree, without the note's name or its properties: copying from Reading view gives the source. Runs are joined by where they sit on the page, so spacing can differ from a browser's `innerText`.
   - A `command` with no `id` goes through the palette, and nothing checks it picked the right row. See below for dialogs. `type` text outside plain ASCII skips the case. A case's `settings` go into the fixture's own `.obsidian` and come back after the case.
-  - At the end of each case it looks for anything still waiting on an answer: a modal, a suggestion list, a second window, a system sheet or a native menu. A case that leaves one errors and records nothing. Any older golden stays on disk until the case records again. The driver then closes it with a reload, and Escape if that isn't enough, and the run goes on. If it stays open, or the page can't be seen because the window is minimized or the screen locked, the run stops. Notices don't count. No step can answer a dialog yet, so a case that opens one can't record. The `cli` driver has no such check. It only sees what's open at the end of a case, a dialog opening more than 2 seconds after the last file change can be missed, and it hasn't met a real system sheet.
+  - At the end of each case it looks for anything still waiting on an answer: a modal, a suggestion list, a second window, a system sheet or a native menu. A case that leaves one errors and records nothing. Any older golden stays on disk until the case records again. The driver then closes it with a reload, and Escape if that isn't enough, and the run goes on. If it stays open, or the page can't be seen because the window is minimized or the screen locked, the run stops. Notices don't count. When it's a dialog, the error lists its buttons, so the case can add an `answer` step for one. The `cli` driver has no such check. It only sees what's open at the end of a case, a dialog opening more than 2 seconds after the last file change can be missed, and it hasn't met a real system sheet.
+  - `answer` presses the button through the accessibility tree, in the window whose title is the fixture's. No key is sent, so it needs no front-app check. It waits up to 5 s for a dialog, and up to 5 s more for it to close after the click. It only clicks in Obsidian's own dialogs: if a native menu, a system sheet, a suggestion list or another window is open too, the case fails. A rename that asks first doesn't answer the CLI until the dialog closes, so that step takes 30 s and then counts because the file moved.
   - Not built: `paste`, `select`, clicking Link on a mention, `type` at the last caret, view options, Live Preview text, suggestion choices, prompts, folder moves, status bar text. Computed colour and style need devtools, so they stay out.
 
 What the CLI does, as seen on 1.14.4:
@@ -176,6 +178,7 @@ npm run parity:check [-- [--tag=links] [--case=<id>]]
 
 - A `settings` key Basalt doesn't read skips the case, because it would otherwise run as if the key weren't set. `alwaysUpdateLinks: true` still runs, since Basalt's rename always does that. As Basalt learns a key, add it to `READS` in `drivers/basalt.spec.ts`.
 - The side panels only follow notes, so a probe whose `path` isn't a `.md` file goes unread. The rest of the case still counts: the report says `not read:` beside it and the summary counts those cases. A case that only reads and has nothing left to read is skipped.
+- `answer` clicks in Basalt's own dialogs, which are `<dialog>` elements. Basalt asks some things with the browser's `confirm()`, which has no labels to match, so no case can answer one, and Playwright dismisses any that comes up outside a `delete`. If Basalt asks nothing, the case errors and the Playwright output says why.
 - `unresolved` reads the Links view one note at a time. No default layout shows that view, so the driver adds it to the saved layout before the case's steps. It lists a dead link once per note, ignoring case, and keeps the text as written, so `[[Nope.md]]` reads as `Nope.md`. A vault with a canvas leaves the probe unread.
 
 ## Tests
