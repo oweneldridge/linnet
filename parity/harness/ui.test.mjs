@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { version as cliVersion } from "./drivers/cli.mjs";
-import { _test as uiTest } from "./drivers/ui.mjs";
+import { steps as uiSteps, _test as uiTest } from "./drivers/ui.mjs";
 import { Skip } from "./lib.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "parity-ui-"));
@@ -22,6 +22,7 @@ const [script, ...args] = process.argv.slice(3);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ script, args }) + "\\n");
 const deny = process.env.FAKE_DENY;
 if (deny && script.includes("frontmost")) { process.stderr.write("execution error: " + deny + " (-2700)"); process.exit(1); }
+if (process.env.FAKE_OUT) process.stdout.write(process.env.FAKE_OUT);
 `, { mode: 0o755 });
   process.env.PARITY_OSASCRIPT = bin;
   cliVersion.cached = "1.14.5 (installer 1.14.4)";
@@ -30,6 +31,7 @@ if (deny && script.includes("frontmost")) { process.stderr.write("execution erro
   const end = () => {
     delete process.env.PARITY_OSASCRIPT;
     delete process.env.FAKE_DENY;
+    delete process.env.FAKE_OUT;
     uiTest.reset();
     rmSync(dir, { recursive: true, force: true });
   };
@@ -139,6 +141,9 @@ test("the UI driver's scripts compile", { skip: process.platform !== "darwin" },
     for (const [i, action] of ["key code 36", "keystroke (item 2 of argv) using {command down, shift down}", "return frontApp"].entries()) {
       execFileSync("osacompile", ["-o", join(dir, `${i}.scpt`), "-e", uiTest.script(action, true)]);
     }
+    for (const file of ["ui-answer.js", "ui-dialogs.js", "ui-reading.js", "ui-session.js"]) {
+      execFileSync("osacompile", ["-l", "JavaScript", "-o", join(dir, `${file}.scpt`), new URL(`./drivers/${file}`, import.meta.url).pathname]);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -183,14 +188,139 @@ const reloads = () => {
   return r;
 };
 
+const noButtons = () => [];
+
 test("a case that ends with a dialog open fails, and the run goes on", async () => {
   uiTest.reset();
-  await assert.rejects(uiTest.endCheck(scans({ open: ["modal-container"] })), (e) => {
+  await assert.rejects(uiTest.endCheck(scans({ open: ["modal-container"] }), noButtons), (e) => {
     assert.match(e.message, /modal-container/);
     assert.doesNotMatch(e.message, /stopped the run/);
     return true;
   });
   assert.equal(uiTest.haltedNow(), null);
+});
+
+test("a dialog left open is named with its buttons, so the case can say which to click", async () => {
+  uiTest.reset();
+  await assert.rejects(uiTest.endCheck(scans({ open: ["modal-container"] }), () => ["One", 'Say "two"']), /Its buttons: "One", "Say \\"two\\""\. Add an answer step that clicks one/);
+  let listed = 0;
+  await assert.rejects(uiTest.endCheck(scans({ open: ["a native menu"] }), () => [String(++listed)]), /a native menu open at its end, so nothing was recorded\. Add a step that answers it$/);
+  assert.equal(listed, 0, "only dialogs have buttons to list");
+  await assert.rejects(uiTest.endCheck(scans({ open: ["modal-container"] }), () => { throw new Error("System Events said no"); }), /modal-container open at its end, so nothing was recorded\. Add a step/);
+  assert.equal(uiTest.haltedNow(), null);
+});
+
+const clicks = (...answers) => {
+  const c = (label) => {
+    c.labels.push(label);
+    return answers[Math.min(c.labels.length - 1, answers.length - 1)];
+  };
+  c.labels = [];
+  return c;
+};
+const clock = () => {
+  let t = 0;
+  return { now: () => t, wait: async (ms) => void (t += ms) };
+};
+
+test("the ui driver has an answer step", () => {
+  assert.ok(uiSteps.has("answer"));
+});
+
+test("answer clicks the button once the dialog shows, then waits for it to close", async () => {
+  uiTest.reset();
+  const click = clicks({ pressed: true });
+  const look = scans({ open: [] }, { open: ["modal-container"] }, { open: ["modal-container"] }, { open: [] });
+  await uiTest.answer("Cancel", { look, click, ...clock() });
+  assert.deepEqual(click.labels, ["Cancel"]);
+  assert.equal(look.count(), 4);
+});
+
+test("answer with nothing asked fails after 5 s and clicks nothing", async () => {
+  uiTest.reset();
+  const click = clicks({ pressed: true });
+  const time = clock();
+  await assert.rejects(uiTest.answer("Cancel", { look: scans({ open: [] }), click, ...time }), /nothing asked for an answer within 5 s, so there was no "Cancel" to click/);
+  assert.deepEqual(click.labels, []);
+  assert.ok(time.now() >= 5000 && time.now() < 6000);
+  assert.equal(uiTest.haltedNow(), null);
+});
+
+test("a label the dialog doesn't have fails and lists the ones it has", async () => {
+  uiTest.reset();
+  await assert.rejects(uiTest.answer("Nope", { look: scans({ open: ["modal-container"] }), click: clicks({ labels: ["One", "Two"] }), ...clock() }), /the dialog has no button "Nope"\. Its buttons: "One", "Two"/);
+  assert.equal(uiTest.haltedNow(), null);
+});
+
+test("two buttons with the label fail rather than one being picked", async () => {
+  uiTest.reset();
+  await assert.rejects(uiTest.answer("OK", { look: scans({ open: ["modal-container"] }), click: clicks({ labels: ["OK", "OK"] }), ...clock() }), /the dialog has 2 buttons "OK"/);
+});
+
+test("a dialog still open after the click fails the case", async () => {
+  uiTest.reset();
+  const time = clock();
+  await assert.rejects(uiTest.answer("Cancel", { look: scans({ open: ["modal-container"] }), click: clicks({ pressed: true }), ...time }), /a dialog was still open 5 s after clicking "Cancel"/);
+  assert.ok(time.now() >= 5000 && time.now() < 6000);
+});
+
+test("one of two stacked dialogs closing is enough", async () => {
+  uiTest.reset();
+  await uiTest.answer("OK", { look: scans({ open: ["modal-container", "modal-container"] }, { open: ["modal-container"] }), click: clicks({ pressed: true }), ...clock() });
+});
+
+test("answer only clicks in Obsidian's own dialogs", async () => {
+  for (const other of ["a native menu", "a system dialog", "another window", "suggestion-container"]) {
+    uiTest.reset();
+    const click = clicks({ pressed: true });
+    await assert.rejects(uiTest.answer("OK", { look: scans({ open: ["modal-container", other] }), click, ...clock() }), new RegExp(`${other} is open, and answer only clicks buttons in Obsidian's own dialogs`));
+    assert.deepEqual(click.labels, []);
+  }
+});
+
+test("a blind scan while answering stops the run", async () => {
+  uiTest.reset();
+  await assert.rejects(uiTest.answer("OK", { look: scans({ blind: "can't see the page in the fixture window" }), click: clicks({ pressed: true }), ...clock() }), /stopped the run: can't see the page/);
+  uiTest.reset();
+  await assert.rejects(uiTest.answer("OK", { look: scans({ open: ["modal-container"] }, { blind: "the fixture window is minimized", final: true }), click: clicks({ pressed: true }), ...clock() }), /stopped the run: the fixture window is minimized/);
+  uiTest.reset();
+});
+
+test("a click the script couldn't make fails the case with its reason", async () => {
+  uiTest.reset();
+  await assert.rejects(uiTest.answer("OK", { look: scans({ open: ["modal-container"] }), click: clicks({ error: "no dialog is open" }), ...clock() }), /couldn't click "OK": no dialog is open/);
+  assert.equal(uiTest.haltedNow(), null);
+});
+
+test("the real click hands the fixture's title and the label to the script as arguments", () => {
+  fakeOsascript((calls) => {
+    process.env.FAKE_OUT = '{"pressed":true}';
+    const label = `Don't "x" update`;
+    assert.deepEqual(uiTest.clickButton(label), { pressed: true });
+    process.env.FAKE_OUT = '{"labels":["A"]}';
+    assert.deepEqual(uiTest.listButtons(), ["A"]);
+    const [click, list] = calls();
+    assert.equal(click.script, "JavaScript");
+    assert.match(click.args[0], /drivers\/ui-answer\.js$/);
+    assert.deepEqual(click.args.slice(1), ["obsidian-fixture - Obsidian 1.14.5", label]);
+    assert.deepEqual(list.args.slice(1), ["obsidian-fixture - Obsidian 1.14.5"]);
+  });
+});
+
+test("the click script presses one button in the fixture's window and sends no keys", () => {
+  const src = readFileSync(new URL("./drivers/ui-answer.js", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /keystroke|keyCode|key code|\.click\(/);
+  assert.match(src, /const \[suffix, label\] = argv;/);
+  assert.match(src, /t === suffix \|\| t\.endsWith\(" - " \+ suffix\)/);
+  assert.match(src, /role\(el\) === "AXButton"/);
+  assert.equal((src.match(/perform\(\)/g) ?? []).length, 1);
+  assert.match(src, /if \(hits\.length !== 1\) return say\(\{ labels \}\);\s+hits\[0\]\.actions/, "two buttons with the label press neither");
+  assert.equal((src.match(/argv/g) ?? []).length, 2, "the label only ever comes from argv");
+});
+
+test("the answer step runs the click through answer", () => {
+  const src = readFileSync(new URL("./drivers/ui.mjs", import.meta.url), "utf8");
+  assert.match(src, /async answer\(s\) \{\s+await answer\(s\.button\);\s+\}/);
 });
 
 test("a case that ends with nothing open passes", async () => {

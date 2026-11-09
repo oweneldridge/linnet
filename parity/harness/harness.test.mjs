@@ -56,6 +56,13 @@ test("steps are checked for kind, arguments and paths", () => {
   validateCase("a-case", base({ steps: [{ do: "command", name: "Toggle bold", id: "x:y" }] }));
 });
 
+test("an answer step names the button to click", () => {
+  validateCase("a-case", base({ steps: [{ do: "answer", button: "Cancel", note: "for a person" }] }));
+  rejects(base({ steps: [{ do: "answer" }] }), /needs "button"/);
+  for (const bad of ["", "  ", 3, ["OK"]]) rejects(base({ steps: [{ do: "answer", button: bad }] }), /button must be/);
+  rejects(base({ steps: [{ do: "answer", button: "OK", path: "A.md" }] }), /doesn't take "path"/);
+});
+
 test("observe steps name a known probe with the arguments it takes", () => {
   rejects(base({ steps: [{ do: "observe", name: "n", what: "colour" }] }), /unknown probe/);
   rejects(base({ steps: [{ do: "observe", name: "n", what: "words" }] }), /needs "path"/);
@@ -482,4 +489,5 @@ test("the manual checklist says what to do with each step", () => {
   assert.match(say({ do: "key", path: "A.md", at: "end", keys: "Mod-b" }), /very end.*Cmd-b/);
   assert.match(say({ do: "observe", name: "n", what: "search", query: "x y" }), /how many files.*x y/);
   assert.match(say({ do: "wait", note: "let it save" }), /2 seconds\. \(let it save\)/);
+  assert.match(say({ do: "answer", button: "Cancel" }), /Click "Cancel" in the dialog/);
 });
