@@ -3,7 +3,11 @@
     "do": "rename",
     "path": "Target.md",
     "to": "Renamed.md",
-    "note": "Check that Automatically update internal links shows off in Settings before renaming. If the app asks whether to update links, decline and write down that it asked."
+    "note": "Check that Automatically update internal links shows off in Settings before renaming."
+  },
+  {
+    "do": "answer",
+    "button": "Do not update"
   },
   {
     "do": "wait"
