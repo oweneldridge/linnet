@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { version as cliVersion } from "./drivers/cli.mjs";
-import { steps as uiSteps, _test as uiTest } from "./drivers/ui.mjs";
+import { close as uiClose, steps as uiSteps, _test as uiTest } from "./drivers/ui.mjs";
 import { Skip } from "./lib.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "parity-ui-"));
@@ -19,7 +19,9 @@ function fakeOsascript(fn) {
   writeFileSync(bin, `#!${process.execPath}
 const fs = require("node:fs");
 const [script, ...args] = process.argv.slice(3);
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ script, args }) + "\\n");
+let stdin = "";
+try { stdin = fs.readFileSync(0, "utf8"); } catch {}
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ script, args, stdin }) + "\\n");
 const deny = process.env.FAKE_DENY;
 if (deny && script.includes("frontmost")) { process.stderr.write("execution error: " + deny + " (-2700)"); process.exit(1); }
 if (process.env.FAKE_OUT) process.stdout.write(process.env.FAKE_OUT);
@@ -141,7 +143,7 @@ test("the UI driver's scripts compile", { skip: process.platform !== "darwin" },
     for (const [i, action] of ["key code 36", "keystroke (item 2 of argv) using {command down, shift down}", "return frontApp"].entries()) {
       execFileSync("osacompile", ["-o", join(dir, `${i}.scpt`), "-e", uiTest.script(action, true)]);
     }
-    for (const file of ["ui-answer.js", "ui-dialogs.js", "ui-reading.js", "ui-session.js"]) {
+    for (const file of ["ui-answer.js", "ui-clipboard.js", "ui-dialogs.js", "ui-reading.js", "ui-session.js"]) {
       execFileSync("osacompile", ["-l", "JavaScript", "-o", join(dir, `${file}.scpt`), new URL(`./drivers/${file}`, import.meta.url).pathname]);
     }
   } finally {
@@ -409,4 +411,108 @@ test("a case that didn't end clean gets its dialogs closed, whatever ended it", 
   assert.match(src, /async after\(_c, vault\) \{\s+await restoreSettings\(vault\);\s+if \(!endedClean && !halted\) await closeDialogs\(vault\);/);
   assert.match(src, /async ended\(\) \{\s+await endCheck\(\);\s+endedClean = true;/);
   assert.match(src, /if \(first\) await closeDialogs\(vault\);/);
+});
+
+const lc = (line, ch) => ({ line, ch });
+
+test("a selection grows from its start, a line at a time and then a character at a time", () => {
+  assert.deepEqual(uiTest.selectKeys(lc(0, 2), lc(0, 5)), ["Shift-ArrowRight", "Shift-ArrowRight", "Shift-ArrowRight"]);
+  assert.deepEqual(uiTest.selectKeys(lc(1, 4), lc(3, 2)), ["Shift-ArrowDown", "Shift-ArrowDown", "Shift-Mod-ArrowLeft", "Shift-ArrowRight", "Shift-ArrowRight"]);
+  assert.deepEqual(uiTest.selectKeys(lc(0, 0), lc(1, 0)), ["Shift-ArrowDown", "Shift-Mod-ArrowLeft"]);
+});
+
+// Any call to the Obsidian CLI fails, so a step that opens its note or moves the caret can't pass.
+async function withoutCli(fn) {
+  const dir = tmp();
+  process.env.PARITY_OBSIDIAN_CLI = join(dir, "no-obsidian");
+  try {
+    return await fn();
+  } finally {
+    delete process.env.PARITY_OBSIDIAN_CLI;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a key or typing at the caret sends only its keys, so a selection stays as it is", async () => {
+  await fakeOsascript(async (calls) => {
+    await withoutCli(async () => {
+      await uiTest.hooks.steps.key({ do: "key", path: "A.md", at: "caret", keys: "Mod-b" }, "v");
+      await uiTest.hooks.steps.type({ do: "type", path: "A.md", at: "caret", text: "Z" }, "v");
+    });
+    const all = calls();
+    assert.equal(all.length, 3);
+    assert.ok(guardedFirst(all[0].script, "using {command down}"));
+    assert.deepEqual(all[0].args.slice(1), ["b"]);
+    assert.deepEqual(all[1].args.slice(1), ["Z"]);
+    assert.ok(all[2].script.includes("return frontApp"));
+  });
+});
+
+test("a key at a position still moves the caret first", async () => {
+  await fakeOsascript(async () => {
+    await withoutCli(() => assert.rejects(uiTest.hooks.steps.key({ do: "key", path: "A.md", at: "end", keys: "Mod-b" }, "v"), /obsidian open failed/));
+  });
+});
+
+test("paste puts the text, and the HTML if there is any, on the clipboard, then presses Cmd-V", async () => {
+  await fakeOsascript(async (calls) => {
+    await withoutCli(async () => {
+      await uiTest.hooks.steps.paste({ do: "paste", path: "A.md", at: "caret", text: "x\ny" }, "v");
+      await uiTest.hooks.steps.paste({ do: "paste", path: "A.md", at: "caret", text: "x", html: "<b>x</b>" }, "v");
+      await uiTest.hooks.steps.paste({ do: "paste", path: "A.md", at: "caret", text: "x", html: "<b>x</b>", plain: true }, "v");
+    });
+    const all = calls();
+    assert.deepEqual(all.map((c) => (c.script === "JavaScript" ? "set" : "key")), ["set", "key", "set", "key", "set", "key"]);
+    const sets = all.filter((c) => c.script === "JavaScript");
+    for (const c of sets) assert.match(c.args[0], /drivers\/ui-clipboard\.js$/);
+    assert.deepEqual(sets.map((c) => [c.args[1], JSON.parse(c.stdin)]), [["set", { text: "x\ny" }], ["set", { text: "x", html: "<b>x</b>" }], ["set", { text: "x", html: "<b>x</b>" }]]);
+    const keys = all.filter((c) => c.script !== "JavaScript");
+    for (const k of keys) assert.ok(guardedFirst(k.script, "keystroke"));
+    assert.deepEqual(keys.map((k) => [k.args[1], k.script.includes("shift down")]), [["v", false], ["v", false], ["v", true]]);
+  });
+});
+
+test("the clipboard is saved whole before the run and put back once at the end", () => {
+  fakeOsascript((calls) => {
+    const before = process.listenerCount("SIGINT");
+    const saved = '[{"public.utf8-plain-text":"aGk=","public.rtf":"e1xydGY="}]';
+    process.env.FAKE_OUT = saved;
+    uiTest.saveClipboard();
+    delete process.env.FAKE_OUT;
+    assert.equal(process.listenerCount("SIGINT"), before + 1, "a Ctrl-C puts it back too");
+    uiClose();
+    uiClose();
+    const all = calls();
+    assert.deepEqual(all.map((c) => c.args.slice(1)), [["save"], ["restore"]]);
+    assert.equal(all[1].stdin, saved);
+    assert.equal(process.listenerCount("SIGINT"), before);
+  });
+});
+
+test("a clipboard that can't be saved stops the run before anything touches it", () => {
+  fakeOsascript((calls) => {
+    process.env.FAKE_OUT = "not json";
+    assert.throws(() => uiTest.saveClipboard(), (e) => /stopped the run: couldn't save the clipboard/.test(e.message) && !e.message.includes("json"));
+    uiClose();
+    assert.equal(calls().length, 1, "nothing to put back");
+  });
+});
+
+test("the clipboard script only moves the clipboard through stdin and stdout", () => {
+  const src = readFileSync(new URL("./drivers/ui-clipboard.js", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /writeToFile|createFileAtPath|NSFileManager|keystroke|key code|console\.log/);
+  assert.match(src, /fileHandleWithStandardInput/);
+  for (const mode of ["save", "restore", "set"]) assert.match(src, new RegExp(`mode === "${mode}"`));
+});
+
+test("the record loop puts things back even when a case can't be prepared", () => {
+  const src = readFileSync(new URL("./run.mjs", import.meta.url), "utf8");
+  assert.match(src, /\} finally \{\s+driver\.close\?\.\(\);\s+\}/);
+});
+
+test("the whole clipboard is saved when the run first takes focus, before any key", () => {
+  const src = readFileSync(new URL("./drivers/ui.mjs", import.meta.url), "utf8");
+  const pre = src.slice(src.indexOf("function preflight()"), src.indexOf("frontCheck();\n}", src.indexOf("function preflight()")));
+  assert.match(pre, /activated = true;\s+saveClipboard\(\);/);
+  assert.doesNotMatch(src, /clipboard = paste\(\)/);
 });

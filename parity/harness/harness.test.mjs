@@ -63,6 +63,43 @@ test("an answer step names the button to click", () => {
   rejects(base({ steps: [{ do: "answer", button: "OK", path: "A.md" }] }), /doesn't take "path"/);
 });
 
+const sel = (from, to, path = "A.md") => ({ do: "select", path, from, to });
+const lc = (line, ch) => ({ line, ch });
+
+test("select names a forward range in one note", () => {
+  validateCase("a-case", base({ steps: [sel(lc(0, 0), lc(3, 8))] }));
+  validateCase("a-case", base({ steps: [sel(lc(0, 2), lc(0, 3))] }));
+  rejects(base({ steps: [sel(lc(0, 2), lc(0, 2))] }), /to must come after from/);
+  rejects(base({ steps: [sel(lc(1, 0), lc(0, 5))] }), /to must come after from/);
+  for (const bad of ["end", "caret", { line: 0 }, { line: -1, ch: 0 }]) {
+    rejects(base({ steps: [sel(bad, lc(9, 9))] }), /from must be \{ line, ch \}/);
+    rejects(base({ steps: [sel(lc(0, 0), bad)] }), /to must be \{ line, ch \}/);
+  }
+  rejects(base({ steps: [{ ...sel(lc(0, 0), lc(0, 1)), at: "end" }] }), /doesn't take "at"/);
+});
+
+test("at caret carries on from the step right before it, in the same note", () => {
+  const s = sel(lc(0, 0), lc(0, 3));
+  validateCase("a-case", base({ steps: [s, { do: "key", path: "A.md", at: "caret", keys: "Mod-b" }, { do: "wait" }, { do: "type", path: "A.md", at: "caret", text: "Z" }] }));
+  validateCase("a-case", base({ steps: [{ do: "paste", path: "A.md", at: lc(0, 0), text: "x", html: "<b>x</b>" }, { do: "paste", path: "A.md", at: "caret", text: "y" }] }));
+  const needs = /"caret" needs a select, type, key or paste in A\.md right before it/;
+  rejects(base({ steps: [{ do: "key", path: "A.md", at: "caret", keys: "Mod-b" }] }), needs);
+  rejects(base({ steps: [{ do: "wait" }, { do: "type", path: "A.md", at: "caret", text: "Z" }] }), needs);
+  rejects(base({ steps: [sel(lc(0, 0), lc(0, 3), "B.md"), { do: "key", path: "A.md", at: "caret", keys: "Mod-b" }] }), needs);
+  rejects(base({ steps: [s, { do: "observe", name: "n", what: "words", path: "A.md" }, { do: "key", path: "A.md", at: "caret", keys: "Mod-b" }] }), needs);
+  rejects(base({ steps: [s, { do: "command", name: "Toggle bold", path: "A.md" }, { do: "key", path: "A.md", at: "caret", keys: "Mod-b" }] }), needs);
+});
+
+test("paste takes text, and HTML or plain if asked", () => {
+  validateCase("a-case", base({ steps: [{ do: "paste", path: "A.md", at: "end", text: "x\ny" }] }));
+  validateCase("a-case", base({ steps: [{ do: "paste", path: "A.md", at: lc(1, 2), text: "x", html: "<p>x</p>", plain: true }] }));
+  rejects(base({ steps: [{ do: "paste", path: "A.md", at: "end" }] }), /needs "text"/);
+  rejects(base({ steps: [{ do: "paste", path: "A.md", at: "end", text: 3 }] }), /text must be text/);
+  rejects(base({ steps: [{ do: "paste", path: "A.md", at: "end", text: "x", html: 1 }] }), /html must be text/);
+  rejects(base({ steps: [{ do: "paste", path: "A.md", at: "end", text: "x", plain: "yes" }] }), /plain must be true/);
+  rejects(base({ steps: [{ do: "paste", path: "A.md", at: "end", text: "x", plain: false }] }), /plain must be true/);
+});
+
 test("observe steps name a known probe with the arguments it takes", () => {
   rejects(base({ steps: [{ do: "observe", name: "n", what: "colour" }] }), /unknown probe/);
   rejects(base({ steps: [{ do: "observe", name: "n", what: "words" }] }), /needs "path"/);
@@ -490,4 +527,10 @@ test("the manual checklist says what to do with each step", () => {
   assert.match(say({ do: "observe", name: "n", what: "search", query: "x y" }), /how many files.*x y/);
   assert.match(say({ do: "wait", note: "let it save" }), /2 seconds\. \(let it save\)/);
   assert.match(say({ do: "answer", button: "Cancel" }), /Click "Cancel" in the dialog/);
+  assert.match(say({ do: "select", path: "A.md", from: { line: 0, ch: 2 }, to: { line: 3, ch: 8 } }), /Open "A\.md" and select from line 1, after 2 characters, to line 4, after 8 characters/);
+  assert.match(say({ do: "key", path: "A.md", at: "caret", keys: "Mod-b" }), /In "A\.md", leave the caret or selection where the last step left it, and press Cmd-b/);
+  assert.match(say({ do: "type", path: "A.md", at: "caret", text: "Z" }), /In "A\.md", leave the caret or selection where the last step left it, and type exactly/);
+  assert.match(say({ do: "paste", path: "A.md", at: "end", text: "x", html: "<b>x</b>" }), /as HTML[\s\S]*<b>x<\/b>[\s\S]*very end[\s\S]*press Cmd-V\./);
+  assert.match(say({ do: "paste", path: "A.md", at: "end", text: "x", html: "<b>x</b>", plain: true }), /press Cmd-Shift-V/);
+  assert.match(say({ do: "paste", path: "A.md", at: "caret", text: "x\ny" }), /as plain text[\s\S]*\| x\n\s+\| y[\s\S]*where the last step left it/);
 });

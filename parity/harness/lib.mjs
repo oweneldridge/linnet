@@ -16,8 +16,12 @@ export const STEPS = {
   observe: ["name", "what"],
   wait: [],
   answer: ["button"],
+  select: ["path", "from", "to"],
+  paste: ["path", "at", "text"],
 };
-const OPTIONAL = { observe: ["path", "query"], wait: ["ms"], command: ["path", "id"] };
+const OPTIONAL = { observe: ["path", "query"], wait: ["ms"], command: ["path", "id"], paste: ["html", "plain"] };
+// Steps that leave a caret or a selection behind for an "at": "caret" after them.
+const CARET = new Set(["select", "type", "key", "paste"]);
 
 export const PROBES = {
   words: { path: true },
@@ -50,10 +54,11 @@ function checkPath(where, p) {
     throw new CaseError(`${where}: "${p}" isn't a vault-relative path`);
 }
 
+const isPos = (p) => !!p && Number.isInteger(p.line) && Number.isInteger(p.ch) && p.line >= 0 && p.ch >= 0;
+
 function checkAt(where, at) {
-  if (at === "end") return;
-  if (!at || !Number.isInteger(at.line) || !Number.isInteger(at.ch) || at.line < 0 || at.ch < 0)
-    throw new CaseError(`${where}: at must be "end" or { line, ch } (0-based)`);
+  if (at === "end" || at === "caret") return;
+  if (!isPos(at)) throw new CaseError(`${where}: at must be "end", "caret" or { line, ch } (0-based)`);
 }
 
 /** Throws a CaseError for anything the format doesn't allow. */
@@ -70,6 +75,7 @@ export function validateCase(id, c) {
   }
   if (!Array.isArray(c.steps) || !c.steps.length) throw new CaseError(where("steps.json must be a non-empty list"));
   const names = new Set();
+  let caretIn = null;
   c.steps.forEach((s, i) => {
     const at = where(`step ${i + 1}`);
     const need = STEPS[s?.do];
@@ -79,7 +85,18 @@ export function validateCase(id, c) {
     for (const k of need) if (s[k] === undefined) throw new CaseError(`${at}: ${s.do} needs "${k}"`);
     if ("path" in s) checkPath(at, s.path);
     if (s.do === "rename") checkPath(at, s.to);
-    if (s.do === "type" || s.do === "key") checkAt(at, s.at);
+    if (s.do === "type" || s.do === "key" || s.do === "paste") checkAt(at, s.at);
+    if (s.at === "caret" && caretIn !== s.path) throw new CaseError(`${at}: "caret" needs a select, type, key or paste in ${s.path} right before it`);
+    if (s.do !== "wait") caretIn = CARET.has(s.do) ? s.path : null;
+    if (s.do === "select") {
+      for (const k of ["from", "to"]) if (!isPos(s[k])) throw new CaseError(`${at}: ${k} must be { line, ch } (0-based)`);
+      if (s.to.line < s.from.line || (s.to.line === s.from.line && s.to.ch <= s.from.ch)) throw new CaseError(`${at}: to must come after from`);
+    }
+    if (s.do === "paste") {
+      if (typeof s.text !== "string") throw new CaseError(`${at}: text must be text`);
+      if (s.html !== undefined && typeof s.html !== "string") throw new CaseError(`${at}: html must be text`);
+      if (s.plain !== undefined && s.plain !== true) throw new CaseError(`${at}: plain must be true, or left out`);
+    }
     if (s.do === "observe") {
       const probe = PROBES[s.what];
       if (!probe) throw new CaseError(`${at}: unknown probe "${s.what}"`);

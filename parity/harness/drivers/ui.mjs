@@ -11,7 +11,7 @@ import { Skip } from "../lib.mjs";
 
 export { version };
 export const name = "ui";
-export const steps = new Set([...cliSteps, "type", "key", "answer"]);
+export const steps = new Set([...cliSteps, "type", "key", "answer", "select", "paste"]);
 export const probes = new Set([...cliProbes, "reading-text"]);
 
 const osa = () => process.env.PARITY_OSASCRIPT ?? "osascript";
@@ -19,6 +19,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let halted = null;
 let activated = false;
 let clipboard = null;
+let onSignal = null;
 let endedClean = false;
 
 // Passing messages, not questions. Nothing waits on them.
@@ -135,7 +136,7 @@ function preflight() {
   if (!activated) {
     execFileSync(osa(), ["-e", 'tell application "Obsidian" to activate'], { timeout: 30_000, killSignal: "SIGKILL", stdio: "ignore" });
     activated = true;
-    clipboard = paste();
+    saveClipboard();
     execFileSync(osa(), ["-e", "delay 0.5"], { timeout: 30_000, killSignal: "SIGKILL", stdio: "ignore" });
   }
   frontCheck();
@@ -257,6 +258,39 @@ async function closeDialogs(vault, look = scan, reloadWindow = reload, escape = 
   if (found.open.length) halt(`${found.open.join(", ")} stayed open after a reload and Escape. Close it by hand`);
 }
 
+const clipboardScript = (mode, input = "") =>
+  execFileSync(osa(), ["-l", "JavaScript", here("ui-clipboard.js"), mode], { input, encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL", maxBuffer: 1 << 30, stdio: ["pipe", "pipe", "pipe"] });
+
+/** Every type on the clipboard, held in memory and never logged: the run needs the clipboard, and it isn't the run's. */
+function saveClipboard() {
+  if (halted) throw new Error(halted);
+  let saved;
+  try {
+    saved = clipboardScript("save");
+    if (!Array.isArray(JSON.parse(saved))) saved = null;
+  } catch {
+    saved = null;
+  }
+  // No detail in the message: it could quote what's on the clipboard.
+  if (saved === null) halt("couldn't save the clipboard, so the run would lose it. Copy something plain and rerun");
+  clipboard = saved;
+  onSignal = (signal) => {
+    close();
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+}
+
+function setClipboard(text, html) {
+  if (halted) throw new Error(halted);
+  try {
+    clipboardScript("set", JSON.stringify(html === undefined ? { text } : { text, html }));
+  } catch (e) {
+    failed(e, false);
+  }
+}
+
 const paste = () => execFileSync("pbpaste", { encoding: "utf8" });
 const copyToClipboard = (text) => execFileSync("pbcopy", { input: text });
 
@@ -347,6 +381,28 @@ async function place(vault, path, at) {
   if (got !== want) throw new Skip(`couldn't put the caret at ${JSON.stringify(at)} in ${path}: ${got.length} characters behind it, expected ${want.length}`);
 }
 
+/** After the caret is at `from`: down a line at a time, back to the line's start, then along. */
+function selectKeys(from, to) {
+  const keys = [];
+  for (let i = from.line; i < to.line; i++) keys.push("Shift-ArrowDown");
+  if (to.line > from.line) keys.push("Shift-Mod-ArrowLeft");
+  for (let i = to.line > from.line ? 0 : from.ch; i < to.ch; i++) keys.push("Shift-ArrowRight");
+  return keys;
+}
+
+/** Checked like the caret: a selection that isn't exactly from..to skips the case. */
+async function select(vault, path, from, to) {
+  const text = noteText(path);
+  const want = text.slice(offsetOf(text, from), offsetOf(text, to));
+  await place(vault, path, from);
+  for (const k of selectKeys(from, to)) press(k);
+  const got = (await copied("Mod-c")).replace(/\r\n/g, "\n");
+  if (got !== want) throw new Skip(`couldn't select ${JSON.stringify(from)} to ${JSON.stringify(to)} in ${path}: ${got.length} characters selected, expected ${want.length}`);
+}
+
+// "caret" leaves the caret or selection where the step before put it.
+const moveTo = (vault, s) => (s.at === "caret" ? undefined : place(vault, s.path, s.at));
+
 async function paletteCommand(label) {
   press("Mod-p");
   await sleep(300);
@@ -401,12 +457,20 @@ const hooks = {
   },
   steps: {
     async type(s, vault) {
-      await place(vault, s.path, s.at);
+      await moveTo(vault, s);
       type(s.text);
     },
     async key(s, vault) {
-      await place(vault, s.path, s.at);
+      await moveTo(vault, s);
       press(s.keys);
+    },
+    async select(s, vault) {
+      await select(vault, s.path, s.from, s.to);
+    },
+    async paste(s, vault) {
+      await moveTo(vault, s);
+      setClipboard(s.text, s.html);
+      press(s.plain ? "Mod-Shift-v" : "Mod-v");
     },
     async command(s, vault) {
       if (s.path) expect(cli(vault, "open", { path: s.path }), `Opened: ${s.path}`);
@@ -439,8 +503,19 @@ export async function run(c, vaultDir, opts = {}) {
 }
 
 export function close() {
-  if (clipboard !== null) copyToClipboard(clipboard);
+  if (onSignal) {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    onSignal = null;
+  }
+  if (clipboard === null) return;
+  const saved = clipboard;
   clipboard = null;
+  try {
+    clipboardScript("restore", saved);
+  } catch {
+    process.stderr.write("couldn't put the clipboard back\n");
+  }
 }
 
-export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, endCheck, closeDialogs, answer, clickButton, listButtons, haltedNow: () => halted, reset: () => void (halted = null) };
+export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, endCheck, closeDialogs, answer, clickButton, listButtons, selectKeys, saveClipboard, hooks, haltedNow: () => halted, reset: () => void (halted = null) };
