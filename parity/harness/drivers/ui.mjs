@@ -169,14 +169,17 @@ export function readScan({ windows, menus = 0 }) {
   return { open };
 }
 
-async function scan() {
+async function scan({ read = () => readScan(JSON.parse(jxa("ui-dialogs.js"))), locked = lockedNow, checkFront = frontCheck, wait = sleep } = {}) {
   for (let tries = 0; ; tries++) {
-    const found = readScan(JSON.parse(jxa("ui-dialogs.js")));
+    const found = read();
     if (!found.blind) return found;
-    if (lockedNow()) return { blind: "the screen is locked. Unlock it and leave it unlocked for the run", final: true };
+    if (locked()) return { blind: "the screen is locked. Unlock it and leave it unlocked for the run", final: true };
+    if (found.final) return found;
+    // Reloading Obsidian while it isn't frontmost drops AXWebArea, so check focus before retrying blind.
+    checkFront();
     // The tree takes a moment to come back after a reload.
-    if (found.final || tries >= 20) return found;
-    await sleep(500);
+    if (tries >= 20) return found;
+    await wait(500);
   }
 }
 
@@ -445,6 +448,8 @@ const hooks = {
       writeFileSync(p, JSON.stringify({ ...(before ? JSON.parse(before) : {}), ...value }, null, 2));
     }
     await reload(vault);
+    // Obsidian 1.15.1 opens the workspace before config loading finishes; pause briefly so settings take effect.
+    await sleep(1500);
     frontCheck();
   },
   async ended() {
@@ -518,4 +523,4 @@ export function close() {
   }
 }
 
-export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, endCheck, closeDialogs, answer, clickButton, listButtons, selectKeys, saveClipboard, hooks, haltedNow: () => halted, reset: () => void (halted = null) };
+export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, scan, endCheck, closeDialogs, answer, clickButton, listButtons, selectKeys, saveClipboard, hooks, haltedNow: () => halted, reset: () => void (halted = null) };

@@ -516,3 +516,51 @@ test("the whole clipboard is saved when the run first takes focus, before any ke
   assert.match(pre, /activated = true;\s+saveClipboard\(\);/);
   assert.doesNotMatch(src, /clipboard = paste\(\)/);
 });
+
+test("blind scans check focus before retrying, unless minimized or locked", async () => {
+  let reads = 0;
+  let waits = 0;
+  await assert.rejects(
+    uiTest.scan({
+      read: () => (++reads, { blind: "can't see the page in the fixture window" }),
+      locked: () => false,
+      checkFront: () => {
+        throw new Error("stopped the run: the frontmost app is Terminal, not Obsidian");
+      },
+      wait: async () => void waits++,
+    }),
+    /stopped the run: the frontmost app is Terminal/,
+  );
+  assert.equal(reads, 1);
+  assert.equal(waits, 0);
+
+  let checked = 0;
+  const min = await uiTest.scan({
+    read: () => ({ blind: "the fixture window is minimized", final: true }),
+    locked: () => false,
+    checkFront: () => void checked++,
+    wait: async () => void waits++,
+  });
+  assert.equal(min.final, true);
+  assert.equal(checked, 0);
+
+  const locked = await uiTest.scan({
+    read: () => ({ blind: "Obsidian shows no windows" }),
+    locked: () => true,
+    checkFront: () => void checked++,
+    wait: async () => void waits++,
+  });
+  assert.match(locked.blind, /screen is locked/);
+  assert.equal(checked, 0);
+
+  let tries = 0;
+  const ok = await uiTest.scan({
+    read: () => (tries++ < 2 ? { blind: "can't see the page in the fixture window" } : { open: [] }),
+    locked: () => false,
+    checkFront: () => void checked++,
+    wait: async () => void waits++,
+  });
+  assert.deepEqual(ok, { open: [] });
+  assert.equal(checked, 2);
+  assert.equal(waits, 2);
+});
