@@ -11,8 +11,8 @@ import { Skip } from "../lib.mjs";
 
 export { version };
 export const name = "ui";
-export const steps = new Set([...cliSteps, "type", "key", "answer", "select", "paste"]);
-export const probes = new Set([...cliProbes, "reading-text"]);
+export const steps = new Set([...cliSteps, "type", "key", "answer", "select", "select-files", "paste"]);
+export const probes = new Set([...cliProbes, "reading-text", "status-bar"]);
 
 const osa = () => process.env.PARITY_OSASCRIPT ?? "osascript";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -393,14 +393,185 @@ function selectKeys(from, to) {
   return keys;
 }
 
-/** Checked like the caret: a selection that isn't exactly from..to skips the case. */
-async function select(vault, path, from, to) {
+/** Maps a visible character offset inside a line's AXStaticText runs to screen coordinates. */
+function pointInRuns(runs, idx) {
+  const total = runs.reduce((n, r) => n + r.text.length, 0);
+  if (idx <= 0) return { x: runs[0].x, y: runs[0].y + runs[0].h / 2 };
+  if (idx >= total) {
+    const last = runs[runs.length - 1];
+    return { x: last.x + last.w, y: last.y + last.h / 2 };
+  }
+  let pos = 0;
+  for (const r of runs) {
+    const end = pos + r.text.length;
+    const xAt = (offset) => (Array.isArray(r.xs) && r.xs.length === r.text.length + 1 ? r.xs[offset] : r.x + (r.w * offset) / r.text.length);
+    if (idx === pos) return { x: xAt(0), y: r.y + r.h / 2 };
+    if (idx < end) return { x: xAt(idx - pos), y: r.y + r.h / 2 };
+    pos = end;
+  }
+  const last = runs[runs.length - 1];
+  return { x: last.x + last.w, y: last.y + last.h / 2 };
+}
+
+/** Converts a document range to start/end screen coordinates inside the editor's AX lines. */
+function rangeCoords(axLines, rawLines, from, to) {
+  if (from.line === to.line) {
+    const rawLine = rawLines[from.line];
+    const axLine = axLines[from.line];
+    if (rawLine === undefined || !axLine?.runs?.length) throw new Skip(`can't locate line ${from.line + 1} on screen`);
+    const visible = axLine.runs.map((r) => r.text).join("");
+    let vFrom;
+    let vTo;
+    if (visible === rawLine) {
+      vFrom = from.ch;
+      vTo = to.ch;
+    } else {
+      const want = rawLine.slice(from.ch, to.ch);
+      const first = want ? visible.indexOf(want) : -1;
+      const second = first >= 0 ? visible.indexOf(want, first + 1) : -1;
+      if (first < 0 || second >= 0) throw new Skip(`can't map selection on line ${from.line + 1} with hidden markup`);
+      vFrom = first;
+      vTo = first + want.length;
+    }
+    const p1 = pointInRuns(axLine.runs, vFrom);
+    const p2 = pointInRuns(axLine.runs, vTo);
+    return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+  }
+  const axFrom = axLines[from.line];
+  const axTo = axLines[to.line];
+  const rawFrom = rawLines[from.line];
+  const rawTo = rawLines[to.line];
+  if (rawFrom === undefined || rawTo === undefined || !axFrom?.runs?.length || !axTo?.runs?.length) {
+    throw new Skip(`can't locate lines ${from.line + 1}..${to.line + 1} on screen`);
+  }
+  const visFrom = axFrom.runs.map((r) => r.text).join("");
+  const visTo = axTo.runs.map((r) => r.text).join("");
+  if (visFrom !== rawFrom || visTo !== rawTo) throw new Skip("can't option-drag across lines with hidden markup");
+  const p1 = pointInRuns(axFrom.runs, from.ch);
+  const p2 = pointInRuns(axTo.runs, to.ch);
+  return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+}
+
+function mouse(mode, x1, y1, x2, y2) {
+  if (halted) throw new Error(halted);
+  const args = [titleSuffix(), mode, String(Math.round(x1)), String(Math.round(y1))];
+  if (x2 !== undefined) args.push(String(Math.round(x2)), String(Math.round(y2)));
+  const r = JSON.parse(jxa("ui-mouse.js", ...args));
+  if (r.halt) halt(r.error);
+  if (r.error) throw new Skip(r.error);
+  return r;
+}
+
+/** Selects any inline-markup (or multi-line) range first via keyboard so Live Preview reveals its delimiters. */
+function primaryRangeIndex(ranges, rawLines) {
+  const hasMarkup = (r) => {
+    for (let i = r.from.line; i <= r.to.line; i++) {
+      if (/[*_`~=\[\]$<>\\]/.test(rawLines[i] ?? "")) return true;
+    }
+    return false;
+  };
+  const marked = ranges.findIndex(hasMarkup);
+  if (marked >= 0) return marked;
+  const multiLine = ranges.findIndex((r) => r.from.line !== r.to.line);
+  return multiLine >= 0 ? multiLine : 0;
+}
+
+/** Checked like the caret: a selection that isn't exactly what was asked skips the case. */
+async function select(vault, path, step) {
+  const ranges = step.ranges ?? [{ from: step.from, to: step.to }];
   const text = noteText(path);
-  const want = text.slice(offsetOf(text, from), offsetOf(text, to));
-  await place(vault, path, from);
-  for (const k of selectKeys(from, to)) press(k);
-  const got = (await copied("Mod-c")).replace(/\r\n/g, "\n");
-  if (got !== want) throw new Skip(`couldn't select ${JSON.stringify(from)} to ${JSON.stringify(to)} in ${path}: ${got.length} characters selected, expected ${want.length}`);
+  const rawLines = text.split("\n");
+  const wants = ranges.map((r) => text.slice(offsetOf(text, r.from), offsetOf(text, r.to)));
+  const primary = ranges.length === 1 ? 0 : primaryRangeIndex(ranges, rawLines);
+  const first = ranges[primary];
+  await place(vault, path, first.from);
+  for (const k of selectKeys(first.from, first.to)) press(k);
+  const gotFirst = (await copied("Mod-c")).replace(/\r\n/g, "\n");
+  if (gotFirst !== wants[primary]) throw new Skip(`couldn't select ${JSON.stringify(first.from)} to ${JSON.stringify(first.to)} in ${path}: ${gotFirst.length} characters selected, expected ${wants[primary].length}`);
+  if (ranges.length === 1) return;
+
+  const ed = JSON.parse(jxa("ui-editor.js", titleSuffix()));
+  if (ed.error) throw new Skip(ed.error);
+  const inBox = (x, y) => !!ed.box && x >= ed.box.x && x <= ed.box.x + ed.box.w && y >= ed.box.y && y <= ed.box.y + ed.box.h;
+  for (const [i, r] of ranges.entries()) {
+    if (i === primary) continue;
+    const { x1, y1, x2, y2 } = rangeCoords(ed.lines, rawLines, r.from, r.to);
+    if (!inBox(x1, y1) || !inBox(x2, y2)) throw new Skip(`extra selection ${JSON.stringify(r.from)} to ${JSON.stringify(r.to)} lies outside the visible editor`);
+    mouse("option-drag", x1, y1, x2, y2);
+    await sleep(100);
+  }
+  const gotAll = (await copied("Mod-c")).replace(/\r\n/g, "\n");
+  const wantAll = wants.join("\n");
+  if (gotAll !== wantAll) throw new Skip(`couldn't select ${ranges.length} ranges in ${path}: ${gotAll.length} characters selected, expected ${wantAll.length}`);
+}
+
+const samePath = (axPath, targetPath) => axPath === targetPath || axPath === targetPath.replace(/(\.[^.]+)$/, (ext) => ext.toLowerCase());
+
+/** Reveals folders if needed and selects one or more files in the explorer via guarded clicks. */
+async function selectFiles(vault, paths) {
+  expect(cli(vault, "command", { id: "file-explorer:open" }), "Executed: file-explorer:open");
+  await sleep(300);
+  frontCheck();
+  const readExplorer = () => {
+    const res = JSON.parse(jxa("ui-explorer.js", titleSuffix()));
+    if (res.error) throw new Skip(res.error);
+    return res.items;
+  };
+  const ancestors = new Set();
+  for (const p of paths) {
+    const parts = p.split("/").slice(0, -1);
+    for (let i = 0; i < parts.length; i++) ancestors.add(parts.slice(0, i + 1).join("/"));
+  }
+  for (const folder of [...ancestors].sort((a, b) => a.split("/").length - b.split("/").length)) {
+    const item = readExplorer().find((x) => x.kind === "folder" && x.path === folder);
+    if (!item || item.w <= 0 || item.h <= 0) throw new Skip(`folder ${folder} isn't visible in the file explorer`);
+    if (item.collapsed) {
+      mouse("click", item.x + item.w / 2, item.y + item.h / 2);
+      await sleep(300);
+    }
+  }
+  const items = readExplorer();
+  const targets = paths.map((p) => {
+    const found = items.find((x) => x.kind === "file" && samePath(x.path, p));
+    if (!found || found.w <= 0 || found.h <= 0) throw new Skip(`${p} isn't visible in the file explorer`);
+    return found;
+  });
+  const wantSet = new Set(targets.map((t) => t.path));
+  // Plain click leaves an already-selected item's group intact, while Option-click toggles is-selected directly.
+  for (const x of items) {
+    if (x.kind === "file" && x.selected && !wantSet.has(x.path)) {
+      mouse("option-click", x.x + x.w / 2, x.y + x.h / 2);
+      await sleep(200);
+    }
+  }
+  if (targets.length === 1) {
+    mouse("click", targets[0].x + targets[0].w / 2, targets[0].y + targets[0].h / 2);
+    await sleep(200);
+    const after = readExplorer();
+    const item = after.find((x) => x.kind === "file" && x.path === targets[0].path);
+    const stray = after.filter((x) => x.kind === "file" && x.selected && x.path !== targets[0].path);
+    if (!item || (!item.active && !item.selected) || stray.length) throw new Skip(`${paths[0]} wasn't selected in the file explorer`);
+    return;
+  }
+  for (const t of targets) {
+    if (!t.selected) {
+      mouse("option-click", t.x + t.w / 2, t.y + t.h / 2);
+      await sleep(200);
+    }
+  }
+  const after = readExplorer();
+  const selected = after.filter((x) => x.kind === "file" && x.selected).map((x) => x.path).sort();
+  const want = targets.map((t) => t.path).sort();
+  if (JSON.stringify(selected) !== JSON.stringify(want)) {
+    throw new Skip(`explorer selected ${JSON.stringify(selected)}, expected ${JSON.stringify(want)}`);
+  }
+}
+
+function statusBarItems() {
+  if (lockedNow()) halt("the screen is locked. Unlock it and leave it unlocked for the run");
+  const res = JSON.parse(jxa("ui-statusbar.js", titleSuffix()));
+  if (res.error) throw new Skip(res.error);
+  return res.items;
 }
 
 // "caret" leaves the caret or selection where the step before put it.
@@ -470,7 +641,10 @@ const hooks = {
       press(s.keys);
     },
     async select(s, vault) {
-      await select(vault, s.path, s.from, s.to);
+      await select(vault, s.path, s);
+    },
+    async "select-files"(s, vault) {
+      await selectFiles(vault, s.paths);
     },
     async paste(s, vault) {
       await moveTo(vault, s);
@@ -499,6 +673,20 @@ const hooks = {
         await setReading(vault, false);
       }
     },
+    async "status-bar"(s, vault, { settle = steady, hash = fixtureHash, hold = 600, wait = sleep } = {}) {
+      if (s.path) {
+        await settle(hash, { hold: 1000 });
+        expect(cli(vault, "open", { path: s.path }), `Opened: ${s.path}`);
+        if (/\.md$/i.test(s.path)) {
+          await write(() => cli(vault, "command", { id: "editor:focus" }), () => true, (out) => expect(out, "Executed: editor:focus"));
+          await wait(150);
+          press("Mod-ArrowUp");
+        }
+        return JSON.parse(await settle(() => JSON.stringify(statusBarItems()), { hold, every: 200, limit: 10_000 }));
+      }
+      await wait(300);
+      return statusBarItems();
+    },
   },
 };
 
@@ -523,4 +711,4 @@ export function close() {
   }
 }
 
-export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, scan, endCheck, closeDialogs, answer, clickButton, listButtons, selectKeys, saveClipboard, hooks, haltedNow: () => halted, reset: () => void (halted = null) };
+export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, scan, endCheck, closeDialogs, answer, clickButton, listButtons, selectKeys, primaryRangeIndex, rangeCoords, saveClipboard, hooks, haltedNow: () => halted, reset: () => void (halted = null) };

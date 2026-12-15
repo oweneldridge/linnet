@@ -69,6 +69,8 @@ const lc = (line, ch) => ({ line, ch });
 test("select names a forward range in one note", () => {
   validateCase("a-case", base({ steps: [sel(lc(0, 0), lc(3, 8))] }));
   validateCase("a-case", base({ steps: [sel(lc(0, 2), lc(0, 3))] }));
+  validateCase("a-case", base({ steps: [{ do: "select", path: "A.md", ranges: [{ from: lc(0, 0), to: lc(0, 3) }] }] }));
+  validateCase("a-case", base({ steps: [{ do: "select", path: "A.md", ranges: [{ from: lc(0, 0), to: lc(0, 3) }, { from: lc(1, 2), to: lc(1, 5) }] }] }));
   rejects(base({ steps: [sel(lc(0, 2), lc(0, 2))] }), /to must come after from/);
   rejects(base({ steps: [sel(lc(1, 0), lc(0, 5))] }), /to must come after from/);
   for (const bad of ["end", "caret", { line: 0 }, { line: -1, ch: 0 }]) {
@@ -76,11 +78,26 @@ test("select names a forward range in one note", () => {
     rejects(base({ steps: [sel(lc(0, 0), bad)] }), /to must be \{ line, ch \}/);
   }
   rejects(base({ steps: [{ ...sel(lc(0, 0), lc(0, 1)), at: "end" }] }), /doesn't take "at"/);
+  rejects(base({ steps: [{ do: "select", path: "A.md" }] }), /from and to, or ranges/);
+  rejects(base({ steps: [{ do: "select", path: "A.md", from: lc(0, 0), to: lc(0, 3), ranges: [{ from: lc(1, 0), to: lc(1, 2) }] }] }), /not both/);
+  rejects(base({ steps: [{ do: "select", path: "A.md", ranges: [] }] }), /ranges must be a non-empty list/);
+  rejects(base({ steps: [{ do: "select", path: "A.md", ranges: [{ from: lc(0, 0), to: lc(0, 5) }, { from: lc(0, 3), to: lc(0, 8) }] }] }), /in order and not overlap/);
+  rejects(base({ steps: [{ do: "select", path: "A.md", ranges: [{ from: lc(0, 0), to: lc(0, 3) }, { from: lc(0, 3), to: lc(0, 6) }] }] }), /in order and not overlap/);
+  rejects(base({ steps: [{ do: "select", path: "A.md", ranges: [{ from: lc(0, 0), to: lc(0, 3), extra: 1 }] }] }), /doesn't take "extra"/);
+});
+
+test("select-files names one or more unique explorer paths and doesn't satisfy at caret", () => {
+  validateCase("a-case", base({ steps: [{ do: "select-files", paths: ["A.md", "F/B.md"] }] }));
+  rejects(base({ steps: [{ do: "select-files", paths: [] }] }), /paths must be a non-empty list/);
+  rejects(base({ steps: [{ do: "select-files", paths: ["A.md", "A.md"] }] }), /duplicate path/);
+  rejects(base({ steps: [{ do: "select-files", paths: ["../A.md"] }] }), /vault-relative/);
+  rejects(base({ steps: [{ do: "select-files", paths: ["A.md"] }, { do: "key", path: "A.md", at: "caret", keys: "Mod-b" }] }), /"caret" needs a select, type, key or paste/);
 });
 
 test("at caret carries on from the step right before it, in the same note", () => {
   const s = sel(lc(0, 0), lc(0, 3));
   validateCase("a-case", base({ steps: [s, { do: "key", path: "A.md", at: "caret", keys: "Mod-b" }, { do: "wait" }, { do: "type", path: "A.md", at: "caret", text: "Z" }] }));
+  validateCase("a-case", base({ steps: [{ do: "select", path: "A.md", ranges: [{ from: lc(0, 0), to: lc(0, 3) }, { from: lc(1, 0), to: lc(1, 2) }] }, { do: "key", path: "A.md", at: "caret", keys: "Mod-b" }] }));
   validateCase("a-case", base({ steps: [{ do: "paste", path: "A.md", at: lc(0, 0), text: "x", html: "<b>x</b>" }, { do: "paste", path: "A.md", at: "caret", text: "y" }] }));
   const needs = /"caret" needs a select, type, key or paste in A\.md right before it/;
   rejects(base({ steps: [{ do: "key", path: "A.md", at: "caret", keys: "Mod-b" }] }), needs);
@@ -106,6 +123,9 @@ test("observe steps name a known probe with the arguments it takes", () => {
   rejects(base({ steps: [{ do: "observe", name: "n", what: "unresolved", path: "A.md" }] }), /doesn't take "path"/);
   rejects(base({ steps: [{ do: "observe", name: "n", what: "search" }] }), /needs "query"/);
   rejects(base({ steps: [{ do: "observe", name: "n", what: "words", path: "A.md", query: "x" }] }), /doesn't take "query"/);
+  validateCase("a-case", base({ steps: [{ do: "observe", name: "bar", what: "status-bar" }] }));
+  validateCase("a-case", base({ steps: [{ do: "observe", name: "bar", what: "status-bar", path: "A.md" }] }));
+  rejects(base({ steps: [{ do: "observe", name: "bar", what: "status-bar", query: "x" }] }), /doesn't take "query"/);
   rejects(base({ steps: [{ do: "observe", name: "n", what: "tags" }, { do: "observe", name: "n", what: "tags" }] }), /used twice/);
   rejects(base({ steps: [{ do: "observe", name: "n", what: "tags" }], compare: cmp({ observations: ["m"] }) }), /compare\.observations/);
   validateCase("a-case", base({ steps: [{ do: "observe", name: "n", what: "tags" }], compare: cmp({ observations: ["n"] }) }));
@@ -533,4 +553,8 @@ test("the manual checklist says what to do with each step", () => {
   assert.match(say({ do: "paste", path: "A.md", at: "end", text: "x", html: "<b>x</b>" }), /as HTML[\s\S]*<b>x<\/b>[\s\S]*very end[\s\S]*press Cmd-V\./);
   assert.match(say({ do: "paste", path: "A.md", at: "end", text: "x", html: "<b>x</b>", plain: true }), /press Cmd-Shift-V/);
   assert.match(say({ do: "paste", path: "A.md", at: "caret", text: "x\ny" }), /as plain text[\s\S]*\| x\n\s+\| y[\s\S]*where the last step left it/);
+  assert.match(say({ do: "select", path: "A.md", ranges: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 3 } }, { from: { line: 1, ch: 2 }, to: { line: 1, ch: 5 } }] }), /make these selections \(Option-drag[\s\S]*from line 1, after 0 characters, to line 1, after 3 characters; from line 2, after 2 characters, to line 2, after 5 characters/);
+  assert.match(say({ do: "select-files", paths: ["A.md", "F/B.md"] }), /file explorer, select "A\.md", "F\/B\.md" \(Option-click/);
+  assert.match(say({ do: "observe", name: "bar", what: "status-bar" }), /status bar items currently shown/);
+  assert.match(say({ do: "observe", name: "bar", what: "status-bar", path: "A.md" }), /status bar items shown for "A\.md"/);
 });

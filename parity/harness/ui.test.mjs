@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { version as cliVersion } from "./drivers/cli.mjs";
-import { close as uiClose, steps as uiSteps, _test as uiTest } from "./drivers/ui.mjs";
+import { close as uiClose, probes as uiProbes, steps as uiSteps, _test as uiTest } from "./drivers/ui.mjs";
 import { Skip } from "./lib.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "parity-ui-"));
@@ -143,7 +143,7 @@ test("the UI driver's scripts compile", { skip: process.platform !== "darwin" },
     for (const [i, action] of ["key code 36", "keystroke (item 2 of argv) using {command down, shift down}", "return frontApp"].entries()) {
       execFileSync("osacompile", ["-o", join(dir, `${i}.scpt`), "-e", uiTest.script(action, true)]);
     }
-    for (const file of ["ui-answer.js", "ui-clipboard.js", "ui-dialogs.js", "ui-reading.js", "ui-session.js"]) {
+    for (const file of ["ui-answer.js", "ui-clipboard.js", "ui-dialogs.js", "ui-editor.js", "ui-explorer.js", "ui-mouse.js", "ui-reading.js", "ui-session.js", "ui-statusbar.js"]) {
       execFileSync("osacompile", ["-l", "JavaScript", "-o", join(dir, `${file}.scpt`), new URL(`./drivers/${file}`, import.meta.url).pathname]);
     }
   } finally {
@@ -563,4 +563,99 @@ test("blind scans check focus before retrying, unless minimized or locked", asyn
   assert.deepEqual(ok, { open: [] });
   assert.equal(checked, 2);
   assert.equal(waits, 2);
+});
+
+test("read-only helper scripts send no keys or pointer events and scope to fixture", () => {
+  for (const file of ["ui-statusbar.js", "ui-editor.js", "ui-explorer.js"]) {
+    const src = readFileSync(new URL(`./drivers/${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(src, /keystroke|keyCode|key code|\.click\(|perform|CGEvent/);
+    assert.match(src, /t === suffix \|\| t\.endsWith\(" - " \+ suffix\)/);
+  }
+});
+
+test("mouse script checks lock, frontmost Obsidian, fixture windows, and bounds before CGEventPost", () => {
+  const src = readFileSync(new URL("./drivers/ui-mouse.js", import.meta.url), "utf8");
+  const postIdx = src.indexOf("CGEventPost");
+  assert.ok(postIdx > 0);
+  for (const marker of ["CGSSessionScreenIsLocked", 'frontApp !== "Obsidian"', 'endsWith(" - " + suffix)', "inside(x1, y1)"]) {
+    const idx = src.indexOf(marker);
+    assert.ok(idx > 0 && idx < postIdx, `${marker} must run before CGEventPost`);
+  }
+  assert.match(src, /finally\s*\{\s*if \(withAlt\) postKey\(58, false\)/);
+});
+
+test("rangeCoords maps plain lines, runs, proportional xs, and unique hidden-markup ranges", () => {
+  const axLines = [
+    { runs: [{ text: "one", x: 100, y: 200, w: 30, h: 20 }] },
+    { runs: [{ text: "two", x: 100, y: 224, w: 30, h: 20 }] },
+    { runs: [{ text: "alpha ", x: 100, y: 248, w: 60, h: 20 }, { text: "beta", x: 160, y: 248, w: 40, h: 20 }] },
+    { runs: [{ text: "gamma delta", x: 100, y: 272, w: 94, h: 20, xs: [100, 109.5, 118, 131.6, 145.2, 153.7, 157.9, 167.4, 176.2, 180, 185.5, 194] }] },
+  ];
+  const rawLines = ["one", "**two**", "alpha beta", "gamma delta"];
+  assert.deepEqual(uiTest.rangeCoords(axLines, rawLines, lc(0, 0), lc(0, 3)), { x1: 100, y1: 210, x2: 130, y2: 210 });
+  assert.deepEqual(uiTest.rangeCoords(axLines, rawLines, lc(1, 2), lc(1, 5)), { x1: 100, y1: 234, x2: 130, y2: 234 });
+  assert.deepEqual(uiTest.rangeCoords(axLines, rawLines, lc(2, 3), lc(2, 8)), { x1: 130, y1: 258, x2: 180, y2: 258 });
+  assert.deepEqual(uiTest.rangeCoords(axLines, rawLines, lc(3, 6), lc(3, 11)), { x1: 157.9, y1: 282, x2: 194, y2: 282 });
+  assert.throws(() => uiTest.rangeCoords(axLines, ["**x x**"], lc(0, 2), lc(0, 3)), Skip);
+  assert.throws(() => uiTest.rangeCoords(axLines, rawLines, lc(9, 0), lc(9, 1)), Skip);
+});
+
+test("primaryRangeIndex selects inline-markup or multi-line ranges first", () => {
+  assert.equal(uiTest.primaryRangeIndex([{ from: lc(0, 0), to: lc(0, 3) }, { from: lc(1, 0), to: lc(1, 3) }], ["one", "two"]), 0);
+  assert.equal(uiTest.primaryRangeIndex([{ from: lc(0, 0), to: lc(0, 3) }, { from: lc(1, 2), to: lc(1, 5) }], ["one", "**two**"]), 1);
+  assert.equal(uiTest.primaryRangeIndex([{ from: lc(0, 2), to: lc(0, 5) }, { from: lc(1, 0), to: lc(1, 3) }], ["**one**", "two"]), 0);
+  assert.equal(uiTest.primaryRangeIndex([{ from: lc(0, 0), to: lc(0, 3) }, { from: lc(1, 0), to: lc(2, 3) }], ["one", "two", "three"]), 1);
+});
+
+test("ui driver declares select-files and status-bar, and status-bar without path keeps selection open", async () => {
+  assert.ok(uiSteps.has("select-files"));
+  assert.ok(uiProbes.has("status-bar"));
+  await fakeOsascript(async (calls) => {
+    process.env.FAKE_OUT = JSON.stringify({ items: ["1 word", "5 characters"] });
+    await withoutCli(async () => {
+      const items = await uiTest.hooks.probes["status-bar"]({ do: "observe", name: "bar", what: "status-bar" }, "v", { wait: async () => {} });
+      assert.deepEqual(items, ["1 word", "5 characters"]);
+    });
+    const [sessCall, sbCall] = calls();
+    assert.equal(calls().length, 2);
+    assert.match(sessCall.args[0], /drivers\/ui-session\.js$/);
+    assert.match(sbCall.args[0], /drivers\/ui-statusbar\.js$/);
+  });
+});
+
+test("status-bar with markdown path opens the note, resets focus/caret, and settles the bar", async () => {
+  const dir = tmp();
+  const cliLog = join(dir, "cli.log");
+  const bin = join(dir, "obsidian");
+  writeFileSync(bin, `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(cliLog)}, JSON.stringify(args) + "\\n");
+const kv = Object.fromEntries(args.slice(2).map((a) => { const i = a.indexOf("="); return i < 0 ? [a, true] : [a.slice(0, i), a.slice(i + 1)]; }));
+if (args[1] === "open") process.stdout.write("Opened: " + kv.path + "\\n");
+else if (args[1] === "command") process.stdout.write("Executed: " + kv.id + "\\n");
+`, { mode: 0o755 });
+  process.env.PARITY_OBSIDIAN_CLI = bin;
+  try {
+    await fakeOsascript(async (calls) => {
+      process.env.FAKE_OUT = JSON.stringify({ items: ["0 backlinks", "1,234 words", "6,170 characters"] });
+      const items = await uiTest.hooks.probes["status-bar"](
+        { do: "observe", name: "bar", what: "status-bar", path: "A.md" },
+        "v",
+        { settle: async (fn) => fn(), hash: () => "h", hold: 0, wait: async () => {} },
+      );
+      assert.deepEqual(items, ["0 backlinks", "1,234 words", "6,170 characters"]);
+      const cliCalls = readFileSync(cliLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      assert.deepEqual(cliCalls, [
+        ["vault=v", "open", "path=A.md"],
+        ["vault=v", "command", "id=editor:focus"],
+      ]);
+      const all = calls();
+      assert.ok(all[0].script.includes("key code 126 using {command down}"));
+      assert.ok(all.slice(1).some((c) => /drivers\/ui-statusbar\.js$/.test(c.args[0] ?? "")));
+    });
+  } finally {
+    delete process.env.PARITY_OBSIDIAN_CLI;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

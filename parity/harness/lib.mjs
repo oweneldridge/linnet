@@ -16,10 +16,11 @@ export const STEPS = {
   observe: ["name", "what"],
   wait: [],
   answer: ["button"],
-  select: ["path", "from", "to"],
+  select: ["path"],
+  "select-files": ["paths"],
   paste: ["path", "at", "text"],
 };
-const OPTIONAL = { observe: ["path", "query"], wait: ["ms"], command: ["path", "id"], paste: ["html", "plain"] };
+const OPTIONAL = { observe: ["path", "query"], wait: ["ms"], command: ["path", "id"], select: ["from", "to", "ranges"], paste: ["html", "plain"] };
 // Steps that leave a caret or a selection behind for an "at": "caret" after them.
 const CARET = new Set(["select", "type", "key", "paste"]);
 
@@ -31,6 +32,7 @@ export const PROBES = {
   search: { path: false, query: true },
   unresolved: { path: false },
   "reading-text": { path: true },
+  "status-bar": { path: "optional" },
 };
 
 export const DEFAULT_IGNORE = [".obsidian/**", ".trash/**", ".basalt/**", "**/.DS_Store"];
@@ -55,6 +57,14 @@ function checkPath(where, p) {
 }
 
 const isPos = (p) => !!p && Number.isInteger(p.line) && Number.isInteger(p.ch) && p.line >= 0 && p.ch >= 0;
+const posAfter = (a, b) => a.line > b.line || (a.line === b.line && a.ch > b.ch);
+
+function checkRange(at, r, allowOther = true) {
+  if (!r || typeof r !== "object" || Array.isArray(r)) throw new CaseError(`${at}: range must be { from, to }`);
+  if (!allowOther) for (const k of Object.keys(r)) if (k !== "from" && k !== "to") throw new CaseError(`${at}: range doesn't take "${k}"`);
+  for (const k of ["from", "to"]) if (!isPos(r[k])) throw new CaseError(`${at}: ${k} must be { line, ch } (0-based)`);
+  if (!posAfter(r.to, r.from)) throw new CaseError(`${at}: to must come after from`);
+}
 
 function checkAt(where, at) {
   if (at === "end" || at === "caret") return;
@@ -89,8 +99,22 @@ export function validateCase(id, c) {
     if (s.at === "caret" && caretIn !== s.path) throw new CaseError(`${at}: "caret" needs a select, type, key or paste in ${s.path} right before it`);
     if (s.do !== "wait") caretIn = CARET.has(s.do) ? s.path : null;
     if (s.do === "select") {
-      for (const k of ["from", "to"]) if (!isPos(s[k])) throw new CaseError(`${at}: ${k} must be { line, ch } (0-based)`);
-      if (s.to.line < s.from.line || (s.to.line === s.from.line && s.to.ch <= s.from.ch)) throw new CaseError(`${at}: to must come after from`);
+      const hasPair = s.from !== undefined || s.to !== undefined;
+      const hasRanges = s.ranges !== undefined;
+      if (hasPair === hasRanges) throw new CaseError(`${at}: select needs from and to, or ranges (not both)`);
+      if (hasPair) checkRange(at, s);
+      else {
+        if (!Array.isArray(s.ranges) || !s.ranges.length) throw new CaseError(`${at}: ranges must be a non-empty list`);
+        s.ranges.forEach((r, idx) => {
+          checkRange(at, r, false);
+          if (idx > 0 && !posAfter(r.from, s.ranges[idx - 1].to)) throw new CaseError(`${at}: ranges must be in order and not overlap`);
+        });
+      }
+    }
+    if (s.do === "select-files") {
+      if (!Array.isArray(s.paths) || !s.paths.length) throw new CaseError(`${at}: paths must be a non-empty list`);
+      for (const p of s.paths) checkPath(at, p);
+      if (new Set(s.paths).size !== s.paths.length) throw new CaseError(`${at}: duplicate path in select-files`);
     }
     if (s.do === "paste") {
       if (typeof s.text !== "string") throw new CaseError(`${at}: text must be text`);

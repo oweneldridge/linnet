@@ -4,8 +4,8 @@ import { createInterface } from "node:readline";
 import { outlineDepths } from "../lib.mjs";
 
 export const name = "manual";
-export const steps = new Set(["rename", "create", "delete", "type", "key", "command", "observe", "wait", "answer", "select", "paste"]);
-export const probes = new Set(["words", "backlinks", "outline", "tags", "search", "unresolved", "reading-text"]);
+export const steps = new Set(["rename", "create", "delete", "type", "key", "command", "observe", "wait", "answer", "select", "select-files", "paste"]);
+export const probes = new Set(["words", "backlinks", "outline", "tags", "search", "unresolved", "reading-text", "status-bar"]);
 
 const pos = (p) => `line ${p.line + 1}, after ${p.ch} character${p.ch === 1 ? "" : "s"}`;
 const where = (at) => (at === "end" ? "at the very end of the note" : `on ${pos(at)}`);
@@ -31,7 +31,12 @@ export function describe(s) {
     case "wait":
       return `Wait ${Math.round((s.ms ?? 2000) / 1000)} seconds.${note}`;
     case "select":
+      if (s.ranges) {
+        return `Open "${s.path}" and make these selections (Option-drag for each extra one): ${s.ranges.map((r) => `from ${pos(r.from)}, to ${pos(r.to)}`).join("; ")}.${note}`;
+      }
       return `Open "${s.path}" and select from ${pos(s.from)}, to ${pos(s.to)}.${note}`;
+    case "select-files":
+      return `In the file explorer, select ${s.paths.map((p) => `"${p}"`).join(", ")} (Option-click each extra file).${note}`;
     case "paste":
       return `Put this on the clipboard ${s.html === undefined ? "as plain text" : "as HTML (open it in a browser and copy it)"}:\n${indent(s.html ?? s.text)}\n    ${lead(s)} press ${s.plain ? "Cmd-Shift-V" : "Cmd-V"}.${note}`;
     case "answer":
@@ -58,6 +63,8 @@ function probeText(s) {
       return "every link that goes to a note that doesn't exist, and the note it's in";
     case "reading-text":
       return `the text Reading view shows for "${s.path}"`;
+    case "status-bar":
+      return s.path ? `the status bar items shown for "${s.path}"` : "the status bar items currently shown";
   }
 }
 
@@ -121,6 +128,8 @@ async function askProbe(rl, s) {
       return (await lines(rl, "Each as: note path, a tab, then the link text")).map((l) => l.split("\t")).sort((a, b) => (a.join("\t") < b.join("\t") ? -1 : 1));
     case "reading-text":
       return (await rl.question("  Paste the text on one line: ")).replace(/\s+/g, " ").trim();
+    case "status-bar":
+      return (await lines(rl, "Each visible status bar item, in order")).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
   }
 }
 
