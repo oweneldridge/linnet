@@ -1134,3 +1134,123 @@ for (const [what, cmd, act, shown] of [
     });
   });
 }
+
+test.describe("an image paste upload never writes placeholders to disk across switches", () => {
+  test.use({ vaultFiles: { "Solo.md": "solo\n", "Other.md": "other\n" } });
+
+  test("slow attachment read across a vault switch", async ({ page, vault }) => {
+    test.setTimeout(60000);
+    const a = await otherVault({ "Welcome A.md": "a\n" });
+    try {
+      page.on("dialog", (d) => void d.accept());
+      await page.addInitScript(() => {
+        const w = window as unknown as { __readDone?: boolean };
+        const read = Blob.prototype.arrayBuffer;
+        Blob.prototype.arrayBuffer = function () {
+          return new Promise((r) => setTimeout(r, 9000))
+            .then(() => read.call(this))
+            .finally(() => {
+              w.__readDone = true;
+            });
+        };
+      });
+      await holdSwitch(page, vault.url, a, 0);
+      await openApp(page, vault);
+      await openNote(page, "Solo");
+      const ed = page.locator(".pane:not(.dock) .cm-content").first();
+      await ed.click();
+      await page.keyboard.type("kept ");
+      await page.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(["png"], "shot.png", { type: "image/png" }));
+        document.querySelector(".pane:not(.dock) .cm-content")!.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+        );
+      });
+      // Let the 500 ms autosave debounce run while the file read is still waiting.
+      await page.waitForTimeout(700);
+      expect(vault.read("Solo.md")).toContain("kept ");
+      expect(vault.read("Solo.md")).not.toContain("uploading-");
+
+      await switchTo(page, a.root);
+      await expect.poll(() => inert(page), { timeout: 15000 }).toBe(false);
+      await expect(page.locator(".tree-row.file", { hasText: "Welcome A" })).toHaveCount(1);
+      await expect
+        .poll(() => page.evaluate(() => Boolean((window as unknown as { __readDone?: boolean }).__readDone)), { timeout: 15000 })
+        .toBe(true);
+      await page.waitForTimeout(300);
+
+      expect(vault.read("Solo.md")).not.toContain("uploading-");
+      expect(a.files().some((f) => f.includes("shot"))).toBe(false);
+      await expect(page.getByRole("alert")).toHaveText("");
+    } finally {
+      await a.stop();
+    }
+  });
+
+  test("slow attachment write across a vault switch", async ({ page, vault }) => {
+    test.setTimeout(60000);
+    const a = await otherVault({ "Welcome A.md": "a\n" });
+    try {
+      page.on("dialog", (d) => void d.accept());
+      await holdSwitch(page, vault.url, a, 0, {}, (c) => (c === "write_attachment" ? 9000 : 0));
+      await openApp(page, vault);
+      await openNote(page, "Solo");
+      await page.locator(".pane:not(.dock) .cm-content").first().click();
+      await page.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(["png"], "shot.png", { type: "image/png" }));
+        document.querySelector(".pane:not(.dock) .cm-content")!.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+        );
+      });
+      await page.waitForTimeout(700);
+      expect(vault.read("Solo.md")).not.toContain("uploading-");
+
+      await switchTo(page, a.root);
+      await expect.poll(() => inert(page), { timeout: 20000 }).toBe(false);
+      await expect(page.locator(".tree-row.file", { hasText: "Welcome A" })).toHaveCount(1);
+      await page.waitForTimeout(300);
+
+      expect(vault.read("Solo.md")).not.toContain("uploading-");
+      expect(a.files().some((f) => f.includes("shot"))).toBe(false);
+      await expect(page.getByRole("alert")).toHaveText("");
+    } finally {
+      await a.stop();
+    }
+  });
+
+  test("slow attachment write across a same-vault note switch lands the final link without writing the placeholder", async ({ page, vault }) => {
+    test.setTimeout(60000);
+    await page.route("**/api/invoke", async (route) => {
+      const body = JSON.parse(route.request().postData() ?? "{}");
+      if (body.cmd === "write_attachment") await new Promise((r) => setTimeout(r, 1500));
+      return route.fallback();
+    });
+    await openApp(page, vault);
+    await openNote(page, "Solo");
+    const ed = page.locator(".pane:not(.dock) .cm-content").first();
+    await ed.click();
+    await page.keyboard.type("kept ");
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(["png"], "shot.png", { type: "image/png" }));
+      document.querySelector(".pane:not(.dock) .cm-content")!.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+      );
+    });
+    await page.waitForTimeout(700);
+    expect(vault.read("Solo.md")).toContain("kept ");
+    expect(vault.read("Solo.md")).not.toContain("uploading-");
+
+    // Switch to Other while write_attachment is still in flight.
+    await openNote(page, "Other");
+    await expect(ed).toContainText("other");
+    expect(vault.read("Solo.md")).not.toContain("uploading-");
+
+    await expect.poll(() => vault.read("Solo.md"), { timeout: 10000 }).toContain("![[shot.png]]");
+    expect(vault.read("Solo.md")).toContain("kept ");
+    expect(vault.read("Solo.md")).not.toContain("uploading-");
+    await expect(page.getByRole("alert")).toHaveText("");
+  });
+});

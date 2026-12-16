@@ -208,7 +208,7 @@ test.describe("a note reloaded from disk after a save conflict", () => {
 });
 
 test.describe("a pasted image that finishes saving after you leave the note", () => {
-  // Its link is longer than the placeholder it replaces.
+  // The pasted link pushes the note past 40 bytes once saved.
   const BIGGER = "views:\n  - type: list\n    name: Bigger\n    filters: 'file.size > 40'\n";
   test.use({ vaultFiles: { "Bigger.base": BIGGER, "Holder.md": "# Holder\n", "Other.md": "# Other\n" } });
 
@@ -232,7 +232,9 @@ test.describe("a pasted image that finishes saving after you leave the note", ()
       dt.items.add(new File([png], "image.png", { type: "image/png" }));
       document.querySelector(".pane:not(.dock) .cm-content")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
     });
-    await expect.poll(() => vault.read("Holder.md")).toContain("uploading-");
+    await expect(page.locator(".pane:not(.dock) .cm-content").first()).toContainText("uploading-");
+    await page.waitForTimeout(700);
+    expect(vault.read("Holder.md")).not.toContain("uploading-");
     await openNote(page, "Other");
     await page.locator(".tree-row.attachment", { hasText: "Bigger" }).click();
     await expect(view(page).getByRole("listitem").filter({ hasText: "Holder" })).toHaveCount(0);

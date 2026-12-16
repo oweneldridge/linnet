@@ -28,8 +28,10 @@ interface Props {
   onOpenWikilink: (target: string) => void;
   onOpenUrl: (url: string) => void;
   resolveImage: (target: string) => Promise<string | null>;
-  saveAttachment: (file: File) => Promise<string | null>;
+  saveAttachment: (file: File, placeholder?: string) => Promise<string | null>;
   replacePlaceholder: (placeholder: string, replacement: string) => void;
+  onPlaceholderDone?: (placeholder: string) => void;
+  trackUpload?: (job: Promise<void>) => void;
   onChange: (doc: string) => void;
   onCursor?: (line: number, col: number, selChars: number, selText: (() => string) | null) => void;
   onContextMenu?: (x: number, y: number) => void;
@@ -210,6 +212,8 @@ export function EditorPane({
   resolveImage,
   saveAttachment,
   replacePlaceholder,
+  onPlaceholderDone,
+  trackUpload,
   onChange,
   onCursor,
   onContextMenu,
@@ -247,8 +251,8 @@ export function EditorPane({
   // The `doc` prop the editor has already accounted for: it's synced when the
   // editor is built, so the reconcile below acts only on later changes.
   const docSeen = useRef(doc);
-  const cbs = useRef({ getNotes, getLinkFormat, getActiveRel, getHeadings, getBlockIds, onOpenWikilink, onOpenUrl, resolveImage, saveAttachment, replacePlaceholder, onChange, onCursor, onContextMenu });
-  cbs.current = { getNotes, getLinkFormat, getActiveRel, getHeadings, getBlockIds, onOpenWikilink, onOpenUrl, resolveImage, saveAttachment, replacePlaceholder, onChange, onCursor, onContextMenu };
+  const cbs = useRef({ getNotes, getLinkFormat, getActiveRel, getHeadings, getBlockIds, onOpenWikilink, onOpenUrl, resolveImage, saveAttachment, replacePlaceholder, onPlaceholderDone, trackUpload, onChange, onCursor, onContextMenu });
+  cbs.current = { getNotes, getLinkFormat, getActiveRel, getHeadings, getBlockIds, onOpenWikilink, onOpenUrl, resolveImage, saveAttachment, replacePlaceholder, onPlaceholderDone, trackUpload, onChange, onCursor, onContextMenu };
   // A stable adapter that always calls through to the freshest closures — used
   // for both editor construction and source-mode reconfiguration.
   const adapter = useRef<EditorCallbacks>({
@@ -260,8 +264,10 @@ export function EditorPane({
     onOpenWikilink: (t) => cbs.current.onOpenWikilink(t),
     onOpenUrl: (u) => cbs.current.onOpenUrl(u),
     resolveImage: (t) => cbs.current.resolveImage(t),
-    saveAttachment: (f) => cbs.current.saveAttachment(f),
+    saveAttachment: (f, ph) => cbs.current.saveAttachment(f, ph),
     replacePlaceholder: (ph, rep) => cbs.current.replacePlaceholder(ph, rep),
+    onPlaceholderDone: (ph) => cbs.current.onPlaceholderDone?.(ph),
+    trackUpload: (job) => cbs.current.trackUpload?.(job),
     onChange: (d) => {
       reported.current.push({ hash: textHash(d), seq: reportSeq.current++, text: d });
       if (reported.current.length > 64) reported.current.shift();

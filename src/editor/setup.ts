@@ -136,10 +136,14 @@ export interface EditorCallbacks {
   /** Resolve an image reference (relative to the active note) to a URL. */
   resolveImage: (target: string) => Promise<string | null>;
   /** Persist a pasted/dropped file; resolves to the link target or null. */
-  saveAttachment: (file: File) => Promise<string | null>;
+  saveAttachment: (file: File, placeholder?: string) => Promise<string | null>;
   /** Replace an upload placeholder in whichever note holds it (the live editor
    * no longer does — note switch / external reload mid-upload). */
   replacePlaceholder: (placeholder: string, replacement: string) => void;
+  /** Called once `placeholder` finishes uploading, right before replacement. */
+  onPlaceholderDone?: (placeholder: string) => void;
+  /** Track the upload-and-replace lifecycle across vault/note switches. */
+  trackUpload?: (job: Promise<void>) => void;
   /** Fired (on every edit) with the full document text. */
   onChange: (doc: string) => void;
   /** Fired when the caret moves: 1-based line, 1-based column, selection length. */
@@ -425,7 +429,12 @@ export function createEditorState(
     headingFold,
     renderCompartment.of(sourceMode ? [] : renderExtensions(cb)),
     // Always on, even in source mode: paste/drop and [[ completion.
-    attachments({ save: cb.saveAttachment, fallbackReplace: cb.replacePlaceholder }),
+    attachments({
+      save: cb.saveAttachment,
+      fallbackReplace: cb.replacePlaceholder,
+      onPlaceholderDone: cb.onPlaceholderDone,
+      trackUpload: cb.trackUpload,
+    }),
     wikilinkAutocomplete({
       getNotes: cb.getNotes,
       getLinkFormat: cb.getLinkFormat,

@@ -891,6 +891,7 @@ export default function App() {
   // panes may each have a different unsaved note, so saving is keyed by path.
   const saveTimers = useRef<Map<string, number>>(new Map());
   const pending = useRef<Map<string, string>>(new Map());
+  const activeUploads = useRef<Set<string>>(new Set());
   // Paths whose rename is in flight: their saves wait, then follow the note.
   const renaming = useRef<Set<string>>(new Set());
   // Renames and moves running or waiting, link passes included. A vault
@@ -1164,7 +1165,11 @@ export default function App() {
       setSaving(true);
       const vault = vaultRef.current;
       const gen = shownGen.current;
+      let diskDoc = doc;
+      for (const ph of activeUploads.current) diskDoc = diskDoc.split(ph).join("");
+      const hasActiveUpload = diskDoc !== doc;
       try {
+        if (!vault) return;
         const known = notesRef.current.find((n) => n.path === path);
         if (!known && !force) {
           // Renamed or deleted since it was opened: writing would bring it back.
@@ -1182,10 +1187,25 @@ export default function App() {
           if (!pending.current.has(path)) pending.current.set(path, doc);
           return;
         }
-        await writeNote(path, doc, expected);
+        // Nothing real changed once active upload placeholders are stripped:
+        // don't touch disk; clear `pending` only when no upload placeholder
+        // is still waiting inside `doc`.
+        if (!force && diskDoc === expected) {
+          if (!hasActiveUpload && !conflictsRef.current.has(path) && pending.current.get(path) === doc) {
+            pending.current.delete(path);
+            const t = saveTimers.current.get(path);
+            if (t !== undefined) {
+              window.clearTimeout(t);
+              saveTimers.current.delete(path);
+            }
+          }
+          return;
+        }
+        if (vaultRef.current !== vault) return;
+        await writeNote(path, diskDoc, expected);
         // Answered after a switch: it landed in the vault that's gone.
         if (vaultRef.current !== vault) return;
-        if (unknown || bigBase.current.has(path)) setBigBase(path, doc);
+        if (unknown || bigBase.current.has(path)) setBigBase(path, diskDoc);
         setSaveError(null);
         retryDelay.current = 2000;
         let meta = notesRef.current.find((n) => n.path === path);
@@ -1194,7 +1214,7 @@ export default function App() {
           // its next saves compare against what's on disk.
           const root = vaultRef.current ?? "";
           const rel = path.startsWith(root) ? path.slice(root.length).replace(/^[/\\]+/, "") : path;
-          const back: VaultNote = { path, rel, name: nameFromRel(rel), content: doc, ...madeNow(doc) };
+          const back: VaultNote = { path, rel, name: nameFromRel(rel), content: diskDoc, ...madeNow(diskDoc) };
           const byRel = (a: VaultNote, b: VaultNote) => a.rel.toLowerCase().localeCompare(b.rel.toLowerCase());
           notesRef.current = [...notesRef.current, back].sort(byRel);
           setNotes((prev) => (prev.some((n) => n.path === path) ? prev : [...prev, back].sort(byRel)));
@@ -1204,17 +1224,17 @@ export default function App() {
         if (meta) {
           // Record AFTER a successful write (a failed write leaves no stale
           // suppression), keyed by the rel + content the watcher will see.
-          rememberSelfWrite(meta.rel, doc);
-          lastSave.current.set(path, { seq: ++saveSeq.current, content: doc });
+          rememberSelfWrite(meta.rel, diskDoc);
+          lastSave.current.set(path, { seq: ++saveSeq.current, content: diskDoc });
           // Local version-history snapshot (throttled + pruned inside).
           const vkey = vaultRef.current;
-          if (vkey) void recordSnapshot(vkey, meta.rel, doc, Date.now());
+          if (vkey) void recordSnapshot(vkey, meta.rel, diskDoc, Date.now());
           // Refresh stats so a Bases view sorting/filtering on file.mtime/size
           // reflects this save immediately (ctime is preserved).
           const updated: VaultNote = {
             ...meta,
-            content: doc,
-            ...writtenNow(doc),
+            content: diskDoc,
+            ...writtenNow(diskDoc),
           };
           index.current.setNote(updated);
           setNotes((prev) => prev.map((n) => (n.path === path ? updated : n)));
@@ -1230,7 +1250,7 @@ export default function App() {
           // A conflict was raised during the write — keep the local content for
           // Keep-mine and leave the badge up; don't mark this saved.
           if (!pending.current.has(path)) pending.current.set(path, doc);
-        } else if (pending.current.get(path) === doc) {
+        } else if (!hasActiveUpload && pending.current.get(path) === doc) {
           // No newer edit arrived during the write: fully saved.
           pending.current.delete(path);
           const t = saveTimers.current.get(path);
@@ -2152,6 +2172,7 @@ export default function App() {
       setUnsavedRecording(null);
       setSaving(false); // a save given up on at the switch answers to the vault that's gone
       pending.current.clear();
+      activeUploads.current.clear();
       liveDocs.current.clear();
       renameWindow.current.clear();
       movedTo.current.clear();
@@ -3739,7 +3760,19 @@ export default function App() {
     [saveAttachmentOutcome],
   );
   // A switch waits for it, so the note it saves has the embed.
-  const handleSaveAttachment = useCallback((file: File) => track(vaultJobs.current, saveAttachmentNow(file)), [saveAttachmentNow]);
+  const handleSaveAttachment = useCallback(
+    (file: File, placeholder?: string) => {
+      if (placeholder) activeUploads.current.add(placeholder);
+      return track(vaultJobs.current, saveAttachmentNow(file));
+    },
+    [saveAttachmentNow],
+  );
+  const handlePlaceholderDone = useCallback((placeholder: string) => {
+    activeUploads.current.delete(placeholder);
+  }, []);
+  const handleTrackUpload = useCallback((job: Promise<void>) => {
+    void track(vaultJobs.current, job);
+  }, []);
 
   // Audio recorder (Obsidian's core recorder): capture from the mic, save as an
   // attachment, and embed it at the cursor. `recSeconds` drives the UI (null =
@@ -3861,8 +3894,19 @@ export default function App() {
    * the editor that received the paste is gone (note switch / reload). */
   const handleReplacePlaceholder = useCallback(
     (placeholder: string, replacement: string) => {
+      const vault = vaultRef.current;
+      if (!vault) return;
       void (async () => {
-        const holder = notesRef.current.find((n) => n.content.includes(placeholder));
+        let holderPath: string | undefined;
+        for (const [p, text] of pending.current) {
+          if (text.includes(placeholder)) {
+            holderPath = p;
+            break;
+          }
+        }
+        const holder = holderPath
+          ? notesRef.current.find((n) => n.path === holderPath)
+          : notesRef.current.find((n) => n.content.includes(placeholder));
         if (!holder) return; // user removed it (or it was never saved) — drop
         // Unsaved edits in that note: replace in the editor's text and let
         // autosave write it, rather than writing disk underneath the editor.
@@ -3872,34 +3916,40 @@ export default function App() {
           if (live.includes(placeholder)) {
             const next = live.split(placeholder).join(replacement);
             pending.current.set(holder.path, next);
+            if (liveDocs.current.has(holder.path)) liveDocs.current.set(holder.path, next);
             for (const p of Object.values(panesRef.current)) {
               if (p.active === holder.path) patchPane(p.id, { doc: next });
             }
+            void flushPath(holder.path);
           }
           return true;
         };
         if (replaceInEditor()) return;
         try {
           const disk = await readNote(holder.path);
+          if (vaultRef.current !== vault) return;
           if (replaceInEditor()) return;
           if (!disk.includes(placeholder)) return;
           const next = disk.split(placeholder).join(replacement);
           await writeNote(holder.path, next, disk);
+          if (vaultRef.current !== vault) return;
           rememberSelfWrite(holder.rel, next);
           const updated: VaultNote = { ...holder, content: next, ...writtenNow(next) };
           index.current.setNote(updated);
           setNotes((prev) => prev.map((n) => (n.path === holder.path ? updated : n)));
+          notesRef.current = notesRef.current.map((n) => (n.path === holder.path ? updated : n));
           bumpIndex();
           // Reflect the finalized link in any pane showing this note.
           for (const p of Object.values(panesRef.current)) {
             if (p.active === holder.path) patchPane(p.id, { doc: next });
           }
         } catch (e) {
+          if (vaultRef.current !== vault) return;
           setSaveError(`Couldn't finalize attachment: ${e}`);
         }
       })();
     },
-    [rememberSelfWrite, bumpIndex, patchPane],
+    [rememberSelfWrite, bumpIndex, patchPane, flushPath],
   );
 
   /** Create a note (folder-qualified ok) and open it, updating the index
@@ -6225,6 +6275,8 @@ export default function App() {
                 resolveImage={(target) => (vaultRef.current ? resolveImage(target, tab.rel) : Promise.resolve(null))}
                 saveAttachment={handleSaveAttachment}
                 replacePlaceholder={handleReplacePlaceholder}
+                onPlaceholderDone={handlePlaceholderDone}
+                trackUpload={handleTrackUpload}
                 onChange={(d) => {
                   onDocChange(d);
                   handleChange(id, tab.path, d); // path-scoped save; skips this pane's active doc
@@ -6327,6 +6379,8 @@ export default function App() {
               }
               saveAttachment={handleSaveAttachment}
               replacePlaceholder={handleReplacePlaceholder}
+              onPlaceholderDone={handlePlaceholderDone}
+              trackUpload={handleTrackUpload}
               onChange={(doc) => handleChange(id, path, doc)}
               onCursor={id === focusedId ? handleCursor : undefined}
               onContextMenu={id === focusedId ? (x, y) => setEditorMenu({ x, y }) : undefined}
