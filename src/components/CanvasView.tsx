@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clickedLink } from "../lib/anchors";
+import { internalLinkTarget } from "../lib/markdown";
 import {
   parseCanvas,
   serializeCanvas,
@@ -78,11 +79,50 @@ const SIDES: Side[] = ["top", "right", "bottom", "left"];
 /** JSON Canvas viewer/editor. Read-only unless `onChange` is provided. */
 // A link in a card's rendered text opens like any other link, never in place
 // of the app.
-function openCardLink(e: React.MouseEvent, onOpenUrl: (url: string) => void): void {
+function splitTarget(target: string): { file: string; subpath?: string } {
+  const i = target.indexOf("#");
+  return i < 0 ? { file: target } : { file: target.slice(0, i), subpath: target.slice(i) };
+}
+
+function openCardLink(
+  e: React.MouseEvent,
+  onOpenFile: (file: string, subpath?: string) => void,
+  onOpenUrl: (url: string) => void,
+): void {
+  const el = e.target instanceof Element ? e.target : null;
+  const wiki = el?.closest(".md-wikilink");
+  if (wiki) {
+    e.preventDefault();
+    e.stopPropagation();
+    const { file, subpath } = splitTarget(wiki.getAttribute("data-target") ?? "");
+    if (file) onOpenFile(file, subpath);
+    return;
+  }
+  const md = el?.closest(".md-link");
+  if (md) {
+    e.preventDefault();
+    e.stopPropagation();
+    const href = md.getAttribute("data-href") ?? "";
+    const internal = internalLinkTarget(href);
+    if (internal !== null) {
+      const { file, subpath } = splitTarget(internal);
+      if (file) onOpenFile(file, subpath);
+    } else if (href) {
+      onOpenUrl(href);
+    }
+    return;
+  }
   const link = clickedLink(e.target);
   if (!link) return;
   e.preventDefault();
-  if (link.href) onOpenUrl(link.href);
+  e.stopPropagation();
+  const internal = internalLinkTarget(link.href);
+  if (internal !== null) {
+    const { file, subpath } = splitTarget(internal);
+    if (file) onOpenFile(file, subpath);
+  } else if (link.href) {
+    onOpenUrl(link.href);
+  }
 }
 
 export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange, path }: Props) {
@@ -507,6 +547,7 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
   const startNodeDrag = (e: React.PointerEvent, id: string) => {
     if (!editable) return;
     e.stopPropagation();
+    if (e.target instanceof Element && e.target.closest(".md-wikilink, .md-link, a, area")) return;
     if (busy(e)) return;
     // Establish the selection this drag operates on.
     const cur = selectedRef.current;
@@ -996,7 +1037,7 @@ function CanvasNodeView({
     if (IMAGE_EXT.test(node.file)) {
       return (
         <div className="canvas-node canvas-file-image" style={style} {...dragProps} {...a11y}>
-          <div className="canvas-node-content" ref={ref} onClick={(e) => openCardLink(e, onOpenUrl)} />
+          <div className="canvas-node-content" ref={ref} onClick={(e) => openCardLink(e, onOpenFile, onOpenUrl)} />
           {handles}
         </div>
       );
@@ -1061,9 +1102,13 @@ function CanvasNodeView({
       style={style}
       {...dragProps}
       {...a11y}
-      onDoubleClick={(e) => (e.stopPropagation(), onBeginEdit())}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        if (e.target instanceof Element && e.target.closest(".md-wikilink, .md-link, a, area")) return;
+        onBeginEdit();
+      }}
     >
-      <div className="canvas-node-content reading-view" ref={ref} onClick={(e) => openCardLink(e, onOpenUrl)} />
+      <div className="canvas-node-content reading-view" ref={ref} onClick={(e) => openCardLink(e, onOpenFile, onOpenUrl)} />
       {handles}
     </div>
   );

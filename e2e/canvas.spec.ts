@@ -1071,3 +1071,40 @@ test("an unreadable canvas opens read-only with a notice and never overwrites th
   await page.waitForTimeout(700);
   expect(await page.evaluate(() => (window as unknown as { __canvasWrites: number }).__canvasWrites)).toBe(0);
 });
+
+test("clicking wikilinks, internal links, and external URLs inside a text card opens them", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __mockExtraFiles?: Record<string, string>; __openedUrls: string[] };
+    w.__openedUrls = [];
+    w.__mockExtraFiles = {
+      "Links.canvas": JSON.stringify({
+        nodes: [
+          {
+            id: "c1",
+            type: "text",
+            text: "[[Ideas]] and [Roadmap](Projects/Roadmap.md) and [Site](https://example.com)",
+            x: 0,
+            y: 0,
+            width: 320,
+            height: 120,
+          },
+        ],
+        edges: [],
+      }),
+    };
+  });
+  await page.reload();
+  await page.locator(".tree-row.attachment", { hasText: "Links" }).click();
+  const card = page.locator('.canvas-node[data-node-id="c1"]');
+  await expect(card).toBeVisible();
+
+  await card.locator(".md-link", { hasText: "Site" }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __openedUrls: string[] }).__openedUrls)).toEqual(["https://example.com"]);
+
+  await card.locator(".md-wikilink", { hasText: "Ideas" }).click();
+  await expect(page.locator(".pane:not(.dock) .tab.active .tab-name")).toHaveText("Ideas");
+
+  await page.locator(".tree-row.attachment", { hasText: "Links" }).click();
+  await card.locator(".md-link", { hasText: "Roadmap" }).click();
+  await expect(page.locator(".pane:not(.dock) .tab.active .tab-name")).toHaveText("Roadmap");
+});

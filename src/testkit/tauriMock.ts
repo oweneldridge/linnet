@@ -273,7 +273,9 @@ export function message() {
 }
 
 // @tauri-apps/plugin-opener
-export function openUrl() {
+export function openUrl(url?: string) {
+  const w = globalThis as unknown as { __openedUrls?: string[] };
+  if (url && w.__openedUrls) w.__openedUrls.push(url);
   return Promise.resolve();
 }
 export function openPath() {
