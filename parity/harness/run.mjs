@@ -84,29 +84,32 @@ async function record(opts) {
   const version = await driver.version();
   const run = newRun(opts, cases);
   const results = { mode: "record", at: new Date().toISOString(), obsidian: version, driver: driver.name, cases: [] };
-  for (const c of cases) {
-    const vaultDir = assertSafeVault(join(run, "obsidian", c.id), { root: opts.runs });
-    const missing = c.steps.find((s) => !driver.steps.has(s.do) || (s.do === "observe" && !driver.probes.has(s.what)));
-    const golden = join(opts.goldens, c.id);
-    const meta = { obsidian: version, driver: driver.name, recorded: results.at, caseHash: hashCase(c.root) };
-    if (missing) {
-      const reason = `the ${driver.name} driver can't do ${missing.do === "observe" ? `the ${missing.what} probe` : `"${missing.do}" steps`}`;
-      results.cases.push({ id: c.id, status: "skipped", reason });
-      continue;
+  try {
+    for (const c of cases) {
+      const vaultDir = assertSafeVault(join(run, "obsidian", c.id), { root: opts.runs });
+      const missing = c.steps.find((s) => !driver.steps.has(s.do) || (s.do === "observe" && !driver.probes.has(s.what)));
+      const golden = join(opts.goldens, c.id);
+      const meta = { obsidian: version, driver: driver.name, recorded: results.at, caseHash: hashCase(c.root) };
+      if (missing) {
+        const reason = `the ${driver.name} driver can't do ${missing.do === "observe" ? `the ${missing.what} probe` : `"${missing.do}" steps`}`;
+        results.cases.push({ id: c.id, status: "skipped", reason });
+        continue;
+      }
+      prepareVault(c, vaultDir);
+      try {
+        const { observations } = await driver.run(c, vaultDir, { rawDir: join(run, "raw") });
+        copyCompared(vaultDir, join(golden, "vault"), c.compare);
+        writeFileSync(join(golden, "observations.json"), JSON.stringify(observations, null, 2) + "\n");
+        writeFileSync(join(golden, "meta.json"), JSON.stringify(meta, null, 2) + "\n");
+        results.cases.push({ id: c.id, status: "recorded" });
+      } catch (e) {
+        if (e instanceof Skip) results.cases.push({ id: c.id, status: "skipped", reason: e.message });
+        else results.cases.push({ id: c.id, status: "error", reason: e?.message ?? String(e) });
+      }
     }
-    prepareVault(c, vaultDir);
-    try {
-      const { observations } = await driver.run(c, vaultDir, { rawDir: join(run, "raw") });
-      copyCompared(vaultDir, join(golden, "vault"), c.compare);
-      writeFileSync(join(golden, "observations.json"), JSON.stringify(observations, null, 2) + "\n");
-      writeFileSync(join(golden, "meta.json"), JSON.stringify(meta, null, 2) + "\n");
-      results.cases.push({ id: c.id, status: "recorded" });
-    } catch (e) {
-      if (e instanceof Skip) results.cases.push({ id: c.id, status: "skipped", reason: e.message });
-      else results.cases.push({ id: c.id, status: "error", reason: e?.message ?? String(e) });
-    }
+  } finally {
+    driver.close?.();
   }
-  driver.close?.();
   writeReport(run, results);
   return results.cases.some((r) => r.status === "error") ? 1 : 0;
 }

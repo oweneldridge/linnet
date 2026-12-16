@@ -12,7 +12,8 @@ const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const RUN = process.env.PARITY_RUN ?? "";
 const PLAN = RUN && existsSync(join(RUN, "plan.json")) ? (JSON.parse(readFileSync(join(RUN, "plan.json"), "utf8")) as string[]) : [];
 
-type At = "end" | { line: number; ch: number };
+type Pos = { line: number; ch: number };
+type At = "end" | "caret" | Pos;
 type Step =
   | { do: "rename"; path: string; to: string }
   | { do: "create"; path: string; content: string }
@@ -22,7 +23,10 @@ type Step =
   | { do: "command"; path?: string; name: string }
   | { do: "observe"; name: string; what: string; path?: string; query?: string }
   | { do: "wait"; ms?: number }
-  | { do: "answer"; button: string };
+  | { do: "answer"; button: string }
+  | { do: "select"; path: string; from?: Pos; to?: Pos; ranges?: { from: Pos; to: Pos }[] }
+  | { do: "select-files"; paths: string[] }
+  | { do: "paste"; path: string; at: At; text: string; html?: string; plain?: true };
 
 class Skip extends Error {}
 /** One probe Basalt has nowhere to read. The case's other probes still count. */
@@ -116,25 +120,58 @@ async function openNote(page: Page, dir: string, path: string) {
   await expect(editor(page)).toBeVisible();
 }
 
-async function caret(page: Page, at: At) {
+// Placing the caret or selections is setup, not what's under test, so it goes through CodeMirror itself.
+async function setSelections(page: Page, ranges: { from: Pos; to: Pos }[]) {
   await editor(page).click();
-  if (at === "end") {
-    await page.keyboard.press("ControlOrMeta+End");
-    return;
-  }
-  // Placing the caret is setup, not what's under test, so it goes through CodeMirror itself.
-  const ok = await editor(page).evaluate((el, at) => {
-    type View = { state: { doc: { lines: number; line(n: number): { from: number; length: number } } }; dispatch(t: unknown): void; focus(): void };
+  const ok = await editor(page).evaluate((el, ranges) => {
+    type SelClass = { create(r: unknown[]): { ranges: unknown[] }; range(a: number, b: number): unknown };
+    type View = { state: { doc: { lines: number; line(n: number): { from: number; length: number } }; selection: { constructor: SelClass } }; dispatch(t: unknown): void; focus(): void };
     const dom = el as unknown as { cmTile?: { root?: { view?: View } }; cmView?: { view?: View } };
     const view = dom.cmTile?.root?.view ?? dom.cmView?.view;
-    if (!view || at.line >= view.state.doc.lines) return false;
-    const line = view.state.doc.line(at.line + 1);
-    if (at.ch > line.length) return false;
-    view.dispatch({ selection: { anchor: line.from + at.ch } });
+    if (!view) return false;
+    const offset = (p: { line: number; ch: number }) => {
+      if (p.line >= view.state.doc.lines) return null;
+      const line = view.state.doc.line(p.line + 1);
+      return p.ch > line.length ? null : line.from + p.ch;
+    };
+    const Sel = view.state.selection.constructor;
+    const built = [];
+    for (const r of ranges) {
+      const [a, h] = [offset(r.from), offset(r.to)];
+      if (a === null || h === null) return false;
+      built.push(Sel.range(a, h));
+    }
+    const sel = Sel.create(built);
+    if (sel.ranges.length !== ranges.length) return false;
+    view.dispatch({ selection: sel });
     view.focus();
     return true;
-  }, at);
-  if (!ok) throw new Skip(`can't put the caret at line ${at.line}, ch ${at.ch}`);
+  }, ranges);
+  if (!ok) {
+    const r = ranges[0];
+    throw new Skip(ranges.length === 1 && r.from.line === r.to.line && r.from.ch === r.to.ch
+      ? `can't put the caret at line ${r.from.line}, ch ${r.from.ch}`
+      : `can't select ${ranges.length} range${ranges.length === 1 ? "" : "s"}`);
+  }
+}
+
+/** "caret" leaves the caret or selection where the step before put it, in the note that's open. */
+async function caret(page: Page, dir: string, path: string, at: At) {
+  if (at === "caret") return;
+  await openNote(page, dir, path);
+  if (at !== "end") return setSelections(page, [{ from: at, to: at }]);
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+}
+
+/** What a paste hands the editor. Cmd-Shift-V isn't something a page can send as a paste, so a plain paste isn't run. */
+async function pasteInto(page: Page, text: string, html?: string) {
+  await editor(page).evaluate((el, [text, html]) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    if (html !== null) data.setData("text/html", html);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, [text, html ?? null] as const);
 }
 
 const chord = (keys: string) => keys.split("-").map((k) => (k === "Mod" ? "ControlOrMeta" : k)).join("+");
@@ -167,11 +204,7 @@ async function create(page: Page, path: string, content: string) {
   await option.first().click();
   await expect(editor(page)).toBeVisible();
   await editor(page).click();
-  await editor(page).evaluate((el, text) => {
-    const data = new DataTransfer();
-    data.setData("text/plain", text);
-    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-  }, content);
+  await pasteInto(page, content);
 }
 
 async function remove(page: Page, dir: string, path: string) {
@@ -324,6 +357,10 @@ async function observe(page: Page, dir: string, s: Extract<Step, { do: "observe"
       await page.locator('button[title^="Toggle Reading view"]').first().click();
       return text.replace(/\s+/g, " ").trim();
     }
+    case "status-bar": {
+      const items = await page.locator(".status-bar .status-bar-item").allTextContents();
+      return items.map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean);
+    }
   }
   throw new Skip(`Basalt's driver has no probe "${s.what}"`);
 }
@@ -358,14 +395,25 @@ for (const id of PLAN) {
             await remove(page, dir, s.path);
             break;
           case "type":
-            await openNote(page, dir, s.path);
-            await caret(page, s.at);
+            await caret(page, dir, s.path, s.at);
             await page.keyboard.type(s.text);
             break;
           case "key":
-            await openNote(page, dir, s.path);
-            await caret(page, s.at);
+            await caret(page, dir, s.path, s.at);
             await page.keyboard.press(chord(s.keys));
+            break;
+          case "select":
+            await openNote(page, dir, s.path);
+            await setSelections(page, s.ranges ?? [{ from: s.from!, to: s.to! }]);
+            break;
+          case "select-files":
+            if (s.paths.length > 1) throw new Skip("Basalt's file explorer has no multi-file selection");
+            await (await fileRow(page, dir, s.paths[0])).click();
+            break;
+          case "paste":
+            if (s.plain) throw new Skip("can't send Cmd-Shift-V as a paste, so a plain paste isn't run");
+            await caret(page, dir, s.path, s.at);
+            await pasteInto(page, s.text, s.html);
             break;
           case "command":
             if (s.path) await openNote(page, dir, s.path);

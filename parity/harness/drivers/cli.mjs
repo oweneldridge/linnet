@@ -228,6 +228,11 @@ export async function reload(vault) {
 
 const visible = (rel) => !rel.split("/").some((part) => part.startsWith("."));
 
+// APFS keeps decomposed (NFD) file names on disk while Obsidian's CLI normalizes paths to NFC.
+export const cliPath = (p) => p.normalize("NFC");
+export const sameFileList = (diskFiles, cliFiles) =>
+  JSON.stringify(diskFiles.map(cliPath).sort()) === JSON.stringify([...cliFiles].map(cliPath).sort());
+
 async function settleVault(vault, from) {
   const all = walk(from).filter(visible).sort();
   const files = all.map((rel) => ({ rel, bytes: readFileSync(join(from, rel)) }));
@@ -237,9 +242,9 @@ async function settleVault(vault, from) {
   await settleIndex({ files, marks, recover: () => reload(vault), put: (rel, bytes) => writeFileSync(join(FIXTURE, rel), bytes) });
   const end = Date.now() + settleMs();
   for (;;) {
-    const listed = [...parse.files(cli(vault, "files"))].sort();
-    if (JSON.stringify(listed) === JSON.stringify(all)) break;
-    if (Date.now() > end) throw new Error(`Obsidian lists ${listed.length} files, the case has ${all.length}`);
+    const listed = parse.files(cli(vault, "files"));
+    if (sameFileList(all, listed)) break;
+    if (Date.now() > end) throw new Error(`Obsidian lists ${listed.size} files, the case has ${all.length}`);
     await sleep(250);
   }
   await steady(() => JSON.stringify([tags(), cli(vault, "unresolved", { format: "json" }, ["verbose"])]), { hold: 500 });
@@ -338,18 +343,19 @@ export const parse = {
 };
 
 function probe(call, vault, s) {
+  const p = s.path ? cliPath(s.path) : s.path;
   switch (s.what) {
     case "words":
       return {
-        words: parse.count(call(vault, "wordcount", { path: s.path }, ["words"])),
-        characters: parse.count(call(vault, "wordcount", { path: s.path }, ["characters"])),
+        words: parse.count(call(vault, "wordcount", { path: p }, ["words"])),
+        characters: parse.count(call(vault, "wordcount", { path: p }, ["characters"])),
       };
     case "backlinks":
-      return parse.backlinks(call(vault, "backlinks", { path: s.path, format: "json" }, ["counts"]));
+      return parse.backlinks(call(vault, "backlinks", { path: p, format: "json" }, ["counts"]));
     case "outline":
-      return parse.outline(call(vault, "outline", { path: s.path, format: "json" }));
+      return parse.outline(call(vault, "outline", { path: p, format: "json" }));
     case "tags":
-      return parse.tags(call(vault, "tags", { ...(s.path ? { path: s.path } : {}), format: "json" }, ["counts"]));
+      return parse.tags(call(vault, "tags", { ...(p ? { path: p } : {}), format: "json" }, ["counts"]));
     case "search":
       return parse.search(call(vault, "search", { query: s.query, format: "json" }));
     case "unresolved":
@@ -415,23 +421,30 @@ async function steps_(c, vaultDir, rawDir, ui, vault) {
           ensureInside(s.path);
           ensureInside(s.to);
           const moved = () => existsSync(join(FIXTURE, s.to)) && !existsSync(join(FIXTURE, s.path));
-          if (posix.dirname(s.path) === posix.dirname(s.to)) await write(() => call(vault, "rename", { path: s.path, name: posix.basename(s.to) }), moved, (out) => expect(out, `Renamed: ${s.path} -> ${s.to}`));
-          else await write(() => call(vault, "move", { path: s.path, to: s.to }), moved, (out) => expect(out, `Moved: ${s.path} -> ${s.to}`));
+          const from = cliPath(s.path);
+          const to = cliPath(s.to);
+          if (posix.dirname(s.path) === posix.dirname(s.to)) await write(() => call(vault, "rename", { path: from, name: posix.basename(to) }), moved, (out) => expect(out, `Renamed: ${from} -> ${to}`));
+          else await write(() => call(vault, "move", { path: from, to }), moved, (out) => expect(out, `Moved: ${from} -> ${to}`));
           break;
         }
-        case "create":
+        case "create": {
           ensureInside(s.path);
           // The CLI reads \n and \t in content=; a backslash of its own can't be passed through for certain.
           if (s.content.includes("\\")) throw new Skip("create content with a backslash can't go through the CLI as written");
-          await write(() => call(vault, "create", { path: s.path, content: s.content.replace(/\n/g, "\\n").replace(/\t/g, "\\t") }), () => existsSync(join(FIXTURE, s.path)), (out) => expect(out, `Created: ${s.path}`));
+          const p = cliPath(s.path);
+          await write(() => call(vault, "create", { path: p, content: s.content.replace(/\n/g, "\\n").replace(/\t/g, "\\t") }), () => existsSync(join(FIXTURE, s.path)), (out) => expect(out, `Created: ${p}`));
           break;
+        }
         case "delete":
           ensureInside(s.path);
-          await write(() => call(vault, "delete", { path: s.path }), () => !existsSync(join(FIXTURE, s.path)), () => {});
+          await write(() => call(vault, "delete", { path: cliPath(s.path) }), () => !existsSync(join(FIXTURE, s.path)), () => {});
           break;
         case "command":
           if (!s.id) throw new Skip(`command "${s.name}" has no id; the CLI runs commands by id`);
-          if (s.path) expect(call(vault, "open", { path: s.path }), `Opened: ${s.path}`);
+          if (s.path) {
+            const p = cliPath(s.path);
+            expect(call(vault, "open", { path: p }), `Opened: ${p}`);
+          }
           expect(call(vault, "command", { id: s.id }), `Executed: ${s.id}`);
           break;
         case "observe":
@@ -462,4 +475,4 @@ async function steps_(c, vaultDir, rawDir, ui, vault) {
   return { observations };
 }
 
-export const _test = { cli, write, afterStall, stuckNow: () => stuck, resetStalls: () => void (stalls = 0), expect, swapIn, splitSources, settleIndex, markFor, settleVault, steady, fixtureHash, unstick: () => void (stuck = null) };
+export const _test = { cli, probe, write, afterStall, stuckNow: () => stuck, resetStalls: () => void (stalls = 0), expect, swapIn, splitSources, settleIndex, markFor, settleVault, steady, fixtureHash, unstick: () => void (stuck = null) };
