@@ -114,3 +114,38 @@ test("a list that shrinks past the picked row and grows back keeps the first row
   await expect(rows.first()).toHaveAttribute("aria-selected", "true");
   await expect(rows.nth(5)).toHaveAttribute("aria-selected", "false");
 });
+
+test("resting-mouse synthetic mousemove events do not snap arrow selection back", async ({ page }) => {
+  const many = Array.from({ length: 40 }, (_, i) => `Item${String(i).padStart(2, "0")}.md|x\n`);
+  await rescan(page, many);
+  await page.keyboard.press("ControlOrMeta+o");
+  const rows = page.locator(".palette-item");
+  await expect(rows).toHaveCount(40);
+  const row5 = (await rows.nth(5).boundingBox())!;
+  const restX = Math.round(row5.x + row5.width / 2);
+  const restY = Math.round(row5.y + row5.height / 2);
+  await page.mouse.move(restX, restY);
+  await expect(rows.nth(5)).toHaveAttribute("aria-selected", "true");
+
+  for (let step = 1; step <= 6; step++) {
+    await page.locator(".palette-input").press("ArrowDown");
+    // Simulate WebKit firing mousemove at unchanged coordinates under the scrolled row.
+    await page.evaluate(
+      ([x, y]) => {
+        const el = document.elementFromPoint(x, y)?.closest(".palette-item");
+        el?.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: x, clientY: y }));
+      },
+      [restX, restY] as const,
+    );
+    await expect(rows.nth(5 + step)).toHaveAttribute("aria-selected", "true");
+  }
+
+  await page.locator(".palette-input").press("Enter");
+  await expect(page.locator(".pane:not(.dock) .cm-content").first()).toHaveAttribute("aria-label", "Editing Item11");
+
+  // Re-open and confirm moving the pointer to new coordinates still updates hover selection.
+  await page.keyboard.press("ControlOrMeta+o");
+  await expect(rows).toHaveCount(40);
+  await rows.nth(3).hover();
+  await expect(rows.nth(3)).toHaveAttribute("aria-selected", "true");
+});

@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { pointerMoved } from "../lib/pointerMoved";
 import { Modal } from "./Modal";
 import type { ReactNode } from "react";
 
@@ -101,7 +102,9 @@ export function Palette<T>({
               aria-selected={i === active}
               tabIndex={-1}
               className={`palette-item${i === active ? " active" : ""}`}
-              onMouseMove={() => setPicked(i)}
+              onMouseMove={(e) => {
+                if (pointerMoved(e)) setPicked(i);
+              }}
               onClick={() => onSelect(item)}
             >
               {renderItem(item, i === active)}

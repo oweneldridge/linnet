@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { pointerMoved } from "../lib/pointerMoved";
 import { Modal } from "./Modal";
 
 export interface RecentVaultItem {
@@ -82,7 +83,9 @@ export function VaultSwitcher({
             <div
               key={r.path}
               className={`vault-item${i === sel ? " sel" : ""}${r.path === currentVault ? " current" : ""}`}
-              onMouseEnter={() => setSel(i)}
+              onMouseMove={(e) => {
+                if (pointerMoved(e)) setSel(i);
+              }}
               onClick={() => onOpen(r.path)}
             >
               <div className="vault-item-main">
