@@ -84,6 +84,18 @@ export function renderQueryResult(res: QueryResult, h: QueryHost): HTMLElement {
     return root;
   }
 
+  const hasRows =
+    res.kind === "TASK"
+      ? res.tasks.length > 0
+      : res.rows.length > 0 || Boolean(res.groups && res.groups.length > 0);
+  if (res.errors.length > 0) {
+    const err = document.createElement("div");
+    err.className = "query-error";
+    err.textContent = `Query error: ${res.errors.join("; ")}`;
+    root.append(err);
+    if (!hasRows) return root;
+  }
+
   if (res.kind === "TASK") {
     if (res.tasks.length === 0) {
       root.append(emptyNode("No tasks"));

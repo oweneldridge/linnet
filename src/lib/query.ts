@@ -1042,6 +1042,14 @@ function callQ(name: string, argAsts: QAst[], ctx: QueryCtx): Val {
       const hay = ci ? valText(a).toLowerCase() : valText(a);
       return hay.includes(ci ? valText(b).toLowerCase() : valText(b));
     }
+    case "startswith": {
+      const [a, b] = args();
+      return valText(a).startsWith(valText(b));
+    }
+    case "endswith": {
+      const [a, b] = args();
+      return valText(a).endsWith(valText(b));
+    }
     case "sum": {
       const [v] = args();
       const list = Array.isArray(v) ? v : [v];

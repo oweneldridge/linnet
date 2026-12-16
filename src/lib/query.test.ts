@@ -428,6 +428,31 @@ describe("review fixes (DoS + correctness)", () => {
     });
     expect(rCombo.rows.map((r) => r.row.basename)).toEqual(["QB"]);
   });
+
+  it("supports startswith/endswith and collects runtime unknown-function errors", () => {
+    const qa = row({ path: "QA.md", basename: "QA" });
+    const ob = row({ path: "Other.md", basename: "Other" });
+    expect(evalQueryExpr('startswith("Alpha", "Al")', ctx())).toBe(true);
+    expect(evalQueryExpr('startswith("Alpha", "Be")', ctx())).toBe(false);
+    expect(evalQueryExpr('endswith("Alpha", "pha")', ctx())).toBe(true);
+    expect(evalQueryExpr('endswith("Alpha", "ph")', ctx())).toBe(false);
+
+    const ok = runQuery(parseQuery('LIST WHERE startswith(file.name, "Q")'), {
+      rows: [qa, ob],
+      selfPath: "QA.md",
+      tasksOf: () => [],
+    });
+    expect(ok.rows.map((r) => r.row.basename)).toEqual(["QA"]);
+    expect(ok.errors).toEqual([]);
+
+    const bad = runQuery(parseQuery("LIST WHERE bogusfn(file.name)"), {
+      rows: [qa, ob],
+      selfPath: "QA.md",
+      tasksOf: () => [],
+    });
+    expect(bad.rows).toEqual([]);
+    expect(bad.errors.some((e) => /unknown function bogusfn\(\)/.test(e))).toBe(true);
+  });
 });
 
 describe("extractTasks", () => {
