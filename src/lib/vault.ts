@@ -212,6 +212,22 @@ export function writeAttachment(
   return invoke<Attachment>("write_attachment", { name, dataB64, sourceRel });
 }
 
+export function beginAttachment(name: string, sourceRel: string): Promise<string> {
+  return invoke<string>("begin_attachment", { name, sourceRel });
+}
+
+export function appendAttachment(tempRel: string, dataB64: string): Promise<void> {
+  return invoke<void>("append_attachment", { tempRel, dataB64 });
+}
+
+export function finishAttachment(tempRel: string, name: string, sourceRel: string): Promise<Attachment> {
+  return invoke<Attachment>("finish_attachment", { tempRel, name, sourceRel });
+}
+
+export function abortAttachment(tempRel: string): Promise<void> {
+  return invoke<void>("abort_attachment", { tempRel });
+}
+
 /** Read-only view of the Obsidian settings Basalt honors. */
 export interface ObsidianConfig {
   newLinkFormat?: string | null;

@@ -289,6 +289,46 @@ async fn write_attachment(
     basalt_core::write_attachment(&root, name, data_b64, source_rel)
 }
 
+#[tauri::command]
+async fn begin_attachment(
+    name: String,
+    source_rel: String,
+    window: tauri::Window, state: State<'_, VaultState>,
+) -> Result<String, String> {
+    let root = current_root(&state, window.label())?;
+    basalt_core::begin_attachment(&root, name, source_rel)
+}
+
+#[tauri::command]
+async fn append_attachment(
+    temp_rel: String,
+    data_b64: String,
+    window: tauri::Window, state: State<'_, VaultState>,
+) -> Result<(), String> {
+    let root = current_root(&state, window.label())?;
+    basalt_core::append_attachment(&root, temp_rel, data_b64)
+}
+
+#[tauri::command]
+async fn finish_attachment(
+    temp_rel: String,
+    name: String,
+    source_rel: String,
+    window: tauri::Window, state: State<'_, VaultState>,
+) -> Result<basalt_core::AttachmentEntry, String> {
+    let root = current_root(&state, window.label())?;
+    basalt_core::finish_attachment(&root, temp_rel, name, source_rel)
+}
+
+#[tauri::command]
+async fn abort_attachment(
+    temp_rel: String,
+    window: tauri::Window, state: State<'_, VaultState>,
+) -> Result<(), String> {
+    let root = current_root(&state, window.label())?;
+    basalt_core::abort_attachment(&root, temp_rel)
+}
+
 /// Ask where to save an export, then write it there. The path comes from the
 /// native save dialog shown here, never from the webview, so page script can't
 /// use this to write arbitrary files. Returns the chosen path, or None if the
@@ -556,6 +596,10 @@ pub fn run() {
             list_attachments,
             list_folders,
             write_attachment,
+            begin_attachment,
+            append_attachment,
+            finish_attachment,
+            abort_attachment,
             read_obsidian_config,
             read_obsidian_import,
             read_obsidian_bookmarks,

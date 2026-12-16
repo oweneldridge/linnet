@@ -38,6 +38,15 @@ const canvasContent = JSON.stringify({
 const BASE_PATH = `${VAULT}/Notes.base`;
 const baseContent = "views:\n  - type: table\n    name: All notes\n    order:\n      - file.name\n";
 const bookmarks: { type: string; path?: string; title?: string }[] = [];
+const pendingUploads = new Map<string, { chunks: string[] }>();
+let uploadSeq = 0;
+function decodedB64Size(chunks: string[]): number {
+  return chunks.reduce((sum, b64) => {
+    const clean = b64.replace(/\s+/g, "");
+    const pad = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+    return sum + Math.max(0, Math.floor((clean.length * 3) / 4) - pad);
+  }, 0);
+}
 const files = new Map<string, string>([
   [CANVAS_PATH, canvasContent],
   [BASE_PATH, baseContent],
@@ -171,6 +180,29 @@ function invokeNow<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     case "write_attachment": {
       const name = String(a.name);
       return ok({ path: `${VAULT}/${name}`, rel: name, name, mtime: now, ctime: now, size: 0 });
+    }
+    case "begin_attachment": {
+      const tempRel = `.basalt-tmp-mock-${++uploadSeq}.tmp`;
+      pendingUploads.set(tempRel, { chunks: [] });
+      return ok(tempRel);
+    }
+    case "append_attachment": {
+      const up = pendingUploads.get(String(a.tempRel));
+      if (!up) return Promise.reject("Unknown attachment upload");
+      up.chunks.push(String(a.dataB64 ?? ""));
+      return ok(undefined);
+    }
+    case "finish_attachment": {
+      const tempRel = String(a.tempRel);
+      const up = pendingUploads.get(tempRel);
+      if (!up) return Promise.reject("Unknown attachment upload");
+      pendingUploads.delete(tempRel);
+      const name = String(a.name);
+      return ok({ path: `${VAULT}/${name}`, rel: name, name, mtime: now, ctime: now, size: decodedB64Size(up.chunks) });
+    }
+    case "abort_attachment": {
+      pendingUploads.delete(String(a.tempRel));
+      return ok(undefined);
     }
     case "open_new_window": {
       // Can't spawn a real window in the harness — record the call so tests can

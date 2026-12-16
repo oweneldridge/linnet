@@ -1247,14 +1247,30 @@ fn attachment_dir(root: &Path, source_rel: &str) -> PathBuf {
     }
 }
 
-/// Save a pasted/dropped attachment (base64 payload) into the configured
-/// attachment folder, uniquifying the name. Returns the new entry.
-pub fn write_attachment(
-    root: &Path,
-    name: String,
-    data_b64: String,
-    source_rel: String,
-) -> Result<AttachmentEntry, String> {
+fn attachment_entry(root: &Path, dest: &Path) -> Result<AttachmentEntry, String> {
+    let canonical = fs::canonicalize(dest).map_err(|e| e.to_string())?;
+    let rel = canonical
+        .strip_prefix(root)
+        .map_err(|_| "path escapes vault")?
+        .to_string_lossy()
+        .to_string();
+    let fname = canonical
+        .file_name()
+        .ok_or("invalid path")?
+        .to_string_lossy()
+        .to_string();
+    let (mtime, ctime, size) = file_stats(fs::metadata(&canonical).ok().as_ref());
+    Ok(AttachmentEntry {
+        path: canonical.to_string_lossy().to_string(),
+        rel,
+        name: fname,
+        mtime,
+        ctime,
+        size,
+    })
+}
+
+fn resolve_attachment_target(root: &Path, name: &str, source_rel: &str) -> Result<(PathBuf, String), String> {
     // Single path segment only; reuse the note-name sanitation rules.
     if name.contains('/') || name.contains('\\') {
         return Err("invalid attachment name".into());
@@ -1274,9 +1290,8 @@ pub fn write_attachment(
     if is_reserved_name(stem_for_check) {
         return Err(format!("'{stem_for_check}' is a reserved name"));
     }
-    let bytes = base64_decode(&data_b64)?; // decode before any filesystem effects
 
-    let dir = attachment_dir(root, &source_rel);
+    let dir = attachment_dir(root, source_rel);
     // Lexical containment BEFORE creating anything: no `..`, no escape, and no
     // dot-prefixed folder (every reader skips those — the file would be
     // invisible and its embed broken immediately).
@@ -1301,54 +1316,167 @@ pub fn write_attachment(
     if !cdir.starts_with(root) {
         return Err("attachment folder escapes vault".into());
     }
-    // Uniquify by atomically RESERVING the name (create_new) — a plain
-    // exists-then-write check races with concurrent pastes and would silently
-    // overwrite the first file.
+    Ok((cdir, safe.to_string()))
+}
+
+fn resolve_attachment_temp(root: &Path, temp_rel: &str) -> Result<PathBuf, String> {
+    if temp_rel.is_empty() || temp_rel.contains('\\') {
+        return Err("invalid temp path".into());
+    }
+    let rel = Path::new(temp_rel);
+    if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err("invalid temp path".into());
+    }
+    let fname = rel.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if !fname.starts_with(".basalt-tmp-") || !fname.ends_with(".tmp") {
+        return Err("invalid temp file".into());
+    }
+    let parent = rel.parent().unwrap_or_else(|| Path::new(""));
+    let parent_str = parent.to_string_lossy();
+    if !parent_str.is_empty() && rel_has_ignored_component(&parent_str) {
+        return Err("invalid temp folder".into());
+    }
+    let dir = if parent_str.is_empty() { root.to_path_buf() } else { root.join(parent) };
+    let cdir = fs::canonicalize(&dir).map_err(|e| format!("temp dir: {e}"))?;
+    if !cdir.starts_with(root) {
+        return Err("temp path escapes vault".into());
+    }
+    let temp = cdir.join(fname);
+    let meta = fs::symlink_metadata(&temp).map_err(|e| format!("temp: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("invalid temp file".into());
+    }
+    Ok(temp)
+}
+
+fn reserve_attachment_path(
+    cdir: &Path,
+    safe: &str,
+    mut try_claim: impl FnMut(&Path) -> std::io::Result<()>,
+) -> Result<PathBuf, String> {
     let (stem, ext) = match safe.rfind('.') {
         Some(i) if i > 0 => (&safe[..i], &safe[i..]),
         _ => (safe, ""),
     };
-    let mut counter = 0;
-    let (mut file, dest) = loop {
+    for counter in 0..=1000 {
         let candidate = if counter == 0 {
             cdir.join(safe)
         } else {
             cdir.join(format!("{stem} {counter}{ext}"))
         };
-        match fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
-            Ok(f) => break (f, candidate),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                counter += 1;
-                if counter > 1000 {
-                    return Err("could not find a free attachment name".into());
-                }
-            }
+        match try_claim(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("create: {e}")),
         }
-    };
-    file.write_all(&bytes).map_err(|e| format!("write: {e}"))?;
-    file.sync_all().map_err(|e| format!("fsync: {e}"))?;
+    }
+    Err("could not find a free attachment name".into())
+}
+
+/// Save a pasted/dropped attachment (base64 payload) into the configured
+/// attachment folder, uniquifying the name. Returns the new entry.
+pub fn write_attachment(
+    root: &Path,
+    name: String,
+    data_b64: String,
+    source_rel: String,
+) -> Result<AttachmentEntry, String> {
+    let bytes = base64_decode(&data_b64)?; // decode before any filesystem effects
+    let (cdir, safe) = resolve_attachment_target(root, &name, &source_rel)?;
+    // Uniquify by atomically RESERVING the name (create_new) — a plain
+    // exists-then-write check races with concurrent pastes and would silently
+    // overwrite the first file.
+    let mut file = None;
+    let dest = reserve_attachment_path(&cdir, &safe, |candidate| {
+        file = Some(fs::OpenOptions::new().write(true).create_new(true).open(candidate)?);
+        Ok(())
+    })?;
+    let mut file = file.expect("claimed attachment file");
+    if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&dest);
+        return Err(format!("write: {e}"));
+    }
     drop(file);
-    let canonical = fs::canonicalize(&dest).map_err(|e| e.to_string())?;
-    let rel = canonical
-        .strip_prefix(root)
-        .map_err(|_| "path escapes vault")?
-        .to_string_lossy()
-        .to_string();
-    let fname = canonical
-        .file_name()
-        .ok_or("invalid path")?
-        .to_string_lossy()
-        .to_string();
-    let (mtime, ctime, size) = file_stats(fs::metadata(&canonical).ok().as_ref());
-    Ok(AttachmentEntry {
-        path: canonical.to_string_lossy().to_string(),
-        rel,
-        name: fname,
-        mtime,
-        ctime,
-        size,
-    })
+    attachment_entry(root, &dest)
+}
+
+/// Start a chunked attachment write by creating a fresh temp file in the
+/// configured attachment folder. Returns the vault-relative temp path.
+pub fn begin_attachment(root: &Path, name: String, source_rel: String) -> Result<String, String> {
+    let (cdir, _safe) = resolve_attachment_target(root, &name, &source_rel)?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let fname = format!(".basalt-tmp-{nanos}-{n}.tmp");
+    let temp = cdir.join(&fname);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| format!("temp: {e}"))?;
+    let rel = match cdir.strip_prefix(root) {
+        Ok(p) if !p.as_os_str().is_empty() => format!("{}/{}", p.to_string_lossy().replace('\\', "/"), fname),
+        _ => fname,
+    };
+    Ok(rel)
+}
+
+/// Append a base64 chunk to an in-progress attachment temp file.
+pub fn append_attachment(root: &Path, temp_rel: String, data_b64: String) -> Result<(), String> {
+    let bytes = base64_decode(&data_b64)?;
+    let temp = resolve_attachment_temp(root, &temp_rel)?;
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(&temp)
+        .map_err(|e| format!("temp: {e}"))?;
+    f.write_all(&bytes).map_err(|e| format!("write: {e}"))
+}
+
+/// Finalize a chunked attachment write: fsync the temp file, atomically claim a
+/// unique final name without overwriting existing files, and remove the temp.
+pub fn finish_attachment(
+    root: &Path,
+    temp_rel: String,
+    name: String,
+    source_rel: String,
+) -> Result<AttachmentEntry, String> {
+    let (cdir, safe) = resolve_attachment_target(root, &name, &source_rel)?;
+    let temp = resolve_attachment_temp(root, &temp_rel)?;
+    if temp.parent() != Some(cdir.as_path()) {
+        return Err("temp file folder mismatch".into());
+    }
+    let f = fs::File::open(&temp).map_err(|e| format!("temp: {e}"))?;
+    f.sync_all().map_err(|e| format!("fsync: {e}"))?;
+    drop(f);
+    let dest = reserve_attachment_path(&cdir, &safe, |candidate| match fs::hard_link(&temp, candidate) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            let mut out = fs::OpenOptions::new().write(true).create_new(true).open(candidate)?;
+            let res = fs::File::open(&temp).and_then(|mut src| {
+                std::io::copy(&mut src, &mut out)?;
+                out.sync_all()
+            });
+            if let Err(e) = res {
+                drop(out);
+                let _ = fs::remove_file(candidate);
+                return Err(e);
+            }
+            Ok(())
+        }
+    })?;
+    let _ = fs::remove_file(&temp);
+    attachment_entry(root, &dest)
+}
+
+/// Remove a chunked attachment temp file on cancellation or write failure.
+pub fn abort_attachment(root: &Path, temp_rel: String) -> Result<(), String> {
+    let temp = resolve_attachment_temp(root, &temp_rel)?;
+    let _ = fs::remove_file(temp);
+    Ok(())
 }
 
 /// Write a user-chosen export file. The path comes from the OS save dialog, so
@@ -2704,6 +2832,50 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec!["photo.png".to_string()]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn chunked_attachment_roundtrip_uniquifies_and_aborts() {
+        let root = scratch_vault("att-chunk");
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        fs::write(root.join(".obsidian/app.json"), r#"{"attachmentFolderPath":"Assets"}"#).unwrap();
+
+        let temp = begin_attachment(&root, "Rec.webm".into(), "Note.md".into()).unwrap();
+        assert!(temp.starts_with("Assets/.basalt-tmp-") && temp.ends_with(".tmp"), "{temp}");
+        append_attachment(&root, temp.clone(), "aGVsbG8=".into()).unwrap(); // "hello"
+        append_attachment(&root, temp.clone(), "IHdvcmxk".into()).unwrap(); // " world"
+        let first = finish_attachment(&root, temp.clone(), "Rec.webm".into(), "Note.md".into()).unwrap();
+        assert_eq!(first.rel, "Assets/Rec.webm");
+        assert_eq!(first.size, 11);
+        assert_eq!(fs::read(root.join("Assets/Rec.webm")).unwrap(), b"hello world");
+        assert!(!root.join(&temp).exists());
+
+        // Collision creates "Rec 1.webm" without overwriting the first.
+        let temp2 = begin_attachment(&root, "Rec.webm".into(), "Note.md".into()).unwrap();
+        append_attachment(&root, temp2.clone(), "dHdv".into()).unwrap(); // "two"
+        let second = finish_attachment(&root, temp2, "Rec.webm".into(), "Note.md".into()).unwrap();
+        assert_eq!(second.rel, "Assets/Rec 1.webm");
+        assert_eq!(fs::read(root.join("Assets/Rec.webm")).unwrap(), b"hello world");
+        assert_eq!(fs::read(root.join("Assets/Rec 1.webm")).unwrap(), b"two");
+
+        // Abort removes temp; security rejects traversal and non-temp paths.
+        let temp3 = begin_attachment(&root, "Rec.webm".into(), "Note.md".into()).unwrap();
+        abort_attachment(&root, temp3.clone()).unwrap();
+        assert!(!root.join(&temp3).exists());
+        assert!(append_attachment(&root, "../.basalt-tmp-1-0.tmp".into(), "YQ==".into()).is_err());
+        assert!(append_attachment(&root, "Assets/Rec.webm".into(), "YQ==".into()).is_err());
+        assert!(abort_attachment(&root, ".obsidian/.basalt-tmp-1-0.tmp".into()).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = root.parent().unwrap().join("outside-att.txt");
+            fs::write(&outside, "x").unwrap();
+            let link = root.join("Assets/.basalt-tmp-999-0.tmp");
+            symlink(&outside, &link).unwrap();
+            assert!(append_attachment(&root, "Assets/.basalt-tmp-999-0.tmp".into(), "YQ==".into()).is_err());
+            let _ = fs::remove_file(&outside);
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

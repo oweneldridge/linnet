@@ -11,6 +11,10 @@ import {
   renameNote,
   renameAttachment,
   writeAttachment,
+  beginAttachment,
+  appendAttachment,
+  finishAttachment,
+  abortAttachment,
   openVaultBackend,
   openNewWindow,
   takePendingDeepLink,
@@ -416,6 +420,20 @@ const isMarkdownPath = (p: string) => /\.md$/i.test(p);
 const isViewerPath = (p: string) => /\.(canvas|base)$/i.test(p);
 // Notes a rename or move fixes links in at the same time.
 const REWRITES_AT_ONCE = 6;
+const STREAM_CHUNK_BYTES = 4 * 1024 * 1024;
+function bytesToBase64(buf: Uint8Array): string {
+  let bin = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < buf.length; i += CHUNK) {
+    bin += String.fromCharCode(...buf.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
+}
+function formatBytes(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)} MB`;
+  if (n >= 1000) return `${Math.round(n / 1000)} KB`;
+  return `${n} B`;
+}
 
 /** Find a task's CURRENT line in freshly-read content, verifying identity
  * (text + status + indent) so a toggle never flips the wrong line or
@@ -513,6 +531,30 @@ export default function App() {
   // Paths with an unresolved on-disk conflict (per note, since panes may each
   // hold a different dirty note). The badge shows for the focused note.
   const [conflicts, setConflicts] = useState<Set<string>>(() => new Set());
+  // Failed or over-threshold audio recordings stay in memory with retry/download controls.
+  const [unsavedRecording, setUnsavedRecordingState] = useState<{
+    file: File;
+    url: string;
+    vault: string | null;
+    reason: string;
+  } | null>(null);
+  const [retryingRecording, setRetryingRecording] = useState(false);
+  const unsavedRecordingRef = useRef(unsavedRecording);
+  unsavedRecordingRef.current = unsavedRecording;
+  const setUnsavedRecording = useCallback(
+    (next: { file: File; url: string; vault: string | null; reason: string } | null) => {
+      unsavedRecordingRef.current = next;
+      setUnsavedRecordingState(next);
+    },
+    [],
+  );
+  const unsavedRecUrl = unsavedRecording?.url ?? null;
+  useEffect(
+    () => () => {
+      if (unsavedRecUrl) URL.revokeObjectURL(unsavedRecUrl);
+    },
+    [unsavedRecUrl],
+  );
   const [modal, setModal] = useState<ModalKind>(null);
   const [versionSnapshots, setVersionSnapshots] = useState<Snapshot[]>([]);
   const [recentVaults, setRecentVaults] = useState<RecentVault[]>(() => loadRecentVaults());
@@ -1385,10 +1427,13 @@ export default function App() {
   // failed write). Ask before an action that would drop it.
   const okToDropUnsaved = useCallback(async (action: string, asked?: Set<string>): Promise<boolean> => {
     const left = [...pending.current.keys()].filter((p) => !asked?.has(p));
-    if (left.length === 0) return true;
     const names = left.map(
       (p) => notesRef.current.find((n) => n.path === p)?.name ?? p.split(/[\\/]/).pop() ?? p,
     );
+    if (unsavedRecordingRef.current && !asked?.has("__recording__")) {
+      names.push(unsavedRecordingRef.current.file.name);
+    }
+    if (names.length === 0) return true;
     const shown = names.slice(0, 5).join(", ") + (names.length > 5 ? ` and ${names.length - 5} more` : "");
     return confirm(`Changes in ${shown} aren't saved. ${action} anyway and lose them?`, {
       title: "Unsaved changes",
@@ -2051,6 +2096,7 @@ export default function App() {
       setLayout(null);
       setFocusedId(null);
       setConflicts(new Set());
+      setUnsavedRecording(null);
       setSaving(false); // a save given up on at the switch answers to the vault that's gone
       pending.current.clear();
       liveDocs.current.clear();
@@ -2135,6 +2181,7 @@ export default function App() {
         const resume = pauseRecordingRef.current();
         await settle(Promise.allSettled(vaultJobs.current).then(() => flushAll()));
         const dropping = new Set(pending.current.keys());
+        if (unsavedRecordingRef.current) dropping.add("__recording__");
         if (!(await okToDropUnsaved("Switch vaults"))) {
           resume?.();
           return;
@@ -2796,7 +2843,7 @@ export default function App() {
     };
     const onOnline = () => void flushAll();
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (pending.current.size > 0) {
+      if (pending.current.size > 0 || unsavedRecordingRef.current !== null || recorderRef.current !== null) {
         void flushAll();
         e.preventDefault();
         e.returnValue = "";
@@ -3528,26 +3575,23 @@ export default function App() {
     [openNoteByPath],
   );
 
-  /** Persist a pasted/dropped file into the vault (honoring Obsidian's
-   * attachmentFolderPath) and return the embed link target. */
-  const saveAttachmentNow = useCallback(async (file: File): Promise<string | null> => {
-    if (!vaultRef.current) return null;
-    const gen = shownGen.current;
-    // Capture the source note BEFORE any await — a note switch mid-encode must
-    // not change where attachmentFolderPath "./" resolves.
-    const sourceRel = activeRelRef.current ?? "";
-    if (file.size > 64_000_000) {
-      setSaveError("Attachment too large (max 64 MB)");
-      return null;
-    }
-    try {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      let bin = "";
-      const CHUNK = 0x8000;
-      for (let i = 0; i < buf.length; i += CHUNK) {
-        bin += String.fromCharCode(...buf.subarray(i, i + CHUNK));
+  /** Persist a pasted/dropped file (or large streamed audio recording) into the vault
+   * and report whether it saved, lost a vault switch after saving, or failed. */
+  const saveAttachmentOutcome = useCallback(
+    async (
+      file: File,
+      opts?: { allowLarge?: boolean },
+    ): Promise<{ status: "saved"; target: string } | { status: "stale" } | { status: "error"; message: string }> => {
+      if (!vaultRef.current) return { status: "error", message: "No vault is open" };
+      const gen = shownGen.current;
+      // Capture the source note BEFORE any await — a note switch mid-encode must
+      // not change where attachmentFolderPath "./" resolves.
+      const sourceRel = activeRelRef.current ?? "";
+      if (!opts?.allowLarge && file.size > 64_000_000) {
+        const message = "Attachment too large (max 64 MB)";
+        setSaveError(message);
+        return { status: "error", message };
       }
-      const b64 = btoa(bin);
       // Clipboard images arrive as generic "image.png" — name them like Obsidian.
       const generic = !file.name || /^(image|blob)\.(png|jpe?g|gif|webp)$/i.test(file.name);
       const ext = (file.name.split(".").pop() || file.type.split("/").pop() || "png").toLowerCase();
@@ -3555,25 +3599,62 @@ export default function App() {
       const pad = (n: number) => String(n).padStart(2, "0");
       const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
       const name = generic ? `Pasted image ${stamp}.${ext}` : file.name;
-      // Its folder is the note's, in the vault it was pasted in.
-      if (vaultGen.current !== gen && !(await stillCurrent(gen))) return null;
-      const att = await writeAttachment(name, b64, sourceRel);
-      if (vaultGen.current !== gen && !(await stillCurrent(gen))) return null;
-      setAttachmentsList((prev) =>
-        [...prev.filter((a) => a.path !== att.path), att].sort((a, b) =>
-          a.rel.toLowerCase().localeCompare(b.rel.toLowerCase()),
-        ),
-      );
-      // Bare filename if unique, else the vault-relative path (with extension).
-      const taken = attachmentsRef.current.some(
-        (a) => a.path !== att.path && a.name.toLowerCase() === att.name.toLowerCase(),
-      );
-      return taken ? att.rel : att.name;
-    } catch (e) {
-      setSaveError(`Couldn't save attachment: ${e}`);
-      return null;
-    }
-  }, [stillCurrent]);
+      let tempRel: string | null = null;
+      try {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        // Its folder is the note's, in the vault it was pasted in.
+        if (vaultGen.current !== gen && !(await stillCurrent(gen))) {
+          return { status: "error", message: "Switched vaults before save started" };
+        }
+        let att: Attachment;
+        if (buf.length <= STREAM_CHUNK_BYTES) {
+          att = await writeAttachment(name, bytesToBase64(buf), sourceRel);
+        } else {
+          tempRel = await beginAttachment(name, sourceRel);
+          for (let off = 0; off < buf.length; off += STREAM_CHUNK_BYTES) {
+            if (vaultGen.current !== gen && !(await stillCurrent(gen))) {
+              const abortPath = tempRel;
+              tempRel = null;
+              await abortAttachment(abortPath).catch(() => {});
+              return { status: "error", message: "Switched vaults while saving attachment" };
+            }
+            await appendAttachment(tempRel, bytesToBase64(buf.subarray(off, off + STREAM_CHUNK_BYTES)));
+          }
+          const finishedTemp = tempRel;
+          tempRel = null;
+          att = await finishAttachment(finishedTemp, name, sourceRel);
+        }
+        if (vaultGen.current !== gen && !(await stillCurrent(gen))) return { status: "stale" };
+        setAttachmentsList((prev) =>
+          [...prev.filter((a) => a.path !== att.path), att].sort((a, b) =>
+            a.rel.toLowerCase().localeCompare(b.rel.toLowerCase()),
+          ),
+        );
+        // Bare filename if unique, else the vault-relative path (with extension).
+        const taken = attachmentsRef.current.some(
+          (a) => a.path !== att.path && a.name.toLowerCase() === att.name.toLowerCase(),
+        );
+        return { status: "saved", target: taken ? att.rel : att.name };
+      } catch (e) {
+        if (tempRel) {
+          const abortPath = tempRel;
+          tempRel = null;
+          void abortAttachment(abortPath).catch(() => {});
+        }
+        const message = `Couldn't save attachment: ${e}`;
+        setSaveError(message);
+        return { status: "error", message };
+      }
+    },
+    [stillCurrent],
+  );
+  const saveAttachmentNow = useCallback(
+    async (file: File): Promise<string | null> => {
+      const res = await saveAttachmentOutcome(file);
+      return res.status === "saved" ? res.target : null;
+    },
+    [saveAttachmentOutcome],
+  );
   // A switch waits for it, so the note it saves has the embed.
   const handleSaveAttachment = useCallback((file: File) => track(vaultJobs.current, saveAttachmentNow(file)), [saveAttachmentNow]);
 
@@ -3587,6 +3668,10 @@ export default function App() {
 
   const startRecording = useCallback(async () => {
     if (recorderRef.current) return;
+    if (unsavedRecordingRef.current) {
+      setSaveError("Save or discard the unsaved recording first");
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setSaveError("Audio recording isn't available in this environment");
       return;
@@ -3629,11 +3714,49 @@ export default function App() {
       const ext = (cur.rec.mimeType || "audio/webm").includes("ogg") ? "ogg" : "webm";
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
       const file = new File([blob], `Recording ${stamp}.${ext}`, { type: blob.type });
-      const target = await handleSaveAttachment(file);
-      if (target && vaultRef.current === v) editorApiRef.current?.insertAtCursor(`![[${target}]]`);
+      const res = await track(vaultJobs.current, saveAttachmentOutcome(file, { allowLarge: true }));
+      if (res.status === "saved") {
+        setUnsavedRecording(null);
+        if (vaultRef.current === v) editorApiRef.current?.insertAtCursor(`![[${res.target}]]`);
+      } else if (res.status === "error") {
+        setUnsavedRecording({
+          file,
+          url: URL.createObjectURL(file),
+          vault: v,
+          reason: res.message,
+        });
+      }
     },
-    [handleSaveAttachment],
+    [saveAttachmentOutcome, setUnsavedRecording],
   );
+  const retrySaveRecording = useCallback(async () => {
+    const cur = unsavedRecordingRef.current;
+    if (!cur || retryingRecording) return;
+    setRetryingRecording(true);
+    try {
+      const res = await track(vaultJobs.current, saveAttachmentOutcome(cur.file, { allowLarge: true }));
+      if (res.status === "saved") {
+        setSaveError(null);
+        setUnsavedRecording(null);
+        editorApiRef.current?.insertAtCursor(`![[${res.target}]]`);
+      } else if (res.status === "error") {
+        setUnsavedRecording({ ...cur, reason: res.message });
+      }
+    } finally {
+      setRetryingRecording(false);
+    }
+  }, [retryingRecording, saveAttachmentOutcome, setUnsavedRecording]);
+  const discardUnsavedRecording = useCallback(async () => {
+    const cur = unsavedRecordingRef.current;
+    if (!cur) return;
+    const ok = await confirm(`Discard ${cur.file.name}? This recording isn't saved on disk and cannot be recovered.`, {
+      title: "Discard recording",
+      kind: "warning",
+    });
+    if (!ok) return;
+    setUnsavedRecording(null);
+    setSaveError(null);
+  }, [setUnsavedRecording]);
   stopRecordingRef.current = stopRecording;
   // Pause a recording under way; the returned call carries it on, or starts a
   // new one if it was stopped and saved meanwhile.
@@ -6232,6 +6355,22 @@ export default function App() {
               </button>
               <button className="badge-btn" onClick={handleKeepMine}>
                 Keep mine
+              </button>
+            </span>
+          )}
+          {unsavedRecording && (
+            <span className="conflict unsaved-recording" role="alert">
+              <span className="conflict-label" title={unsavedRecording.reason}>
+                ⚠ Recording not saved ({formatBytes(unsavedRecording.file.size)})
+              </span>
+              <button className="badge-btn" disabled={retryingRecording} onClick={() => void retrySaveRecording()}>
+                {retryingRecording ? "Saving…" : "Retry save"}
+              </button>
+              <a className="badge-btn" href={unsavedRecording.url} download={unsavedRecording.file.name}>
+                Download
+              </a>
+              <button className="badge-btn" disabled={retryingRecording} onClick={() => void discardUnsavedRecording()}>
+                Discard
               </button>
             </span>
           )}

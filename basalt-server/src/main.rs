@@ -376,6 +376,12 @@ fn dispatch(root: &Path, cmd: &str, a: &Value) -> Result<Value, String> {
         "write_attachment" => {
             basalt_core::write_attachment(root, s("name")?, s("dataB64")?, s("sourceRel")?).and_then(to_val)
         }
+        "begin_attachment" => basalt_core::begin_attachment(root, s("name")?, s("sourceRel")?).map(|x| json!(x)),
+        "append_attachment" => basalt_core::append_attachment(root, s("tempRel")?, s("dataB64")?).map(|_| Value::Null),
+        "finish_attachment" => {
+            basalt_core::finish_attachment(root, s("tempRel")?, s("name")?, s("sourceRel")?).and_then(to_val)
+        }
+        "abort_attachment" => basalt_core::abort_attachment(root, s("tempRel")?).map(|_| Value::Null),
         "read_obsidian_config" => basalt_core::read_obsidian_config(root).and_then(to_val),
         "read_obsidian_import" => basalt_core::read_obsidian_import(root).and_then(to_val),
         "read_obsidian_bookmarks" => basalt_core::read_obsidian_bookmarks(root).and_then(to_val),
