@@ -6,6 +6,7 @@ import {
   createFolder,
   deleteNote,
   listAttachments,
+  listNonMdFiles,
   listFolders,
   nameFromRel,
   renameNote,
@@ -5361,6 +5362,8 @@ export default function App() {
       // A switch that stopped waiting for this may have opened another vault,
       // which has its own folder of this name.
       if (vaultGen.current !== gen && !(await stillCurrent(gen))) return;
+      const allNonMd = await listNonMdFiles().catch(() => attachmentsRef.current);
+      if (vaultGen.current !== gen && !(await stillCurrent(gen))) return;
       const movingNotes = notesRef.current.filter((n) => n.rel.startsWith(oldPrefix));
       const movingAtts = attachmentsRef.current.filter((a) => a.rel.startsWith(oldPrefix));
       for (const f of [...movingNotes, ...movingAtts]) {
@@ -5399,9 +5402,14 @@ export default function App() {
       const postAtts: Attachment[] = preAtts.map((a) =>
         a.rel.startsWith(oldPrefix) ? { ...a, rel: swap(a.rel), path: `${root}/${swap(a.rel)}` } : a,
       );
+      const preFiles = allNonMd;
+      const movingFiles = preFiles.filter((a) => a.rel.startsWith(oldPrefix));
+      const postFiles: Attachment[] = preFiles.map((a) =>
+        a.rel.startsWith(oldPrefix) ? { ...a, rel: swap(a.rel), path: `${root}/${swap(a.rel)}` } : a,
+      );
       const movedAttNewPathByOld = new Map<string, string>();
-      for (const a of movingAtts) movedAttNewPathByOld.set(a.path, `${root}/${swap(a.rel)}`);
-      const postAttByPath = new Map(postAtts.map((a) => [a.path, a]));
+      for (const a of movingFiles) movedAttNewPathByOld.set(a.path, `${root}/${swap(a.rel)}`);
+      const postAttByPath = new Map(postFiles.map((a) => [a.path, a]));
 
       // Do the move. One syscall relocates the whole tree. Saves typed meanwhile
       // wait for it, then follow their notes.
@@ -5529,8 +5537,8 @@ export default function App() {
       const postByPath = new Map(postNotes.map((n) => [n.path, n]));
       const attNorm = (s: string) => normalizeName(s);
       // Where each linking file sits, canvases included, before and after.
-      const relPre = new Map([...preNotes, ...preAtts].map((f) => [f.path, f.rel]));
-      const relPost = new Map([...postNotes, ...postAtts].map((f) => [f.path, f.rel]));
+      const relPre = new Map([...preNotes, ...preFiles].map((f) => [f.path, f.rel]));
+      const relPost = new Map([...postNotes, ...postFiles].map((f) => [f.path, f.rel]));
       const moveCtx = {
         resolvePre: (raw: string, from: string) => preIndex.resolveFromRel(raw, relPre.get(from) ?? null),
         resolvePost: (raw: string, from: string) => postIndex.resolveFromRel(raw, relPost.get(from) ?? null),
@@ -5540,13 +5548,13 @@ export default function App() {
           postNotes.some((n) => n.path !== except && normalizeName(n.name) === normalizeName(name)),
         format: fmt,
         resolveAttPre: (raw: string, from: string, literal?: boolean) =>
-          resolveAttachment(preAtts, raw, relPre.get(from) ?? null, literal)?.path ?? null,
+          resolveAttachment(preFiles, raw, relPre.get(from) ?? null, literal)?.path ?? null,
         resolveAttPost: (raw: string, from: string, literal?: boolean) =>
-          resolveAttachment(postAtts, raw, relPost.get(from) ?? null, literal)?.path ?? null,
+          resolveAttachment(postFiles, raw, relPost.get(from) ?? null, literal)?.path ?? null,
         movedAttNewPathByOld,
         attAt: (path: string) => postAttByPath.get(path),
         attNameTaken: (name: string, except: string) =>
-          postAtts.some((a) => a.path !== except && attNorm(a.name) === attNorm(name)),
+          postFiles.some((a) => a.path !== except && attNorm(a.name) === attNorm(name)),
       };
       const makeMapper = (post: VaultNote) =>
         folderMoveMapper(moveCtx, postToOld.get(post.path) ?? post.path, post.path, post.rel);
@@ -5559,7 +5567,7 @@ export default function App() {
       // just notes), across ALL canvases (moved ones now at their new path,
       // unmoved at their original path). After the pane repoint so an open moved
       // canvas reconciles at its new path.
-      const moveRelMap = new Map([...movingNotes, ...movingAtts].map((f) => [f.rel, swap(f.rel)]));
+      const moveRelMap = new Map([...movingNotes, ...movingFiles].map((f) => [f.rel, swap(f.rel)]));
       const postCanvases = preAtts.map((a) =>
         a.rel.startsWith(oldPrefix) ? { path: `${root}/${swap(a.rel)}`, rel: swap(a.rel) } : { path: a.path, rel: a.rel },
       ).filter((a) => /\.canvas$/i.test(a.path));

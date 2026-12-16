@@ -276,6 +276,13 @@ async fn list_attachments(window: tauri::Window, state: State<'_, VaultState>) -
     Ok(basalt_core::list_attachments(&root))
 }
 
+/// List every visible non-Markdown regular file in the open vault.
+#[tauri::command]
+async fn list_non_md_files(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<basalt_core::AttachmentEntry>, String> {
+    let root = current_root(&state, window.label())?;
+    Ok(basalt_core::list_non_md_files(&root))
+}
+
 /// Save a pasted/dropped attachment (base64 payload) into the configured
 /// attachment folder, uniquifying the name. Returns the new entry.
 #[tauri::command]
@@ -594,6 +601,7 @@ pub fn run() {
             rename_note,
             rename_attachment,
             list_attachments,
+            list_non_md_files,
             list_folders,
             write_attachment,
             begin_attachment,

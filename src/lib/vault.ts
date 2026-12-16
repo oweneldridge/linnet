@@ -203,6 +203,11 @@ export function listAttachments(): Promise<Attachment[]> {
   return invoke<Attachment[]>("list_attachments");
 }
 
+/** List every visible non-Markdown regular file (for folder-move link rewrites). */
+export function listNonMdFiles(): Promise<Attachment[]> {
+  return invoke<Attachment[]>("list_non_md_files");
+}
+
 /** Save a pasted/dropped attachment; returns the created entry. */
 export function writeAttachment(
   name: string,

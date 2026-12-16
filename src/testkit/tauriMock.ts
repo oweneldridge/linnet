@@ -117,6 +117,7 @@ function invokeNow<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
       });
 
     case "list_attachments":
+    case "list_non_md_files":
       return ok(
         [...files].map(([path, content]) => {
           const rel = path.slice(VAULT.length + 1);

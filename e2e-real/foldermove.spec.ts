@@ -225,3 +225,33 @@ test.describe("a folder move with the linking note in two panes", () => {
     expect(vault.read("Linker.md")).toBe("# S\n\nsee [[B/X]]\n\nendQ\n");
   });
 });
+
+test.describe("non-attachment file links on folder rename", () => {
+  test.use({
+    vaultFiles: {
+      "Attachments/d.csv": "a,b\n1,2\n",
+      "Attachments/a.zip": "zip-bytes",
+      "Attachments/t.txt": "hello\n",
+      "Other/t.txt": "duplicate-name\n",
+      "Index.md": "# Index\n\n[csv](Attachments/d.csv)\n[[Attachments/d.csv]]\n[zip](Attachments/a.zip)\n[txt](Attachments/t.txt)\n",
+      "Board.canvas": JSON.stringify({
+        nodes: [{ id: "f1", type: "file", file: "Attachments/d.csv", x: 0, y: 0, width: 200, height: 100 }],
+        edges: [],
+      }),
+    },
+  });
+
+  test("renaming a folder updates links and canvas refs to csv, zip, and txt files", async ({ page, vault }) => {
+    await openApp(page, vault);
+    await renameFolder(page, "Attachments", "Files");
+    await expect.poll(() => vault.exists("Files/d.csv"), { timeout: 10000 }).toBe(true);
+    await expect.poll(() => vault.read("Index.md"), { timeout: 10000 }).not.toContain("Attachments/");
+    const note = vault.read("Index.md");
+    expect(note).toContain("[csv](d.csv)");
+    expect(note).toContain("[[d.csv]]");
+    expect(note).toContain("[zip](a.zip)");
+    expect(note).toContain("[txt](Files/t.txt)");
+    const canvas = JSON.parse(vault.read("Board.canvas")) as { nodes: { file: string }[] };
+    expect(canvas.nodes[0].file).toBe("Files/d.csv");
+  });
+});

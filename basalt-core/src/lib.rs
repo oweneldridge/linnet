@@ -1146,7 +1146,13 @@ pub struct AttachmentEntry {
     size: u64,
 }
 
-fn collect_attachments(dir: &Path, root: &Path, out: &mut Vec<AttachmentEntry>, depth: usize) {
+fn collect_files(
+    dir: &Path,
+    root: &Path,
+    out: &mut Vec<AttachmentEntry>,
+    depth: usize,
+    include: &impl Fn(&Path, &str) -> bool,
+) {
     if depth > 32 {
         return;
     }
@@ -1162,9 +1168,9 @@ fn collect_attachments(dir: &Path, root: &Path, out: &mut Vec<AttachmentEntry>, 
         let file_name = entry.file_name().to_string_lossy().to_string();
         if ft.is_dir() {
             if !is_ignored_dir(&file_name) {
-                collect_attachments(&path, root, out, depth + 1);
+                collect_files(&path, root, out, depth + 1, include);
             }
-        } else if is_attachment_ext(&path) {
+        } else if ft.is_file() && include(&path, &file_name) {
             let rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
@@ -1186,7 +1192,25 @@ fn collect_attachments(dir: &Path, root: &Path, out: &mut Vec<AttachmentEntry>, 
 /// List every attachment (non-md supported file) in the open vault.
 pub fn list_attachments(root: &Path) -> Vec<AttachmentEntry> {
     let mut out = Vec::new();
-    collect_attachments(root, root, &mut out, 0);
+    collect_files(root, root, &mut out, 0, &|p, _| is_attachment_ext(p));
+    out.sort_by_key(|a| a.rel.to_lowercase());
+    out
+}
+
+fn is_non_md_vault_file(path: &Path, file_name: &str) -> bool {
+    file_name != ".DS_Store"
+        && !file_name.starts_with('.')
+        && !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+/// List every visible non-Markdown regular file in the open vault so folder
+/// renames update links to `.csv`, `.zip`, `.txt`, and any other linked files.
+pub fn list_non_md_files(root: &Path) -> Vec<AttachmentEntry> {
+    let mut out = Vec::new();
+    collect_files(root, root, &mut out, 0, &is_non_md_vault_file);
     out.sort_by_key(|a| a.rel.to_lowercase());
     out
 }
@@ -2876,6 +2900,42 @@ mod tests {
             assert!(append_attachment(&root, "Assets/.basalt-tmp-999-0.tmp".into(), "YQ==".into()).is_err());
             let _ = fs::remove_file(&outside);
         }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn list_non_md_files_includes_data_files_and_skips_md_dotfiles_and_symlinks() {
+        let root = scratch_vault("non-md");
+        fs::create_dir_all(root.join("Attachments")).unwrap();
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        fs::write(root.join("Note.md"), "x").unwrap();
+        fs::write(root.join("Attachments/d.csv"), "a,b").unwrap();
+        fs::write(root.join("Attachments/a.zip"), "zip").unwrap();
+        fs::write(root.join("Attachments/t.txt"), "txt").unwrap();
+        fs::write(root.join("Attachments/pic.png"), "png").unwrap();
+        fs::write(root.join("Attachments/.DS_Store"), "ds").unwrap();
+        fs::write(root.join("Attachments/.secret"), "sec").unwrap();
+        fs::write(root.join(".obsidian/app.json"), "{}").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("Note.md"), root.join("Attachments/sym.csv")).unwrap();
+        }
+
+        let att_rels: Vec<String> = list_attachments(&root).into_iter().map(|a| a.rel).collect();
+        assert_eq!(att_rels, vec!["Attachments/pic.png".to_string()]);
+
+        let all_rels: Vec<String> = list_non_md_files(&root).into_iter().map(|a| a.rel).collect();
+        assert_eq!(
+            all_rels,
+            vec![
+                "Attachments/a.zip".to_string(),
+                "Attachments/d.csv".to_string(),
+                "Attachments/pic.png".to_string(),
+                "Attachments/t.txt".to_string(),
+            ]
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 
