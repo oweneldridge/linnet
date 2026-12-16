@@ -19,7 +19,7 @@ import {
   type Side,
 } from "../lib/canvas";
 import { renderMarkdown } from "../lib/render";
-import { ContextMenu } from "./ContextMenu";
+import { ContextMenu, menuKeyOpens } from "./ContextMenu";
 
 interface Props {
   /** The .canvas file's JSON content. */
@@ -172,8 +172,11 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
     [],
   );
   const clearSel = useCallback(() => setSelected((prev) => (prev.size ? new Set() : prev)), []);
-  // Right-click context menu (client coords; world coords for "add card here").
+  // Right-click / keyboard context menus.
   const [menu, setMenu] = useState<{ x: number; y: number; kind: "node" | "empty"; wx: number; wy: number } | null>(null);
+  const [connectMenu, setConnectMenu] = useState<{ x: number; y: number; fromId: string; side?: Side } | null>(null);
+  const [colorMenu, setColorMenu] = useState<{ x: number; y: number } | null>(null);
+  const [announce, setAnnounce] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [drawingEdge, setDrawingEdge] = useState<{ from: string; side: Side; x: number; y: number } | null>(null);
   // Rubber-band rectangle (world coords) while Shift-dragging empty space.
@@ -445,7 +448,68 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
     if (clones.length === 0) return;
     emit({ ...d, nodes: orderGroups([...d.nodes, ...clones]) });
     setSelected(new Set(clones.map((c) => c.id)));
+    const firstId = clones[0].id;
+    requestAnimationFrame(() =>
+      viewport.current?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(firstId)}"]`)?.focus(),
+    );
   }, [emit]);
+
+  const resizeSelection = useCallback(
+    (dx: number, dy: number, fallbackId?: string) => {
+      const d = dataRef.current;
+      const sel = selectedRef.current.size ? selectedRef.current : fallbackId ? new Set([fallbackId]) : selectedRef.current;
+      if (sel.size === 0) return;
+      let summary = "";
+      const nextNodes = d.nodes.map((n) => {
+        if (!sel.has(n.id)) return n;
+        const width = Math.max(60, n.width + dx);
+        const height = Math.max(40, n.height + dy);
+        if (!summary) summary = `Resized to ${Math.round(width)} by ${Math.round(height)}`;
+        return { ...n, width, height };
+      });
+      if (!summary) return;
+      emit({ ...d, nodes: orderGroups(nextNodes) });
+      setAnnounce(summary);
+    },
+    [emit],
+  );
+
+  const applyColor = useCallback(
+    (c: string | undefined) => {
+      const ids = selectedRef.current;
+      if (ids.size === 0) return;
+      emit({
+        ...dataRef.current,
+        nodes: dataRef.current.nodes.map((n) => (ids.has(n.id) ? ({ ...n, color: c } as CanvasNode) : n)),
+      });
+      setAnnounce(`Set color to ${c ? `Color ${c}` : "No color"}`);
+    },
+    [emit],
+  );
+
+  const connectCards = useCallback(
+    (fromId: string, toId: string, side?: Side) => {
+      const d = dataRef.current;
+      const from = d.nodes.find((n) => n.id === fromId);
+      const to = d.nodes.find((n) => n.id === toId);
+      if (!from || !to) return;
+      const edge: CanvasEdge = {
+        id: newId(),
+        fromNode: fromId,
+        fromSide: side ?? autoSide(from, to),
+        toNode: toId,
+        toSide: autoSide(to, from),
+        toEnd: "arrow",
+      };
+      emit({ ...d, edges: [...d.edges, edge] });
+      setAnnounce(`Connected to ${nodeLabel(to)}`);
+    },
+    [emit],
+  );
+
+  const openConnectFor = useCallback((fromId: string, x: number, y: number, side?: Side) => {
+    setConnectMenu({ x, y, fromId, side });
+  }, []);
 
   const addCardAt = useCallback(
     (wx: number, wy: number) => {
@@ -490,6 +554,7 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
     },
     onKeyDown: (e) => {
       if (e.target !== e.currentTarget) return;
+      const openAt = menuKeyOpens(e);
       const step = e.shiftKey ? 100 : 20;
       const moves: Record<string, [number, number]> = {
         ArrowLeft: [-step, 0],
@@ -497,12 +562,21 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
         ArrowUp: [0, -step],
         ArrowDown: [0, step],
       };
-      if (e.key === "Enter") {
+      if (openAt && editable) {
+        if (!selectedRef.current.has(n.id)) selectOne(n.id);
+        setMenu({ x: openAt.x, y: openAt.y, kind: "node", wx: 0, wy: 0 });
+      } else if (moves[e.key] && (e.altKey || e.ctrlKey) && !e.metaKey && editable) {
+        const [dx, dy] = moves[e.key];
+        resizeSelection(dx, dy, n.id);
+      } else if (e.key.toLowerCase() === "c" && !e.ctrlKey && !e.metaKey && !e.altKey && editable) {
+        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        openConnectFor(n.id, r.right, r.top);
+      } else if (e.key === "Enter") {
         if (n.type === "text" && editable) setEditingId(n.id);
         else if (n.type === "file") onOpenFile(n.file, n.subpath);
         else if (n.type === "link") onOpenUrl(n.url);
         else return;
-      } else if (moves[e.key] && editable) {
+      } else if (moves[e.key] && !e.altKey && !e.ctrlKey && !e.metaKey && editable) {
         const [dx, dy] = moves[e.key];
         const d = dataRef.current;
         const run = keyRun.current;
@@ -784,16 +858,13 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
               {COLORS.map((c, i) => (
                 <button
                   key={i}
+                  type="button"
                   className={`canvas-color-dot${colorRef.color === c ? " active" : ""}`}
                   style={{ background: canvasColor(c, "var(--border)") }}
+                  aria-label={c ? `Color ${c}` : "No color"}
+                  aria-pressed={colorRef.color === c}
                   title={c ? `Color ${c}` : "No color"}
-                  onClick={() => {
-                    const ids = new Set(selectedNodes.map((n) => n.id));
-                    emit({
-                      ...dataRef.current,
-                      nodes: dataRef.current.nodes.map((n) => (ids.has(n.id) ? ({ ...n, color: c } as CanvasNode) : n)),
-                    });
-                  }}
+                  onClick={() => applyColor(c)}
                 />
               ))}
             </div>
@@ -886,6 +957,28 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
             onStartDrag={(e) => startNodeDrag(e, n.id)}
             onStartResize={(e) => startResize(e, n.id)}
             onStartEdge={(e, side) => startEdge(e, n.id, side)}
+            onOpenConnect={(el, side) => {
+              const r = el.getBoundingClientRect();
+              openConnectFor(n.id, r.right, r.bottom, side);
+            }}
+            onHandleResizeKey={(e) => {
+              const step = e.shiftKey ? 100 : 20;
+              const deltas: Record<string, [number, number]> = {
+                ArrowLeft: [-step, 0],
+                ArrowRight: [step, 0],
+                ArrowUp: [0, -step],
+                ArrowDown: [0, step],
+              };
+              if (deltas[e.key]) {
+                e.preventDefault();
+                e.stopPropagation();
+                resizeSelection(deltas[e.key][0], deltas[e.key][1], n.id);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                viewport.current?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(n.id)}"]`)?.focus();
+              }
+            }}
             a11y={nodeKeys(n)}
             onBeginEdit={() => editable && n.type === "text" && setEditingId(n.id)}
             onEscapeEdit={() => (refocusAfterEdit.current = n.id)}
@@ -902,10 +995,34 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
           />
         ))}
       </div>
+      <span className="sr-only" aria-live="polite">
+        {announce}
+      </span>
       {menu && (
         <ContextMenu x={menu.x} y={menu.y} label="Canvas actions" onClose={() => setMenu(null)}>
             {menu.kind === "node" ? (
               <>
+                <button
+                  className="ctx-item"
+                  onClick={() => {
+                    const fromId = selectedNodes[0]?.id;
+                    const { x, y } = menu;
+                    setMenu(null);
+                    if (fromId) openConnectFor(fromId, x, y);
+                  }}
+                >
+                  Connect to…
+                </button>
+                <button
+                  className="ctx-item"
+                  onClick={() => {
+                    const { x, y } = menu;
+                    setMenu(null);
+                    setColorMenu({ x, y });
+                  }}
+                >
+                  Color…
+                </button>
                 <button className="ctx-item" onClick={() => { setMenu(null); duplicateSelection(); }}>
                   Duplicate
                 </button>
@@ -919,6 +1036,47 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
               </button>
             )}
           </ContextMenu>
+      )}
+      {connectMenu && (
+        <ContextMenu x={connectMenu.x} y={connectMenu.y} label="Connect card to" onClose={() => setConnectMenu(null)}>
+          {data.nodes.filter((m) => m.id !== connectMenu.fromId).length === 0 ? (
+            <button className="ctx-item" disabled>
+              No other cards
+            </button>
+          ) : (
+            data.nodes
+              .filter((m) => m.id !== connectMenu.fromId)
+              .map((m) => (
+                <button
+                  key={m.id}
+                  className="ctx-item"
+                  onClick={() => {
+                    const { fromId, side } = connectMenu;
+                    setConnectMenu(null);
+                    connectCards(fromId, m.id, side);
+                  }}
+                >
+                  {nodeLabel(m)}
+                </button>
+              ))
+          )}
+        </ContextMenu>
+      )}
+      {colorMenu && (
+        <ContextMenu x={colorMenu.x} y={colorMenu.y} label="Card color" onClose={() => setColorMenu(null)}>
+          {COLORS.map((c, i) => (
+            <button
+              key={i}
+              className="ctx-item"
+              onClick={() => {
+                setColorMenu(null);
+                applyColor(c);
+              }}
+            >
+              {c ? `Color ${c}` : "No color"}
+            </button>
+          ))}
+        </ContextMenu>
       )}
     </div>
   );
@@ -945,6 +1103,8 @@ function CanvasNodeView({
   onStartDrag,
   onStartResize,
   onStartEdge,
+  onOpenConnect,
+  onHandleResizeKey,
   onBeginEdit,
   onEscapeEdit,
   onCommitText,
@@ -961,6 +1121,8 @@ function CanvasNodeView({
   onStartDrag: (e: React.PointerEvent) => void;
   onStartResize: (e: React.PointerEvent) => void;
   onStartEdge: (e: React.PointerEvent, side: Side) => void;
+  onOpenConnect: (el: HTMLElement, side: Side) => void;
+  onHandleResizeKey: (e: React.KeyboardEvent) => void;
   onBeginEdit: () => void;
   onEscapeEdit: () => void;
   onCommitText: (text: string) => void;
@@ -1010,14 +1172,30 @@ function CanvasNodeView({
     editable && selected ? (
       <>
         {SIDES.map((s) => (
-          <div
+          <button
             key={s}
+            type="button"
+            tabIndex={0}
             className={`canvas-anchor canvas-anchor-${s}`}
-            onPointerDown={(e) => onStartEdge(e, s)}
+            aria-label={`Connect from ${s} side`}
             title="Drag to connect"
+            onPointerDown={(e) => onStartEdge(e, s)}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (e.detail === 0) onOpenConnect(e.currentTarget, s);
+            }}
           />
         ))}
-        <div className="canvas-handle" onPointerDown={onStartResize} title="Resize" />
+        <button
+          type="button"
+          tabIndex={0}
+          className="canvas-handle"
+          aria-label="Resize card with arrow keys"
+          title="Resize (Alt + Arrow keys)"
+          onPointerDown={onStartResize}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={onHandleResizeKey}
+        />
       </>
     ) : null;
 

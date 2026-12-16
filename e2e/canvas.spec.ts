@@ -1108,3 +1108,67 @@ test("clicking wikilinks, internal links, and external URLs inside a text card o
   await card.locator(".md-link", { hasText: "Roadmap" }).click();
   await expect(page.locator(".pane:not(.dock) .tab.active .tab-name")).toHaveText("Roadmap");
 });
+
+test("cards support keyboard menu, resize, connect, color, and named toolbar buttons", async ({ page }) => {
+  await recordWrites(page);
+  const cards = page.locator(".canvas-node");
+  const first = cards.first();
+  await first.focus();
+
+  const b0 = (await first.boundingBox())!;
+  await page.keyboard.press("Alt+ArrowRight");
+  await page.keyboard.press("Control+ArrowDown");
+  await expect.poll(async () => {
+    const b1 = (await first.boundingBox())!;
+    return b1.width > b0.width + 5 && b1.height > b0.height + 5;
+  }).toBe(true);
+
+  const handle = first.locator(".canvas-handle");
+  await handle.focus();
+  const wBefore = (await first.boundingBox())!.width;
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(async () => (await first.boundingBox())!.width).toBeGreaterThan(wBefore + 5);
+
+  await first.focus();
+  await page.keyboard.press("Shift+F10");
+  const menu = page.getByRole("menu", { name: "Canvas actions" });
+  await expect(menu.getByRole("menuitem")).toHaveText(["Connect to…", "Color…", "Duplicate", "Delete"]);
+
+  await menu.getByRole("menuitem", { name: "Color…" }).click();
+  await page.getByRole("menu", { name: "Card color" }).getByRole("menuitem", { name: "Color 2" }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const s = (window as unknown as { __saved: string[] }).__saved;
+    return s.length ? JSON.parse(s[s.length - 1]).nodes[0].color : null;
+  })).toBe("2");
+
+  await first.focus();
+  await page.keyboard.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Connect to…" }).click();
+  await page.getByRole("menu", { name: "Connect card to" }).getByRole("menuitem", { name: /Node B/ }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const s = (window as unknown as { __saved: string[] }).__saved;
+    return s.length ? JSON.parse(s[s.length - 1]).edges.length : 0;
+  })).toBe(1);
+
+  await first.focus();
+  const rightAnchor = first.locator(".canvas-anchor-right");
+  await rightAnchor.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("menu", { name: "Connect card to" }).getByRole("menuitem", { name: /Node C/ }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const s = (window as unknown as { __saved: string[] }).__saved;
+    return s.length ? JSON.parse(s[s.length - 1]).edges.length : 0;
+  })).toBe(2);
+
+  await first.focus();
+  await page.keyboard.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Duplicate" }).click();
+  await expect(cards).toHaveCount(4);
+
+  const unnamed = await page.evaluate(() =>
+    [...document.querySelectorAll(".canvas-view button")]
+      .filter((b) => !(b.getAttribute("aria-label") || b.textContent || "").trim())
+      .map((b) => b.className),
+  );
+  expect(unnamed).toEqual([]);
+});
