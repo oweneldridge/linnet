@@ -4188,11 +4188,22 @@ export default function App() {
             return note ? tasksForNote(note) : [];
           },
           incomingTo: (target) => {
-            const abs = index.current.resolve(target, selfPath);
+            const abs = index.current.resolveFromRel(target, selfPath || null);
             const set = new Set<string>();
             if (abs) {
               for (const b of index.current.backlinksFor(abs)) {
                 const rel = absToRel.get(b.path);
+                if (rel) set.add(rel);
+              }
+            }
+            return set;
+          },
+          outgoingFrom: (target) => {
+            const abs = index.current.resolveFromRel(target, selfPath || null);
+            const set = new Set<string>();
+            if (abs) {
+              for (const r of index.current.outgoingLinksFor(abs).resolved) {
+                const rel = absToRel.get(r.path);
                 if (rel) set.add(rel);
               }
             }

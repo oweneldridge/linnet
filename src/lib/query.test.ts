@@ -407,6 +407,27 @@ describe("review fixes (DoS + correctness)", () => {
     expect(containsOut.rows.map((r) => r.row.basename)).toEqual(["QA"]);
     expect(evalQueryExpr("file.aliases", ctx(qc))).toEqual(["single-a", "single-b"]);
   });
+
+  it("FROM outgoing([[X]]) resolves notes X links to (callback and fallback)", () => {
+    const qa = row({ path: "QA.md", basename: "QA", linkKeys: ["qb", "qc"] });
+    const qb = row({ path: "QB.md", basename: "QB", linkKeys: ["qc"] });
+    const qc = row({ path: "QC.md", basename: "QC", linkKeys: [] });
+    const rFallback = runQuery(parseQuery("LIST FROM outgoing([[QA]]) SORT file.name ASC"), {
+      rows: [qa, qb, qc],
+      selfPath: "Q.md",
+      tasksOf: () => [],
+    });
+    expect(rFallback.rows.map((r) => r.row.basename)).toEqual(["QB", "QC"]);
+
+    const rCombo = runQuery(parseQuery("LIST FROM outgoing([[QA]]) and -outgoing([[QB]]) SORT file.name ASC"), {
+      rows: [qa, qb, qc],
+      selfPath: "Q.md",
+      tasksOf: () => [],
+      outgoingFrom: (t) =>
+        t === "QA" ? new Set(["QB.md", "QC.md"]) : t === "QB" ? new Set(["QC.md"]) : new Set(),
+    });
+    expect(rCombo.rows.map((r) => r.row.basename)).toEqual(["QB"]);
+  });
 });
 
 describe("extractTasks", () => {

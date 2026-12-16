@@ -1236,26 +1236,33 @@ export function evalQueryExpr(src: string, ctx: QueryCtx): Val {
 // FROM resolution + execution.
 
 /** Does a row satisfy the FROM source? */
-function matchesFrom(node: FromNode, row: BaseRow, incomingByTarget: Map<string, Set<string>>): boolean {
+function matchesFrom(
+  node: FromNode,
+  row: BaseRow,
+  incomingByTarget: Map<string, Set<string>>,
+  outgoingByTarget: Map<string, Set<string>>,
+): boolean {
   switch (node.t) {
     case "tag":
       return row.tags.some((t) => t === node.tag || t.startsWith(node.tag + "/"));
     case "folder":
       return node.folder === "" || row.folder === node.folder || row.folder.startsWith(node.folder + "/");
-    case "link": {
-      if (node.dir === "out") {
-        const key = node.target.replace(/\.md$/i, "").toLowerCase();
-        return row.linkKeys.includes(key) || row.linkKeys.includes(key.split("/").pop() ?? key);
-      }
+    case "link":
+      if (node.dir === "out") return outgoingByTarget.get(node.target)?.has(row.path) ?? false;
       // incoming: this row links TO the target — per-target set of source paths
       return incomingByTarget.get(node.target)?.has(row.path) ?? false;
-    }
     case "and":
-      return matchesFrom(node.l, row, incomingByTarget) && matchesFrom(node.r, row, incomingByTarget);
+      return (
+        matchesFrom(node.l, row, incomingByTarget, outgoingByTarget) &&
+        matchesFrom(node.r, row, incomingByTarget, outgoingByTarget)
+      );
     case "or":
-      return matchesFrom(node.l, row, incomingByTarget) || matchesFrom(node.r, row, incomingByTarget);
+      return (
+        matchesFrom(node.l, row, incomingByTarget, outgoingByTarget) ||
+        matchesFrom(node.r, row, incomingByTarget, outgoingByTarget)
+      );
     case "not":
-      return !matchesFrom(node.e, row, incomingByTarget);
+      return !matchesFrom(node.e, row, incomingByTarget, outgoingByTarget);
   }
 }
 
@@ -1292,6 +1299,8 @@ export interface RunQueryOpts {
   tasksOf: (path: string) => Task[];
   /** For incoming-link FROM: given a target, the set of note paths linking to it. */
   incomingTo?: (target: string) => Set<string>;
+  /** For outgoing([[target]]) FROM: the set of note paths `target` links to. */
+  outgoingFrom?: (target: string) => Set<string>;
   inlinksOf?: (path: string) => LinkVal[];
   outlinksOf?: (path: string) => LinkVal[];
   aliasesOf?: (path: string) => string[];
@@ -1339,15 +1348,23 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
   };
   if (q.error) return result;
 
-  // 1. FROM → candidate rows. Incoming-link membership is kept PER TARGET so
-  // `FROM [[A]] and [[B]]` means "links to A AND to B", not "to A or B".
+  // 1. FROM → candidate rows. Incoming-link and outgoing-link memberships
+  // are keyed PER TARGET so boolean combinations work independently.
   const incomingByTarget = new Map<string, Set<string>>();
+  const outgoingByTarget = new Map<string, Set<string>>();
   if (q.from) {
-    for (const t of collectIncomingTargets(q.from)) {
+    for (const t of collectLinkTargets(q.from, "in")) {
       if (!incomingByTarget.has(t)) incomingByTarget.set(t, opts.incomingTo?.(t) ?? new Set());
     }
+    for (const t of collectLinkTargets(q.from, "out")) {
+      if (!outgoingByTarget.has(t)) {
+        outgoingByTarget.set(t, opts.outgoingFrom ? opts.outgoingFrom(t) : fallbackOutgoing(t, opts.rows));
+      }
+    }
   }
-  const candidates = q.from ? opts.rows.filter((r) => matchesFrom(q.from!, r, incomingByTarget)) : opts.rows.slice();
+  const candidates = q.from
+    ? opts.rows.filter((r) => matchesFrom(q.from!, r, incomingByTarget, outgoingByTarget))
+    : opts.rows.slice();
 
   // TASK: collect tasks (respecting FROM + WHERE + SORT over the tasks).
   if (q.kind === "TASK") {
@@ -1510,16 +1527,32 @@ function taskVars(t: Task): Map<string, Val> {
   return m;
 }
 
-function collectIncomingTargets(node: FromNode): string[] {
+function collectLinkTargets(node: FromNode, dir: "in" | "out"): string[] {
   const out: string[] = [];
   const walk = (n: FromNode) => {
-    if (n.t === "link" && n.dir === "in") out.push(n.target);
+    if (n.t === "link" && n.dir === dir) out.push(n.target);
     else if (n.t === "and" || n.t === "or") {
       walk(n.l);
       walk(n.r);
     } else if (n.t === "not") walk(n.e);
   };
   walk(node);
+  return out;
+}
+
+function fallbackOutgoing(target: string, rows: BaseRow[]): Set<string> {
+  const tLow = target.toLowerCase();
+  const tKey = target.replace(/\.md$/i, "").toLowerCase();
+  const src =
+    rows.find((r) => r.path.toLowerCase() === tLow) ??
+    rows.find((r) => r.path.replace(/\.md$/i, "").toLowerCase() === tKey) ??
+    rows.find((r) => r.basename.toLowerCase() === tKey);
+  const out = new Set<string>();
+  if (!src) return out;
+  for (const r of rows) {
+    const noExt = r.path.replace(/\.md$/i, "").toLowerCase();
+    if (src.linkKeys.includes(noExt) || src.linkKeys.includes(r.basename.toLowerCase())) out.add(r.path);
+  }
   return out;
 }
 
