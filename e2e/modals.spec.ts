@@ -274,3 +274,42 @@ test("focus goes to the note, not the page, when the last tab of a panel closes 
     expect(await onPage()).toBe(false);
   }
 });
+
+test("vault switcher exposes listbox/option roles, updates aria-activedescendant, and avoids nested buttons", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "basalt.recentVaults",
+      JSON.stringify([
+        { path: "/mock/vault", name: "vault", ts: Date.now() },
+        { path: "/mock/other", name: "other", ts: Date.now() - 1000 },
+        { path: "/mock/third", name: "third", ts: Date.now() - 2000 },
+      ]),
+    );
+  });
+  await page.goto("/app-harness.html");
+  await expect(page.locator(".sidebar")).toBeVisible();
+  await page.getByRole("button", { name: "Vault…" }).click();
+
+  const list = page.locator(".vault-list");
+  await expect(list).toHaveAttribute("role", "listbox");
+  await expect(list).toBeFocused();
+  const items = page.locator(".vault-item");
+  await expect(items).toHaveCount(3);
+  for (let i = 0; i < 3; i++) {
+    await expect(items.nth(i)).toHaveAttribute("role", "option");
+    expect(await items.nth(i).locator("button, a, input, [tabindex='0']").count()).toBe(0);
+  }
+
+  await expect(items.nth(0)).toHaveAttribute("aria-selected", "true");
+  await expect(list).toHaveAttribute("aria-activedescendant", (await items.nth(0).getAttribute("id"))!);
+
+  await page.keyboard.press("ArrowDown");
+  await expect(items.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(items.nth(0)).toHaveAttribute("aria-selected", "false");
+  await expect(list).toHaveAttribute("aria-activedescendant", (await items.nth(1).getAttribute("id"))!);
+
+  await page.keyboard.press("End");
+  await expect(items.nth(2)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Home");
+  await expect(items.nth(0)).toHaveAttribute("aria-selected", "true");
+});

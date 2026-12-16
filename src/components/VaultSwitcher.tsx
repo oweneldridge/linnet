@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { pointerMoved } from "../lib/pointerMoved";
 import { Modal } from "./Modal";
 
@@ -44,23 +44,39 @@ export function VaultSwitcher({
   const [sel, setSel] = useState(0);
   const now = useRef(Date.now()).current;
   const listRef = useRef<HTMLDivElement | null>(null);
+  const listId = useId();
+  const optId = (i: number) => `${listId}-opt-${i}`;
+  const active = recents.length ? Math.min(Math.max(0, sel), recents.length - 1) : -1;
+
+  useEffect(() => {
+    listRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>(".vault-item.sel")?.scrollIntoView({ block: "nearest" });
-  }, [sel]);
+  }, [active]);
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       onClose();
-    } else if (e.key === "ArrowDown") {
+      return;
+    }
+    if (e.target !== listRef.current || recents.length === 0) return;
+    if (e.key === "ArrowDown") {
       e.preventDefault();
       setSel((s) => Math.min(recents.length - 1, s + 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSel((s) => Math.max(0, s - 1));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setSel(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setSel(recents.length - 1);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const r = recents[sel];
+      const r = recents[active];
       if (!r) return;
       if (e.metaKey || e.ctrlKey) onOpenNewWindow(r.path);
       else onOpen(r.path);
@@ -73,16 +89,25 @@ export function VaultSwitcher({
         className="vault-switcher"
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={onKey}
-        tabIndex={-1}
-        ref={(el) => el?.focus()}
       >
         <div className="vault-switcher-title">Switch vault</div>
-        <div className="vault-list" ref={listRef}>
+        <div
+          className="vault-list"
+          ref={listRef}
+          id={listId}
+          role="listbox"
+          aria-label="Recent vaults"
+          tabIndex={0}
+          aria-activedescendant={active >= 0 ? optId(active) : undefined}
+        >
           {recents.length === 0 && <div className="vault-empty">No recent vaults yet.</div>}
           {recents.map((r, i) => (
             <div
               key={r.path}
-              className={`vault-item${i === sel ? " sel" : ""}${r.path === currentVault ? " current" : ""}`}
+              id={optId(i)}
+              role="option"
+              aria-selected={i === active}
+              className={`vault-item${i === active ? " sel" : ""}${r.path === currentVault ? " current" : ""}`}
               onMouseMove={(e) => {
                 if (pointerMoved(e)) setSel(i);
               }}
@@ -96,16 +121,17 @@ export function VaultSwitcher({
               </div>
               <div className="vault-item-meta">
                 {r.path === currentVault ? <span className="vault-badge">open here</span> : ago(r.ts, now)}
-                <button
+                <span
                   className="vault-newwin"
-                  title="Open in a new window" aria-label="Open in a new window"
+                  aria-hidden="true"
+                  title="Open in a new window"
                   onClick={(e) => {
                     e.stopPropagation();
                     onOpenNewWindow(r.path);
                   }}
                 >
                   ⧉
-                </button>
+                </span>
               </div>
             </div>
           ))}
@@ -114,6 +140,11 @@ export function VaultSwitcher({
           <button className="link-btn" onClick={onPickFolder}>
             Open folder…
           </button>
+          {active >= 0 && recents[active] && (
+            <button className="link-btn" onClick={() => onOpenNewWindow(recents[active].path)}>
+              Open in new window
+            </button>
+          )}
           <button className="link-btn" onClick={() => onOpenNewWindow()}>
             New window
           </button>
