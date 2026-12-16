@@ -1048,3 +1048,26 @@ test.describe("undo and redo", () => {
     });
   }
 });
+
+test("an unreadable canvas opens read-only with a notice and never overwrites the file", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __mockExtraFiles?: Record<string, string>; __canvasWrites: number };
+    w.__mockExtraFiles = { "Broken.canvas": '{"nodes": [unclosed' };
+    w.__canvasWrites = 0;
+    const prev = (window as unknown as { __mockHook?: (cmd: string, a: Record<string, unknown>) => unknown }).__mockHook;
+    (window as unknown as { __mockHook: (cmd: string, a: Record<string, unknown>) => unknown }).__mockHook = (cmd, a) => {
+      if (cmd === "write_canvas") w.__canvasWrites++;
+      return prev?.(cmd, a);
+    };
+  });
+  await page.reload();
+  await page.locator(".tree-row.attachment", { hasText: "Broken" }).click();
+  const alert = page.locator('.canvas-error[role="alert"]');
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText("valid JSON Canvas");
+  await expect(page.locator('button[title="Add a card"]')).toHaveCount(0);
+  await alert.dblclick();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(700);
+  expect(await page.evaluate(() => (window as unknown as { __canvasWrites: number }).__canvasWrites)).toBe(0);
+});

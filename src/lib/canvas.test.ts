@@ -131,6 +131,10 @@ describe("parseCanvas", () => {
 
   it("is tolerant: never throws; models valid entries, preserves the rest", () => {
     expect(parseCanvas("not json")).toBeNull();
+    expect(parseCanvas("[]")).toBeNull();
+    expect(parseCanvas('"text"')).toBeNull();
+    expect(parseCanvas("null")).toBeNull();
+    expect(parseCanvas('{"nodes":"bad"}')).toBeNull();
     expect(parseCanvas("{}")).toMatchObject({ nodes: [], edges: [] });
     const c = parseCanvas(
       JSON.stringify({

@@ -228,8 +228,9 @@ export function parseCanvas(json: string): CanvasData | null {
   } catch {
     return null;
   }
-  if (!data || typeof data !== "object") return null;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
   const d = data as { nodes?: unknown; edges?: unknown };
+  if (d.nodes !== undefined && !Array.isArray(d.nodes)) return null;
 
   const nodes: CanvasNode[] = [];
   const passNodes: unknown[] = [];

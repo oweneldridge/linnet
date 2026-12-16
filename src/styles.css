@@ -779,6 +779,16 @@ button.primary:hover {
   color: var(--text-faint);
   cursor: default;
 }
+.canvas-view.canvas-error {
+  flex-direction: column;
+  gap: 6px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text);
+}
+.canvas-view.canvas-error p {
+  margin: 0;
+}
 .canvas-world {
   position: absolute;
   top: 0;

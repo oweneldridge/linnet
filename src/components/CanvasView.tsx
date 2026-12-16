@@ -86,8 +86,10 @@ function openCardLink(e: React.MouseEvent, onOpenUrl: (url: string) => void): vo
 }
 
 export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange, path }: Props) {
-  const editable = !!onChange;
-  const parsed = useMemo(() => parseCanvas(doc) ?? { nodes: [], edges: [] }, [doc]);
+  const rawParsed = useMemo(() => (doc.trim() === "" ? { nodes: [], edges: [] } : parseCanvas(doc)), [doc]);
+  const invalid = rawParsed === null;
+  const editable = !!onChange && !invalid;
+  const parsed = useMemo(() => rawParsed ?? { nodes: [], edges: [] }, [rawParsed]);
   const [data, setData] = useState<CanvasData>(parsed);
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -150,13 +152,14 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
   // Show `next` and save it as JSON through the parent.
   const commit = useCallback(
     (next: CanvasData, json: string) => {
+      if (invalid) return;
       setData(next);
       shown.current = next;
       shownJson.current = json;
       lastEmitted.current = json;
       onChange?.(json);
     },
-    [onChange],
+    [invalid, onChange],
   );
 
   // An edit: one undo step, unless it changed nothing.
@@ -669,6 +672,15 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
 
   const byId = useMemo(() => new Map(data.nodes.map((n) => [n.id, n])), [data]);
   const b = canvasBounds(data.nodes);
+
+  if (invalid) {
+    return (
+      <div className="canvas-view canvas-empty canvas-error" data-path={path} role="alert">
+        <p>Can&apos;t read this canvas: the file isn&apos;t valid JSON Canvas.</p>
+        <p>Editing is turned off so the file won&apos;t be overwritten.</p>
+      </div>
+    );
+  }
 
   if (data.nodes.length === 0 && !editable) {
     return <div className="canvas-view canvas-empty" data-path={path}>Empty canvas</div>;
