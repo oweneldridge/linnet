@@ -359,6 +359,54 @@ describe("review fixes (DoS + correctness)", () => {
     expect(ev('contains(xs, "apple")', c)).toBe(false);
     expect(ev('icontains(xs, "apple")', c)).toBe(true);
   });
+
+  it("supports file.inlinks, file.outlinks, and file.aliases via callbacks and fallbacks", () => {
+    const qa = row({ path: "QA.md", basename: "QA", properties: { aliases: ["qa-alias", "qa-2"] } });
+    const qb = row({ path: "QB.md", basename: "QB", backlinks: () => ["QA.md"] });
+    const qc = row({ path: "QC.md", basename: "QC", properties: { alias: "single-a, single-b" } });
+    const withCallbacks = runQuery(
+      parseQuery("TABLE length(file.inlinks) AS In, length(file.outlinks) AS Out, file.aliases AS Al SORT file.name ASC"),
+      {
+        rows: [qa, qb, qc],
+        selfPath: "QA.md",
+        tasksOf: () => [],
+        inlinksOf: (p) =>
+          p === "QB.md"
+            ? [new LinkVal("QA.md", "QA")]
+            : p === "QC.md"
+              ? [new LinkVal("QA.md", "QA"), new LinkVal("QB.md", "QB")]
+              : [],
+        outlinksOf: (p) =>
+          p === "QA.md"
+            ? [new LinkVal("QB.md", "QB"), new LinkVal("QC.md", "QC")]
+            : p === "QB.md"
+              ? [new LinkVal("QC.md", "QC")]
+              : [],
+        aliasesOf: (p) => (p === "QA.md" ? ["qa-alias", "qa-2"] : []),
+      },
+    );
+    expect(withCallbacks.rows.map((r) => [r.row.basename, ...r.cells])).toEqual([
+      ["QA", 0, 2, ["qa-alias", "qa-2"]],
+      ["QB", 1, 1, []],
+      ["QC", 2, 0, []],
+    ]);
+
+    const whereInlinks = runQuery(parseQuery("LIST WHERE length(file.inlinks) > 0"), {
+      rows: [qa, qb, qc],
+      selfPath: "QA.md",
+      tasksOf: () => [],
+    });
+    expect(whereInlinks.rows.map((r) => r.row.basename)).toEqual(["QB"]);
+
+    const containsOut = runQuery(parseQuery("LIST WHERE contains(file.outlinks, [[QC]])"), {
+      rows: [qa, qb, qc],
+      selfPath: "QA.md",
+      tasksOf: () => [],
+      outlinksOf: (p) => (p === "QA.md" ? [new LinkVal("QC.md", "QC")] : []),
+    });
+    expect(containsOut.rows.map((r) => r.row.basename)).toEqual(["QA"]);
+    expect(evalQueryExpr("file.aliases", ctx(qc))).toEqual(["single-a", "single-b"]);
+  });
 });
 
 describe("extractTasks", () => {

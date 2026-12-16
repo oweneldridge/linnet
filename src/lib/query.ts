@@ -696,6 +696,9 @@ export interface QueryCtx {
   /** The note the query BLOCK lives in (for `this`). */
   self: BaseRow;
   tasksOf: (path: string) => Task[];
+  inlinksOf?: (path: string) => LinkVal[];
+  outlinksOf?: (path: string) => LinkVal[];
+  aliasesOf?: (path: string) => string[];
   /** FLATTEN/GROUP scoped variables. */
   vars?: Map<string, Val>;
   steps?: { n: number };
@@ -762,6 +765,22 @@ function fileField(row: BaseRow, name: string, ctx: QueryCtx): Val {
       return row.tags.map((t) => "#" + t);
     case "tasks":
       return ctx.tasksOf(row.path).map(taskToVal);
+    case "inlinks":
+      if (ctx.inlinksOf) return ctx.inlinksOf(row.path);
+      return row.backlinks
+        ? row.backlinks().map((p) => new LinkVal(p, p.split("/").pop()?.replace(/\.md$/i, "") ?? p))
+        : [];
+    case "outlinks":
+      return ctx.outlinksOf ? ctx.outlinksOf(row.path) : [];
+    case "aliases": {
+      if (ctx.aliasesOf) return ctx.aliasesOf(row.path);
+      const raw = fmField(row.properties, "aliases") ?? fmField(row.properties, "alias");
+      if (Array.isArray(raw)) return raw.map((x) => valText(x)).filter(Boolean);
+      if (typeof raw === "string" && raw.trim()) {
+        return raw.split(",").map((s) => s.trim()).filter(Boolean);
+      }
+      return [];
+    }
     case "starred":
       return false;
     default:
@@ -1273,6 +1292,9 @@ export interface RunQueryOpts {
   tasksOf: (path: string) => Task[];
   /** For incoming-link FROM: given a target, the set of note paths linking to it. */
   incomingTo?: (target: string) => Set<string>;
+  inlinksOf?: (path: string) => LinkVal[];
+  outlinksOf?: (path: string) => LinkVal[];
+  aliasesOf?: (path: string) => string[];
 }
 
 const ID_HEADER = "File";
@@ -1286,6 +1308,22 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
       seen.add(m);
       errors.push(m);
     }
+  };
+  const cached = <V,>(fn: ((path: string) => V) | undefined): ((path: string) => V) | undefined => {
+    if (!fn) return undefined;
+    const m = new Map<string, V>();
+    return (p: string) => {
+      if (m.has(p)) return m.get(p)!;
+      const v = fn(p);
+      m.set(p, v);
+      return v;
+    };
+  };
+  const memoOpts: RunQueryOpts = {
+    ...opts,
+    inlinksOf: cached(opts.inlinksOf),
+    outlinksOf: cached(opts.outlinksOf),
+    aliasesOf: cached(opts.aliasesOf),
   };
   const self = opts.rows.find((r) => r.path === opts.selfPath) ?? emptyRow(opts.selfPath);
 
@@ -1317,7 +1355,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
     for (const row of candidates) {
       for (const t of opts.tasksOf(row.path)) {
         if (q.where) {
-          const ctx = mkCtx(row, self, opts, report, taskVars(t));
+          const ctx = mkCtx(row, self, memoOpts, report, taskVars(t));
           if (!valTruthy(evalQueryExpr(q.where, ctx))) continue;
         }
         tasks.push(t);
@@ -1328,7 +1366,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
       const keyed = tasks.map((t) => ({
         t,
         keys: q.sort.map((s) =>
-          evalQueryExpr(s.expr, mkCtx(rowByPath.get(t.path) ?? self, self, opts, report, taskVars(t))),
+          evalQueryExpr(s.expr, mkCtx(rowByPath.get(t.path) ?? self, self, memoOpts, report, taskVars(t))),
         ),
       }));
       keyed.sort((a, b) => sortCompare(a.keys, b.keys, q.sort));
@@ -1352,7 +1390,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
   outer: for (const fl of q.flatten) {
     const next: Work[] = [];
     for (const w of work) {
-      const ctx = mkCtx(w.row, self, opts, report, w.vars);
+      const ctx = mkCtx(w.row, self, memoOpts, report, w.vars);
       const v = evalQueryExpr(fl.expr, ctx);
       const items = Array.isArray(v) ? v : [v];
       for (const it of items) {
@@ -1370,7 +1408,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
   }
   if (truncatedFlatten) report(`FLATTEN produced too many rows; showing the first ${MAX_WORK_ROWS}`);
   if (q.where) {
-    work = work.filter((w) => valTruthy(evalQueryExpr(q.where!, mkCtx(w.row, self, opts, report, w.vars))));
+    work = work.filter((w) => valTruthy(evalQueryExpr(q.where!, mkCtx(w.row, self, memoOpts, report, w.vars))));
   }
   result.total = work.length;
 
@@ -1378,7 +1416,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
   if (q.sort.length) {
     const keyed = work.map((w) => ({
       w,
-      keys: q.sort.map((s) => evalQueryExpr(s.expr, mkCtx(w.row, self, opts, report, w.vars))),
+      keys: q.sort.map((s) => evalQueryExpr(s.expr, mkCtx(w.row, self, memoOpts, report, w.vars))),
     }));
     keyed.sort((a, b) => sortCompare(a.keys, b.keys, q.sort));
     work = keyed.map((k) => k.w);
@@ -1389,7 +1427,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
 
   // 5. Build output rows (cells for TABLE, list value for LIST).
   const out: QueryResultRow[] = work.map((w) => {
-    const ctx = mkCtx(w.row, self, opts, report, w.vars);
+    const ctx = mkCtx(w.row, self, memoOpts, report, w.vars);
     if (q.kind === "TABLE") {
       return { row: w.row, cells: q.columns.map((c) => evalQueryExpr(c.expr, ctx)) };
     }
@@ -1407,7 +1445,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
   if (q.groupBy) {
     const buckets = new Map<string, QueryGroup>();
     work.forEach((w, i) => {
-      const key = evalQueryExpr(q.groupBy!, mkCtx(w.row, self, opts, report, w.vars));
+      const key = evalQueryExpr(q.groupBy!, mkCtx(w.row, self, memoOpts, report, w.vars));
       const label = valText(key);
       let g = buckets.get(label);
       if (!g) {
@@ -1449,7 +1487,18 @@ function mkCtx(
   report: (m: string) => void,
   vars: Map<string, Val>,
 ): QueryCtx {
-  return { row, self, tasksOf: opts.tasksOf, vars, steps: { n: 0 }, alloc: { n: 0 }, errors: report };
+  return {
+    row,
+    self,
+    tasksOf: opts.tasksOf,
+    inlinksOf: opts.inlinksOf,
+    outlinksOf: opts.outlinksOf,
+    aliasesOf: opts.aliasesOf,
+    vars,
+    steps: { n: 0 },
+    alloc: { n: 0 },
+    errors: report,
+  };
 }
 
 function taskVars(t: Task): Map<string, Val> {

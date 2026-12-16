@@ -60,7 +60,7 @@ import { loadBindings, saveBindings, matchChord, type Bindings } from "./lib/hot
 import { parseObsidianImport, type ObsidianImportResult } from "./lib/obsidianImport";
 import { resolveThemePalettes, applyThemePalette, type ThemePalette } from "./lib/obsidianTheme";
 import { noteRow, tasksForNote } from "./lib/vaultRows";
-import { parseQuery, runQuery, type Task } from "./lib/query";
+import { LinkVal, parseQuery, runQuery, type Task } from "./lib/query";
 import { applyTemplate, type TemplateCtx } from "./lib/templates";
 import { mergeTemplateProps, splitTemplate } from "./lib/frontmatter";
 import { parseProperties } from "./lib/bases";
@@ -4178,6 +4178,8 @@ export default function App() {
         const v = structureVersionRef.current;
         const rows = notesRef.current.map((n) => noteRow(n, v, tagsOf, linkKeysOf));
         const absToRel = new Map(notesRef.current.map((n) => [n.path, n.rel]));
+        const relToAbs = new Map(notesRef.current.map((n) => [n.rel, n.path]));
+        const absToNote = new Map(notesRef.current.map((n) => [n.path, n]));
         return runQuery(parseQuery(source), {
           rows,
           selfPath,
@@ -4195,6 +4197,38 @@ export default function App() {
               }
             }
             return set;
+          },
+          inlinksOf: (rel) => {
+            const abs = relToAbs.get(rel);
+            if (!abs) return [];
+            const out: LinkVal[] = [];
+            const seen = new Set<string>();
+            for (const b of index.current.backlinksFor(abs)) {
+              if (seen.has(b.path)) continue;
+              seen.add(b.path);
+              const n = absToNote.get(b.path);
+              if (n) out.push(new LinkVal(n.rel, n.name));
+            }
+            return out;
+          },
+          outlinksOf: (rel) => {
+            const abs = relToAbs.get(rel);
+            if (!abs) return [];
+            const { resolved, unresolved } = index.current.outgoingLinksFor(abs);
+            const out: LinkVal[] = [];
+            for (const r of resolved) {
+              const n = absToNote.get(r.path);
+              out.push(n ? new LinkVal(n.rel, n.name) : new LinkVal(r.path, r.name));
+            }
+            for (const u of unresolved) {
+              const att = resolveAttachment(attachmentsRef.current, u, rel);
+              out.push(att ? new LinkVal(att.rel, att.name) : new LinkVal(u, u));
+            }
+            return out;
+          },
+          aliasesOf: (rel) => {
+            const abs = relToAbs.get(rel);
+            return abs ? index.current.aliasesOf(abs) : [];
           },
         });
       },
