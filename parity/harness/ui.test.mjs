@@ -659,3 +659,35 @@ else if (args[1] === "command") process.stdout.write("Executed: " + kv.id + "\\n
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("UI driver normalises NFD note paths to NFC for CLI open and explorer matching", async () => {
+  const nfd = "e\u0301te\u0301.md";
+  const nfc = "\u00e9t\u00e9.md";
+  assert.equal(uiTest.samePath(nfc, nfd), true);
+  assert.equal(uiTest.samePath("\u00e9t\u00e9.png", "e\u0301te\u0301.PNG"), true);
+  assert.equal(uiTest.samePath("autre.md", nfd), false);
+
+  const dir = tmp();
+  const cliLog = join(dir, "cli.log");
+  const bin = join(dir, "obsidian");
+  writeFileSync(bin, `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(cliLog)}, JSON.stringify(args) + "\\n");
+const kv = Object.fromEntries(args.slice(2).map((a) => { const i = a.indexOf("="); return i < 0 ? [a, true] : [a.slice(0, i), a.slice(i + 1)]; }));
+if (args[1] === "open") process.stdout.write("Opened: " + kv.path + "\\n");
+else if (args[1] === "command") process.stdout.write("Executed: " + kv.id + "\\n");
+`, { mode: 0o755 });
+  process.env.PARITY_OBSIDIAN_CLI = bin;
+  try {
+    await uiTest.hooks.steps.command({ do: "command", path: nfd, id: "editor:focus", name: "Focus" }, "v");
+    const cliCalls = readFileSync(cliLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(cliCalls, [
+      ["vault=v", "open", `path=${nfc}`],
+      ["vault=v", "command", "id=editor:focus"],
+    ]);
+  } finally {
+    delete process.env.PARITY_OBSIDIAN_CLI;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

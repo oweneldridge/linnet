@@ -20,7 +20,7 @@ import {
   Skip,
   validateCase,
 } from "./lib.mjs";
-import { _test as cliTest, parse } from "./drivers/cli.mjs";
+import { _test as cliTest, cliPath, parse, sameFileList } from "./drivers/cli.mjs";
 import { describe as say } from "./drivers/manual.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "parity-harness-"));
@@ -557,4 +557,29 @@ test("the manual checklist says what to do with each step", () => {
   assert.match(say({ do: "select-files", paths: ["A.md", "F/B.md"] }), /file explorer, select "A\.md", "F\/B\.md" \(Option-click/);
   assert.match(say({ do: "observe", name: "bar", what: "status-bar" }), /status bar items currently shown/);
   assert.match(say({ do: "observe", name: "bar", what: "status-bar", path: "A.md" }), /status bar items shown for "A\.md"/);
+});
+
+test("CLI file comparison and probes normalise NFD disk paths to NFC", () => {
+  const nfd = "e\u0301te\u0301.md";
+  const nfc = "\u00e9t\u00e9.md";
+  assert.equal(cliPath(nfd), nfc);
+  assert.equal(sameFileList(["Src.md", nfd], parse.files(`Src.md\n${nfc}\n`)), true);
+  assert.equal(sameFileList(["Src.md", nfd], parse.files("Src.md\n")), false);
+
+  const calls = [];
+  const stub = (vault, command, args, flags = []) => {
+    calls.push([vault, command, args, flags]);
+    if (command === "wordcount") return "1\n";
+    if (command === "backlinks") return '[{"file":"Src.md","count":"1"}]';
+    if (command === "outline") return '[{"level":1,"heading":"H"}]';
+    if (command === "tags") return '[{"tag":"#t","count":"1"}]';
+    throw new Error(`unexpected ${command}`);
+  };
+  assert.deepEqual(cliTest.probe(stub, "fx", { what: "words", path: nfd }), { words: 1, characters: 1 });
+  assert.deepEqual(cliTest.probe(stub, "fx", { what: "backlinks", path: nfd }), [["Src.md", 1]]);
+  assert.deepEqual(cliTest.probe(stub, "fx", { what: "outline", path: nfd }), [[0, "H"]]);
+  assert.deepEqual(cliTest.probe(stub, "fx", { what: "tags", path: nfd }), [["#t", 1]]);
+  for (const [, cmd, args] of calls) {
+    assert.equal(args.path, nfc, `${cmd} should pass NFC path`);
+  }
 });

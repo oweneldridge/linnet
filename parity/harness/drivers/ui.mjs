@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cli, expect, FIXTURE, probes as cliProbes, reload, runCase, steady, fixtureHash, steps as cliSteps, version, write } from "./cli.mjs";
+import { cli, cliPath, expect, FIXTURE, probes as cliProbes, reload, runCase, steady, fixtureHash, steps as cliSteps, version, write } from "./cli.mjs";
 import { Skip } from "../lib.mjs";
 
 export { version };
@@ -346,6 +346,11 @@ function readingViewText() {
   return joinRuns(runs);
 }
 
+const openNote = (vault, path) => {
+  const p = cliPath(path);
+  expect(cli(vault, "open", { path: p }), `Opened: ${p}`);
+};
+
 const noteText = (path) => readFileSync(join(FIXTURE, path), "utf8").replace(/\r\n/g, "\n");
 
 function offsetOf(text, at) {
@@ -361,7 +366,7 @@ function offsetOf(text, at) {
  * with the file: a caret that isn't there skips the case, not a wrong golden.
  */
 async function place(vault, path, at) {
-  expect(cli(vault, "open", { path }), `Opened: ${path}`);
+  openNote(vault, path);
   // Safe to lose its answer: the caret check below would catch a focus that didn't move.
   await write(() => cli(vault, "command", { id: "editor:focus" }), () => true, (out) => expect(out, "Executed: editor:focus"));
   await sleep(300);
@@ -505,7 +510,11 @@ async function select(vault, path, step) {
   if (gotAll !== wantAll) throw new Skip(`couldn't select ${ranges.length} ranges in ${path}: ${gotAll.length} characters selected, expected ${wantAll.length}`);
 }
 
-const samePath = (axPath, targetPath) => axPath === targetPath || axPath === targetPath.replace(/(\.[^.]+)$/, (ext) => ext.toLowerCase());
+const samePath = (axPath, targetPath) => {
+  const a = cliPath(axPath);
+  const t = cliPath(targetPath);
+  return a === t || a === t.replace(/(\.[^.]+)$/, (ext) => ext.toLowerCase());
+};
 
 /** Reveals folders if needed and selects one or more files in the explorer via guarded clicks. */
 async function selectFiles(vault, paths) {
@@ -523,7 +532,7 @@ async function selectFiles(vault, paths) {
     for (let i = 0; i < parts.length; i++) ancestors.add(parts.slice(0, i + 1).join("/"));
   }
   for (const folder of [...ancestors].sort((a, b) => a.split("/").length - b.split("/").length)) {
-    const item = readExplorer().find((x) => x.kind === "folder" && x.path === folder);
+    const item = readExplorer().find((x) => x.kind === "folder" && cliPath(x.path) === cliPath(folder));
     if (!item || item.w <= 0 || item.h <= 0) throw new Skip(`folder ${folder} isn't visible in the file explorer`);
     if (item.collapsed) {
       mouse("click", item.x + item.w / 2, item.y + item.h / 2);
@@ -652,7 +661,7 @@ const hooks = {
       press(s.plain ? "Mod-Shift-v" : "Mod-v");
     },
     async command(s, vault) {
-      if (s.path) expect(cli(vault, "open", { path: s.path }), `Opened: ${s.path}`);
+      if (s.path) openNote(vault, s.path);
       if (s.id) expect(cli(vault, "command", { id: s.id }), `Executed: ${s.id}`);
       else await paletteCommand(s.name);
     },
@@ -663,7 +672,7 @@ const hooks = {
   probes: {
     async "reading-text"(s, vault) {
       await steady(fixtureHash, { hold: 1000 });
-      expect(cli(vault, "open", { path: s.path }), `Opened: ${s.path}`);
+      openNote(vault, s.path);
       await setReading(vault, true);
       await sleep(500);
       try {
@@ -676,7 +685,7 @@ const hooks = {
     async "status-bar"(s, vault, { settle = steady, hash = fixtureHash, hold = 600, wait = sleep } = {}) {
       if (s.path) {
         await settle(hash, { hold: 1000 });
-        expect(cli(vault, "open", { path: s.path }), `Opened: ${s.path}`);
+        openNote(vault, s.path);
         if (/\.md$/i.test(s.path)) {
           await write(() => cli(vault, "command", { id: "editor:focus" }), () => true, (out) => expect(out, "Executed: editor:focus"));
           await wait(150);
@@ -711,4 +720,4 @@ export function close() {
   }
 }
 
-export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, scan, endCheck, closeDialogs, answer, clickButton, listButtons, selectKeys, primaryRangeIndex, rangeCoords, saveClipboard, hooks, haltedNow: () => halted, reset: () => void (halted = null) };
+export const _test = { joinRuns, press, type, parseChord, isGuarded, frontCheck, script, GUARD, readScan, scan, endCheck, closeDialogs, answer, clickButton, listButtons, selectKeys, primaryRangeIndex, rangeCoords, samePath, saveClipboard, hooks, haltedNow: () => halted, reset: () => void (halted = null) };
