@@ -306,3 +306,46 @@ test.describe("multi-line scalar properties on disk", () => {
     await expect.poll(() => vault.read("M.md")).toBe("---\nsum: new sum\ntitle: new title\nkeep: yes\n---\n# M\n\nbody\n");
   });
 });
+
+test.describe("keys typed while the next note is still reading", () => {
+  test.use({
+    vaultFiles: {
+      "Ann.md": "# Ann\n\nann body\n",
+      "Ben.md": "# Ben\n\nsee [[Ann]] here\n\nben body\n",
+    },
+  });
+
+  test("never land in the outgoing note across quick switcher or wikilink opens", async ({ page, vault }) => {
+    await openApp(page, vault);
+    await openNote(page, "Ben");
+    await page.locator(".pane:not(.dock) .cm-line", { hasText: "ben body" }).click();
+    await page.keyboard.press("End");
+
+    await page.route("**/api/invoke", async (route) => {
+      const body = route.request().postData() ?? "";
+      if (body.includes('"cmd":"read_note"') && body.includes("/Ann.md")) {
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      await route.continue().catch(() => {});
+    });
+
+    // Quick switcher open while Ann.md takes 300 ms to load.
+    await page.keyboard.press("ControlOrMeta+o");
+    await page.locator(".palette-input").first().fill("Ann");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(80);
+    await page.keyboard.type("QRSTUV", { delay: 120 });
+    await expect(page.locator(".pane:not(.dock) .tab.active .tab-name").first()).toHaveText("Ann");
+    await settle(page, 1200);
+    expect(vault.read("Ben.md")).toBe("# Ben\n\nsee [[Ann]] here\n\nben body\n");
+
+    // Wikilink click open while Ann.md takes 300 ms to load.
+    await openNote(page, "Ben");
+    await page.locator(".pane:not(.dock) .cm-wikilink", { hasText: "Ann" }).first().click();
+    await page.waitForTimeout(80);
+    await page.keyboard.type("WXYZ", { delay: 80 });
+    await expect(page.locator(".pane:not(.dock) .tab.active .tab-name").first()).toHaveText("Ann");
+    await settle(page, 1200);
+    expect(vault.read("Ben.md")).toBe("# Ben\n\nsee [[Ann]] here\n\nben body\n");
+  });
+});

@@ -988,6 +988,28 @@ export default function App() {
     }, retryDelay.current);
   }, []);
   const lastSave = useRef<Map<string, { seq: number; content: string }>>(new Map());
+  // Tracks in-flight async note opens/closes per pane so stale slow reads drop
+  // cleanly and the outgoing note goes inert until the target note is ready.
+  const openSeq = useRef<Map<string, number>>(new Map());
+  const [openingPanes, setOpeningPanes] = useState<Set<string>>(() => new Set());
+  const setPaneOpening = useCallback((id: string, busy: boolean) => {
+    const paneEl = document.querySelector(`.pane[data-pane="${CSS.escape(id)}"]`);
+    const bodyEl = paneEl?.querySelector<HTMLElement>(".pane-body") ?? null;
+    const titleEl = paneEl?.querySelector<HTMLElement>("input.inline-title") ?? null;
+    if (bodyEl) bodyEl.inert = busy;
+    if (titleEl) titleEl.inert = busy;
+    if (busy) {
+      const at = document.activeElement;
+      if (at instanceof HTMLElement && (bodyEl?.contains(at) || titleEl === at)) at.blur();
+    }
+    setOpeningPanes((prev) => {
+      if (prev.has(id) === busy) return prev;
+      const next = new Set(prev);
+      if (busy) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
   const loadVault = useCallback(async () => {
     let startSeq = saveSeq.current;
     let startGen = structGen.current;
@@ -1580,19 +1602,31 @@ export default function App() {
         setSaveError("Resolve the “Changed on disk” conflict (Reload or Keep mine) first");
         return;
       }
-      if (pane.active) await flushPath(pane.active);
-      let doc: string;
+      const seq = (openSeq.current.get(id) ?? 0) + 1;
+      openSeq.current.set(id, seq);
+      setPaneOpening(id, true);
+      let doc = "";
       try {
-        // Unsaved text another pane holds wins over disk (a failed or conflicted
-        // save would otherwise be overwritten by this pane's first keystroke).
-        doc = freshDoc(path, pending.current.get(path) ?? (await readToOpen(path)));
-      } catch (e) {
-        setSaveError(`Couldn't open note: ${e}`);
-        return;
+        if (pane.active) await flushPath(pane.active);
+        if (openSeq.current.get(id) !== seq) return;
+        try {
+          // Unsaved text another pane holds wins over disk (a failed or conflicted
+          // save would otherwise be overwritten by this pane's first keystroke).
+          doc = freshDoc(path, pending.current.get(path) ?? (await readToOpen(path)));
+        } catch (e) {
+          if (openSeq.current.get(id) === seq) setSaveError(`Couldn't open note: ${e}`);
+          return;
+        }
+        if (openSeq.current.get(id) !== seq) return;
+        const curPane = panesRef.current[id];
+        if (!curPane) return;
+        setPaneOpening(id, false);
+        setSaveError(null);
+        const tabs = curPane.tabs.includes(path) ? curPane.tabs : [...curPane.tabs, path];
+        patchPane(id, { tabs, active: path, doc, scrollToLine: line });
+      } finally {
+        if (openSeq.current.get(id) === seq) setPaneOpening(id, false);
       }
-      setSaveError(null);
-      const tabs = pane.tabs.includes(path) ? pane.tabs : [...pane.tabs, path];
-      patchPane(id, { tabs, active: path, doc, scrollToLine: line });
       // For an editable viewer (.canvas), record the loaded content as the disk
       // baseline: watcher echoes of it are suppressed, and flushCanvas compares
       // against it to refuse clobbering an external change (see flushCanvas).
@@ -1617,7 +1651,7 @@ export default function App() {
         }
       }
     },
-    [flushPath, focusPane, patchPane, rememberSelfWrite],
+    [flushPath, focusPane, patchPane, rememberSelfWrite, setPaneOpening],
   );
 
   // Restore the default three-region layout (file tree | editor | right dock) —
@@ -1712,42 +1746,58 @@ export default function App() {
         setSaveError("Resolve the “Changed on disk” conflict before closing this note");
         return;
       }
-      if (isActive) await flushPath(path);
-      const idx = pane.tabs.indexOf(path);
-      const tabs = pane.tabs.filter((p) => p !== path);
-      if (tabs.length === 0) {
-        // The last editor pane stays, empty (Obsidian keeps an empty tab), so
-        // closing notes never takes the editor area away or moves Cmd-W on to
-        // the side panels.
-        const lastEditor = !pane.dock && !Object.values(panesRef.current).some((p) => p.id !== id && !p.dock);
-        if (lastEditor) patchPane(id, { tabs: [], active: null, doc: "", scrollToLine: undefined });
-        else removePaneFromWorkspace(id);
-        return;
-      }
-      if (!isActive) {
-        patchPane(id, { tabs });
-        return;
-      }
-      const neighbor = tabs[idx] ?? tabs[idx - 1] ?? null;
-      let doc = "";
-      let active: string | null = neighbor;
-      if (neighbor && isViewPath(neighbor)) {
-        patchPane(id, { tabs, active, doc, scrollToLine: undefined }); // a panel, not a note to read
-        return;
-      }
-      if (neighbor) {
-        try {
-          doc = freshDoc(neighbor, pending.current.get(neighbor) ?? (await readToOpen(neighbor)));
-        } catch (e) {
-          // Never mount an editable editor on text we couldn't read: a keystroke
-          // would save it over the real note. Leave the tab for a retry.
-          active = null;
-          setSaveError(`Couldn't open note: ${e}`);
+      const seq = (openSeq.current.get(id) ?? 0) + 1;
+      openSeq.current.set(id, seq);
+      setPaneOpening(id, true);
+      try {
+        if (isActive) await flushPath(path);
+        if (openSeq.current.get(id) !== seq) return;
+        const curPane = panesRef.current[id];
+        if (!curPane) return;
+        const idx = curPane.tabs.indexOf(path);
+        const tabs = curPane.tabs.filter((p) => p !== path);
+        const nowActive = curPane.active === path;
+        if (tabs.length === 0) {
+          // The last editor pane stays, empty (Obsidian keeps an empty tab), so
+          // closing notes never takes the editor area away or moves Cmd-W on to
+          // the side panels.
+          const lastEditor = !curPane.dock && !Object.values(panesRef.current).some((p) => p.id !== id && !p.dock);
+          setPaneOpening(id, false);
+          if (lastEditor) patchPane(id, { tabs: [], active: null, doc: "", scrollToLine: undefined });
+          else removePaneFromWorkspace(id);
+          return;
         }
+        if (!nowActive) {
+          setPaneOpening(id, false);
+          patchPane(id, { tabs });
+          return;
+        }
+        const neighbor = tabs[idx] ?? tabs[idx - 1] ?? null;
+        let doc = "";
+        let active: string | null = neighbor;
+        if (neighbor && isViewPath(neighbor)) {
+          setPaneOpening(id, false);
+          patchPane(id, { tabs, active, doc, scrollToLine: undefined }); // a panel, not a note to read
+          return;
+        }
+        if (neighbor) {
+          try {
+            doc = freshDoc(neighbor, pending.current.get(neighbor) ?? (await readToOpen(neighbor)));
+          } catch (e) {
+            // Never mount an editable editor on text we couldn't read: a keystroke
+            // would save it over the real note. Leave the tab for a retry.
+            active = null;
+            if (openSeq.current.get(id) === seq) setSaveError(`Couldn't open note: ${e}`);
+          }
+        }
+        if (openSeq.current.get(id) !== seq) return;
+        setPaneOpening(id, false);
+        patchPane(id, { tabs, active, doc, scrollToLine: undefined });
+      } finally {
+        if (openSeq.current.get(id) === seq) setPaneOpening(id, false);
       }
-      patchPane(id, { tabs, active, doc, scrollToLine: undefined });
     },
-    [flushPath, patchPane, removePaneFromWorkspace],
+    [flushPath, patchPane, removePaneFromWorkspace, setPaneOpening],
   );
   const closeTab = useCallback(
     async (id: string, path: string) => {
@@ -2096,6 +2146,8 @@ export default function App() {
       setPanes({});
       setLayout(null);
       setFocusedId(null);
+      openSeq.current.clear();
+      setOpeningPanes(new Set());
       setConflicts(new Set());
       setUnsavedRecording(null);
       setSaving(false); // a save given up on at the switch answers to the vault that's gone
@@ -6121,7 +6173,7 @@ export default function App() {
             onDone={() => editorApiRef.current?.focus()}
           />
         )}
-        <div className="pane-body">
+        <div className="pane-body" inert={openingPanes.has(id) || undefined} aria-busy={openingPanes.has(id) || undefined}>
         {pane.stacked && pane.tabs.length > 0 ? (
           <StackedTabs
             tabs={pane.tabs.map((p) => ({ path: p, name: tabItemsFor([p])[0]?.name ?? p, rel: notes.find((n) => n.path === p)?.rel ?? "" }))}
