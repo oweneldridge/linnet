@@ -1,7 +1,7 @@
 // Assembles the CodeMirror 6 extension stack. New editor-wide features are
 // wired in here.
-import { Annotation, Compartment, EditorSelection, EditorState, Prec } from "@codemirror/state";
-import type { Extension } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField, Transaction } from "@codemirror/state";
+import type { ChangeDesc, Extension } from "@codemirror/state";
 import {
   EditorView,
   keymap,
@@ -17,6 +17,8 @@ import {
   indentMore,
   indentLess,
   insertTab,
+  isolateHistory,
+  undoDepth,
 } from "@codemirror/commands";
 import { indentOnInput, bracketMatching, indentUnit } from "@codemirror/language";
 import {
@@ -160,6 +162,80 @@ const pluginCompartment = new Compartment();
 // Spellcheck lives in its own compartment so it can be toggled without a remount.
 const spellcheckCompartment = new Compartment();
 // Vim keybindings in a compartment so the mode can be toggled live.
+const JOINABLE_USER_EVENT = /^(?:input\.type|delete)(?:$|\.)/;
+
+export interface HistorySpan {
+  from: number;
+  to: number;
+}
+
+export interface HistoryEditRanges {
+  all: HistorySpan[];
+  last: HistorySpan[];
+  prevTime: number;
+}
+
+function mapSpans(spans: HistorySpan[], changes: ChangeDesc): HistorySpan[] {
+  const mapped: HistorySpan[] = [];
+  for (const s of spans) {
+    const from = changes.mapPos(s.from, 1);
+    const to = changes.mapPos(s.to, -1);
+    if (from <= to) mapped.push({ from, to });
+  }
+  return mapped;
+}
+
+function mergeSpans(spans: HistorySpan[]): HistorySpan[] {
+  if (spans.length <= 1) return spans.slice();
+  const sorted = spans.slice().sort((a, b) => a.from - b.from || a.to - b.to);
+  const out: HistorySpan[] = [{ ...sorted[0] }];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = out[out.length - 1];
+    const cur = sorted[i];
+    if (cur.from <= prev.to) prev.to = Math.max(prev.to, cur.to);
+    else out.push({ ...cur });
+  }
+  return out;
+}
+
+/** Tracks document ranges touched by undo-history transactions (`all` across the
+ * stack, `last` in the top undo group) so programmatic link rewrites can stay out
+ * of undo elsewhere while still undoing cleanly over user-typed links. */
+export const historyEditRanges = StateField.define<HistoryEditRanges>({
+  create: () => ({ all: [], last: [], prevTime: 0 }),
+  update(val, tr) {
+    if (!tr.docChanged) {
+      return tr.selection && tr.isUserEvent("select") ? { ...val, prevTime: 0 } : val;
+    }
+    const all = mapSpans(val.all, tr.changes);
+    const last = mapSpans(val.last, tr.changes);
+    if (tr.annotation(Transaction.addToHistory) === false) {
+      return { all, last, prevTime: val.prevTime };
+    }
+    if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) {
+      return undoDepth(tr.state) === 0 ? { all: [], last: [], prevTime: 0 } : { all, last: [], prevTime: 0 };
+    }
+    const added: HistorySpan[] = [];
+    tr.changes.iterChangedRanges((_fA, _tA, fB, tB) => added.push({ from: fB, to: tB }));
+    const time = tr.annotation(Transaction.time) ?? Date.now();
+    const userEvent = tr.annotation(Transaction.userEvent);
+    const isolate = tr.annotation(isolateHistory);
+    const isolatedBefore = isolate === "full" || isolate === "before";
+    const isolatedAfter = isolate === "full" || isolate === "after";
+    const joinable = !userEvent || JOINABLE_USER_EVENT.test(userEvent);
+    const joined =
+      !isolatedBefore &&
+      (tr.isUserEvent("input.type.compose") ||
+        (joinable &&
+          last.length > 0 &&
+          time - val.prevTime < 500 &&
+          added.some((a) => last.some((l) => a.from <= l.to && a.to >= l.from))));
+    const nextLast = joined ? mergeSpans([...last, ...added]) : mergeSpans(added);
+    const nextAll = mergeSpans([...all, ...added]);
+    return { all: nextAll, last: nextLast, prevTime: isolatedAfter ? 0 : time };
+  },
+});
+
 const vimCompartment = new Compartment();
 // Right-to-left text direction (Obsidian's RTL editor setting), toggled live.
 const rtlCompartment = new Compartment();
@@ -310,6 +386,7 @@ export function createEditorState(
     // enable/disable reflects into live editors via reconfigurePlugins().
     pluginCompartment.of(pluginEditorExtensions()),
     history(),
+    historyEditRanges,
     drawSelection(),
     rectangularSelection(),
     highlightActiveLine(),

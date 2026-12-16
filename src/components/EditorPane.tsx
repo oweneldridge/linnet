@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { EditorSelection, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { createEditorState, externalReload, reconfigurePlugins, reportCursor, setEditorTheme, setLineNumbers, setSourceMode, setSpellcheck, setVimMode, setRtl, setEditorWhere } from "../editor/setup";
-import type { EditorCallbacks } from "../editor/setup";
+import { isolateHistory, undoDepth } from "@codemirror/commands";
+import { createEditorState, externalReload, historyEditRanges, reconfigurePlugins, reportCursor, setEditorTheme, setLineNumbers, setSourceMode, setSpellcheck, setVimMode, setRtl, setEditorWhere } from "../editor/setup";
+import type { EditorCallbacks, HistorySpan } from "../editor/setup";
 import type { NoteRef } from "../editor/wikilink";
 import type { LinkFormat } from "../lib/rename";
 import { toggleBold, toggleItalic } from "../editor/markdownKeys";
@@ -123,6 +124,12 @@ export function editorText(path: string): string | undefined {
   return undefined;
 }
 
+const overlapsAny = (c: { from: number; to: number }, spans: HistorySpan[]): boolean =>
+  spans.some((s) => c.from <= s.to && c.to >= s.from);
+
+const containedInAny = (c: { from: number; to: number }, spans: HistorySpan[]): boolean =>
+  spans.some((s) => c.from >= s.from && c.to <= s.to);
+
 export function fixOpenEditors(path: string, fn: (text: string) => string): string | null {
   const views = openEditors.get(path);
   if (!views || views.size === 0) return null;
@@ -138,7 +145,26 @@ export function fixOpenEditors(path: string, fn: (text: string) => string): stri
       continue;
     }
     const changes = textChanges(current, fn(current));
-    if (changes.length) v.dispatch({ changes, annotations: Transaction.addToHistory.of(false) });
+    if (changes.length) {
+      const hist = v.state.field(historyEditRanges, false);
+      const outside = hist ? changes.filter((c) => !overlapsAny(c, hist.all)) : changes;
+      const hasInside = outside.length < changes.length;
+      if (outside.length) {
+        v.dispatch({ changes: outside, annotations: Transaction.addToHistory.of(false) });
+      }
+      if (hasInside) {
+        const afterOutside = v.state.doc.toString();
+        const rem = textChanges(afterOutside, fn(afterOutside));
+        if (rem.length) {
+          const hist2 = v.state.field(historyEditRanges, false);
+          if (hist2 && undoDepth(v.state) > 0 && rem.every((c) => containedInAny(c, hist2.last))) {
+            v.dispatch({ changes: rem, userEvent: "input.type.compose" });
+          } else {
+            v.dispatch({ changes: rem, annotations: isolateHistory.of("full") });
+          }
+        }
+      }
+    }
     text = v.state.doc.toString();
   }
   return text;

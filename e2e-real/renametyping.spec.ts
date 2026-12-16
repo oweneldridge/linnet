@@ -87,3 +87,44 @@ test("with the watcher silent, a save during the rename waits for it", async ({ 
   expect(writes).not.toContain("Ideas.md");
   expect(vault.exists("Ideas.md")).toBe(false);
 });
+
+test.describe("undo after typing a link during a rename's link pass", () => {
+  test.use({
+    vaultFiles: {
+      "Target.md": "# Target\n",
+      "Src.md": "# Src\n\nsee [[Target]]\n\nmid\n\nend\n",
+      "Z1.md": "[[Target]]\n",
+      "Z2.md": "[[Target]]\n",
+    },
+  });
+
+  test("undoing after the link pass leaves no stray renamed text on disk", async ({ page, vault }) => {
+    await openApp(page, vault);
+    await openNote(page, "Src");
+    await page.route("**/api/invoke", async (route) => {
+      if ((route.request().postData() ?? "").includes('"cmd":"read_note"')) {
+        await new Promise((r) => setTimeout(r, 600));
+      }
+      await route.continue().catch(() => {});
+    });
+
+    await page.locator(".tree-row.file", { hasText: "Target" }).first().click({ button: "right" });
+    await page.locator(".ctx-item", { hasText: "Rename…" }).click();
+    await page.locator(".prompt-input").fill("Target Renamed");
+    await page.locator(".prompt-input").press("Enter");
+
+    await page.locator(".pane:not(.dock) .cm-line", { hasText: /^mid$/ }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" see [[Target]] ok", { delay: 20 });
+
+    await expect.poll(() => vault.read("Z2.md"), { timeout: 20000 }).toContain("[[Target Renamed]]");
+    await settle(page, 1500);
+    expect(vault.read("Src.md")).toBe("# Src\n\nsee [[Target Renamed]]\n\nmid see [[Target Renamed]] ok\n\nend\n");
+
+    await page.locator(".pane:not(.dock) .cm-content").first().click();
+    await page.keyboard.press("ControlOrMeta+z");
+    await settle(page, 1200);
+    expect(vault.read("Src.md")).toBe("# Src\n\nsee [[Target Renamed]]\n\nmid\n\nend\n");
+    await expect(page.locator(".conflict")).toHaveCount(0);
+  });
+});
