@@ -104,17 +104,21 @@ class BulletWidget extends WidgetType {
 }
 
 class CheckboxWidget extends WidgetType {
-  constructor(readonly checked: boolean) {
+  constructor(
+    readonly checked: boolean,
+    readonly label: string,
+  ) {
     super();
   }
   eq(other: CheckboxWidget): boolean {
-    return other.checked === this.checked;
+    return other.checked === this.checked && other.label === this.label;
   }
   toDOM(view: EditorView): HTMLElement {
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = this.checked;
     box.className = "cm-task-checkbox";
+    box.setAttribute("aria-label", this.label || "Task");
     // The mousedown is kept from CodeMirror (see ignoreEvent) and from the
     // browser: moving the caret onto the line would reveal its raw `- [ ]` and
     // remove this box before the click arrived. Toggle on the click itself,
@@ -285,7 +289,8 @@ function buildDecorations(
         if (name === "TaskMarker") {
           if (lineTouched(node.from)) return;
           const checked = doc.sliceString(node.from + 1, node.from + 2) !== " ";
-          builder.add(node.from, node.to, Decoration.replace({ widget: new CheckboxWidget(checked) }));
+          const label = doc.sliceString(node.to, doc.lineAt(node.from).to).trim().slice(0, 120) || "Task";
+          builder.add(node.from, node.to, Decoration.replace({ widget: new CheckboxWidget(checked, label) }));
           return;
         }
 

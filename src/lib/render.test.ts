@@ -96,8 +96,8 @@ describe("blocks", () => {
   it("bullet list with task checkboxes", () => {
     const html = renderMarkdown("- a\n- [ ] todo\n- [x] done");
     expect(html).toContain("<ul><li>a</li>");
-    expect(html).toContain('<li class="md-task" data-task=" "><input type="checkbox" class="md-task-check" data-task-line="1" /> todo</li>');
-    expect(html).toContain('data-task-line="2" checked /> done');
+    expect(html).toContain('<li class="md-task" data-task=" "><input type="checkbox" class="md-task-check" data-task-line="1" aria-label="todo" /> todo</li>');
+    expect(html).toContain('data-task-line="2" aria-label="done" checked /> done');
   });
   it("nested lists", () => {
     const html = renderMarkdown("- a\n  - b\n- c");

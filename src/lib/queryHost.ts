@@ -48,6 +48,7 @@ function partsToDom(parts: CellPart[], onOpen: (t: string) => void): DocumentFra
       box.type = "checkbox";
       box.checked = p.checked;
       box.disabled = true;
+      box.setAttribute("aria-label", p.checked ? "Checked" : "Unchecked");
       frag.append(box);
     } else if (p.kind === "tag") {
       const s = document.createElement("span");
@@ -139,6 +140,7 @@ function taskItem(t: Task, h: QueryHost, onOpen: (t: string) => void): HTMLLIEle
   const box = document.createElement("input");
   box.type = "checkbox";
   box.checked = t.checked;
+  box.setAttribute("aria-label", t.text || "Task");
   box.addEventListener("change", () => {
     box.disabled = true; // avoid double-fire before the reload
     h.toggleTask(t);

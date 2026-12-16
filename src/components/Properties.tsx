@@ -122,10 +122,11 @@ export function Properties({ doc, onChange }: Props) {
         <input
           className="prop-value"
           placeholder="Add property…"
+          aria-label="New property name"
           value={newKey}
           onChange={(e) => setNewKey(e.currentTarget.value)}
         />
-        <button className="prop-add-btn" type="submit" disabled={!newKey.trim()}>
+        <button className="prop-add-btn" type="submit" aria-label="Add property" title="Add property" disabled={!newKey.trim()}>
           +
         </button>
       </form>

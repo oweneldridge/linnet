@@ -35,6 +35,7 @@ export function PromptModal({ title, defaultValue, confirmLabel, onConfirm, onCl
         <input
           ref={inputRef}
           className="prompt-input"
+          aria-label={title}
           value={value}
           onChange={(e) => setValue(e.currentTarget.value)}
           onKeyDown={(e) => {

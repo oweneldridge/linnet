@@ -136,6 +136,7 @@ class PropertiesWidget extends WidgetType {
       add.className = "cm-prop-additem";
       add.textContent = "+";
       add.title = "Add value";
+      add.setAttribute("aria-label", `Add value to ${p.key}`);
       add.onclick = () => {
         const item = this.listItem(view, p.key, "", reread, multi);
         values.insertBefore(item, add);
@@ -147,6 +148,7 @@ class PropertiesWidget extends WidgetType {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.className = "cm-prop-check";
+      box.setAttribute("aria-label", p.key);
       box.checked = boolValue(p.values[0] ?? "");
       box.onchange = () =>
         this.commit(view, (src) => setProp(src, p.key, [box.checked ? "true" : "false"], false, true));
@@ -164,6 +166,7 @@ class PropertiesWidget extends WidgetType {
       input.type = isDate ? "date" : "number";
       if (!isDate) input.step = "any";
       input.classList.add("cm-prop-typed");
+      input.setAttribute("aria-label", p.key);
       // Dirty-track so merely tabbing THROUGH the field can't clear the value;
       // and never write an unvalidated value RAW (WebKitGTK renders type=date as
       // a free-text field → arbitrary text must be QUOTED, not written verbatim).
@@ -191,6 +194,7 @@ class PropertiesWidget extends WidgetType {
       // text scalar / empty: a single editable (quoted) value. Only an edit
       // writes: a field just focused and left keeps the note as it is.
       const input = this.valueInput(p.values[0] ?? "");
+      input.setAttribute("aria-label", p.key);
       const fire = () => {
         if (input.value !== (p.values[0] ?? "")) this.commit(view, (src) => setProp(src, p.key, [input.value], false));
       };
@@ -211,6 +215,7 @@ class PropertiesWidget extends WidgetType {
       del.className = "cm-prop-del";
       del.textContent = "×";
       del.title = `Remove ${p.key}`;
+      del.setAttribute("aria-label", `Remove ${p.key}`);
       del.onclick = () => this.commit(view, (src) => deleteProp(src, p.key));
       row.append(del);
     }
@@ -227,6 +232,7 @@ class PropertiesWidget extends WidgetType {
     const pill = document.createElement("span");
     pill.className = "cm-prop-pill";
     const input = this.valueInput(value);
+    input.setAttribute("aria-label", `${key} item`);
     // Only an edit writes, as for a single value.
     input.onblur = () => {
       if (input.value !== value) this.commit(view, (src) => setProp(src, key, rereadValues(), multi));
@@ -241,6 +247,7 @@ class PropertiesWidget extends WidgetType {
     remove.className = "cm-prop-removeitem";
     remove.textContent = "×";
     remove.title = "Remove value";
+    remove.setAttribute("aria-label", `Remove ${value || "value"} from ${key}`);
     remove.onclick = () => {
       pill.remove();
       this.commit(view, (src) => setProp(src, key, rereadValues(), multi));
@@ -265,8 +272,10 @@ class PropertiesWidget extends WidgetType {
     const keyInput = this.valueInput("");
     keyInput.placeholder = "key";
     keyInput.classList.add("cm-prop-keyinput");
+    keyInput.setAttribute("aria-label", "Property name");
     const valInput = this.valueInput("");
     valInput.placeholder = "value";
+    valInput.setAttribute("aria-label", "Property value");
     // A key the simple serializer can't emit safely (would split/become a
     // comment) or that collides with an existing property is rejected — adding
     // a key that exists is handled by editing its row above, never by overwrite.

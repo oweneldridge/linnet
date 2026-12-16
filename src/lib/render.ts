@@ -1019,7 +1019,8 @@ class Blocks {
         if (!task) return `<li${attr}>${parts.join(sep)}</li>`;
         const marker = task.getChild("TaskMarker");
         const status = marker ? this.doc.src.charAt(marker.from + 1) : " ";
-        const box = `<input type="checkbox" class="md-task-check" data-task-line="${this.line(task)}"${status !== " " ? " checked" : ""} /> `;
+        const rawLabel = (marker ? this.doc.src.slice(marker.to, task.to) : "").split("\n")[0].trim().slice(0, 120);
+        const box = `<input type="checkbox" class="md-task-check" data-task-line="${this.line(task)}" aria-label="${escapeHtml(rawLabel || "Task")}"${status !== " " ? " checked" : ""} /> `;
         return `<li class="md-task" data-task="${escapeHtml(status)}"${attr}>${box}${parts.join(sep)}</li>`;
       })
       .join("");

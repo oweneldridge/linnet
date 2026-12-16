@@ -92,7 +92,7 @@ function Cell({
               </button>
             );
           case "check":
-            return <input key={i} type="checkbox" checked={p.checked} readOnly disabled />;
+            return <input key={i} type="checkbox" checked={p.checked} aria-label={p.checked ? "Checked" : "Unchecked"} readOnly disabled />;
           case "tag":
             return (
               <span key={i} className="base-tag">
