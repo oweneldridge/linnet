@@ -280,7 +280,29 @@ test("a property edited after the note's tab is closed is saved", async ({ page,
   await expect(page.locator(".pane:not(.dock) .cm-content")).toHaveCount(0);
   const row = page.locator(".prop-row", { hasText: "status" });
   await row.locator(".prop-value").fill("paused");
-  await row.locator(".prop-value").press("Enter");
+    await row.locator(".prop-value").press("Enter");
   await expect.poll(() => vault.read("Projects/Alpha.md")).toContain("status: paused");
   expect(vault.read("Projects/Alpha.md")).toBe(before.replace("status: active", "status: paused"));
+});
+
+test.describe("multi-line scalar properties on disk", () => {
+  test.use({ vaultFiles: { "M.md": "---\nsum: first\n  second\ntitle: \"one\n  two\"\nkeep: yes\n---\n# M\n\nbody\n" } });
+
+  test("editing plain and quoted multi-line properties drops continuation lines and stray quotes", async ({ page, vault }) => {
+    await openApp(page, vault);
+    await openNote(page, "M");
+    await page.locator(".pane.dock .tab.view-tab", { hasText: "Properties" }).click();
+
+    const sumRow = page.locator(".prop-row", { hasText: "sum" });
+    await expect(sumRow.locator(".prop-value")).toHaveValue("first second");
+    await sumRow.locator(".prop-value").fill("new sum");
+    await sumRow.locator(".prop-value").press("Enter");
+    await expect.poll(() => vault.read("M.md")).toContain("sum: new sum");
+
+    const titleRow = page.locator(".prop-row", { hasText: "title" });
+    await expect(titleRow.locator(".prop-value")).toHaveValue("one two");
+    await titleRow.locator(".prop-value").fill("new title");
+    await titleRow.locator(".prop-value").press("Enter");
+    await expect.poll(() => vault.read("M.md")).toBe("---\nsum: new sum\ntitle: new title\nkeep: yes\n---\n# M\n\nbody\n");
+  });
 });

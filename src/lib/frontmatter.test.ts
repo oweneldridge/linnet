@@ -387,3 +387,74 @@ describe("template merge with comma-separated aliases and tags", () => {
     expect(mergeTemplateProps(note, ["aliases: Bar"])).toBe(note);
   });
 });
+
+describe("multi-line scalar properties", () => {
+  it("spans and edits multi-line plain, double-quoted, and single-quoted scalars without leftovers", () => {
+    const src = [
+      "---",
+      "sum: first",
+      "  second",
+      'title: "one',
+      '  two"',
+      "note: 'alpha",
+      "  beta'",
+      "keep: yes",
+      "---",
+      "Body",
+    ].join("\n");
+    const parsed = parseFm(src)!;
+    expect(parsed.props.map((p) => [p.key, p.kind, p.values, p.start, p.end])).toEqual([
+      ["sum", "scalar", ["first second"], 0, 1],
+      ["title", "scalar", ["one two"], 2, 3],
+      ["note", "scalar", ["alpha beta"], 4, 5],
+      ["keep", "scalar", ["yes"], 6, 6],
+    ]);
+
+    const afterSum = setProp(src, "sum", ["new"]);
+    expect(afterSum).toBe(
+      ["---", "sum: new", 'title: "one', '  two"', "note: 'alpha", "  beta'", "keep: yes", "---", "Body"].join("\n"),
+    );
+
+    const afterTitle = setProp(src, "title", ["updated"]);
+    expect(afterTitle).toBe(
+      ["---", "sum: first", "  second", "title: updated", "note: 'alpha", "  beta'", "keep: yes", "---", "Body"].join(
+        "\n",
+      ),
+    );
+    expect(parse(afterTitle.split("---")[1])).toEqual({
+      sum: "first second",
+      title: "updated",
+      note: "alpha beta",
+      keep: "yes",
+    });
+
+    const afterNote = setProp(src, "note", ["gamma"]);
+    expect(afterNote).toContain("note: gamma\nkeep: yes");
+    expect(afterNote).not.toContain("beta'");
+
+    const deleted = deleteProp(src, "title");
+    expect(deleted).toBe(
+      ["---", "sum: first", "  second", "note: 'alpha", "  beta'", "keep: yes", "---", "Body"].join("\n"),
+    );
+  });
+
+  it("marks embedded-newline quoted scalars and multi-line flow collections complex over their full span", () => {
+    const src = ['---', 'title: "one', "", '  two"', "tags: [a,", "  b]", "keep: 1", "---"].join("\n");
+    const parsed = parseFm(src)!;
+    expect(parsed.props.map((p) => [p.key, p.kind, p.start, p.end])).toEqual([
+      ["title", "complex", 0, 2],
+      ["tags", "complex", 3, 4],
+      ["keep", "scalar", 5, 5],
+    ]);
+  });
+
+  it("keeps indented comments below single-line scalars untouched", () => {
+    const src = "---\ntitle: Hello\n  # keep comment\nnext: 1\n---";
+    const parsed = parseFm(src)!;
+    expect(parsed.props.map((p) => [p.key, p.kind, p.values, p.start, p.end])).toEqual([
+      ["title", "scalar", ["Hello"], 0, 0],
+      ["next", "scalar", ["1"], 2, 2],
+    ]);
+    expect(setProp(src, "title", ["World"])).toBe("---\ntitle: World\n  # keep comment\nnext: 1\n---");
+  });
+});

@@ -145,6 +145,105 @@ export function parseFm(source: string): ParsedFm | null {
     return false;
   };
 
+  // Detect whether `val` opens a quote on line `i` without closing it on the same line.
+  const hasUnclosedQuote = (val: string): '"' | "'" | null => {
+    if (val.startsWith('"')) {
+      for (let k = 1; k < val.length; k++) {
+        if (val[k] === "\\") k++;
+        else if (val[k] === '"') return null;
+      }
+      return '"';
+    }
+    if (val.startsWith("'")) {
+      for (let k = 1; k < val.length; k++) {
+        if (val[k] === "'" && val[k + 1] === "'") k++;
+        else if (val[k] === "'") return null;
+      }
+      return "'";
+    }
+    return null;
+  };
+
+  // Consume indented continuation lines of a multi-line scalar (ignoring comment lines).
+  const consumeScalarContinuation = (i: number): number => {
+    let end = i;
+    for (let j = i + 1; j < body.length; j++) {
+      if (/^\s+\S/.test(body[j]) && !/^\s*#/.test(body[j])) {
+        end = j;
+        continue;
+      }
+      if (body[j].trim() === "") {
+        let k = j + 1;
+        while (k < body.length && body[k].trim() === "") k++;
+        if (k < body.length && /^\s+\S/.test(body[k]) && !/^\s*#/.test(body[k])) {
+          end = k;
+          j = k;
+          continue;
+        }
+      }
+      break;
+    }
+    return end;
+  };
+
+  // Consume lines until a multi-line quoted scalar closes; if never closed, fall
+  // back to indented continuations so malformed YAML doesn't swallow later keys.
+  const consumeQuoted = (start: number, quote: '"' | "'"): number => {
+    const colon = body[start].indexOf(":");
+    const openPos = body[start].indexOf(quote, colon + 1);
+    for (let j = start; j < body.length; j++) {
+      const line = body[j];
+      let pos = j === start ? openPos + 1 : 0;
+      let escaped = false;
+      for (; pos < line.length; pos++) {
+        const ch = line[pos];
+        if (quote === '"') {
+          if (escaped) escaped = false;
+          else if (ch === "\\") escaped = true;
+          else if (ch === '"') return j;
+        } else if (ch === "'") {
+          if (pos + 1 < line.length && line[pos + 1] === "'") pos++;
+          else return j;
+        }
+      }
+    }
+    return consumeScalarContinuation(start);
+  };
+
+  // Consume lines until a flow `[...]` / `{...}` collection returns to depth 0.
+  const consumeFlow = (start: number, open: "[" | "{", close: "]" | "}"): number => {
+    const colon = body[start].indexOf(":");
+    const openPos = body[start].indexOf(open, colon + 1);
+    let depth = 0;
+    let quote: '"' | "'" | null = null;
+    for (let j = start; j < body.length; j++) {
+      const line = body[j];
+      let pos = j === start ? Math.max(0, openPos) : 0;
+      let escaped = false;
+      for (; pos < line.length; pos++) {
+        const ch = line[pos];
+        if (quote === '"') {
+          if (escaped) escaped = false;
+          else if (ch === "\\") escaped = true;
+          else if (ch === '"') quote = null;
+        } else if (quote === "'") {
+          if (ch === "'" && line[pos + 1] === "'") pos++;
+          else if (ch === "'") quote = null;
+        } else if (ch === "#" && (pos === 0 || /\s/.test(line[pos - 1]))) {
+          break; // comment to end of line
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === open) {
+          depth++;
+        } else if (ch === close) {
+          depth--;
+          if (depth === 0) return j;
+        }
+      }
+    }
+    return consumeIndented(start);
+  };
+
   const props: FmProp[] = [];
   for (let i = 0; i < body.length; i++) {
     const raw = body[i];
@@ -212,13 +311,49 @@ export function parseFm(source: string): ParsedFm | null {
           .map((s) => unquote(s))
           .filter((s) => s.length > 0);
       }
-    } else if (/^[{&*!]/.test(val)) {
-      prop.kind = "complex"; // flow map, anchor, alias, or tag
+    } else if (val.startsWith("[")) {
+      prop.kind = "complex";
+      prop.end = consumeFlow(i, "[", "]");
       prop.values = [val];
+      i = prop.end;
+    } else if (val.startsWith("{")) {
+      prop.kind = "complex"; // flow map
+      prop.end = val.endsWith("}") ? i : consumeFlow(i, "{", "}");
+      prop.values = [val];
+      i = prop.end;
+    } else if (/^[&*!]/.test(val)) {
+      prop.kind = "complex"; // anchor, alias, or tag
+      prop.end = consumeScalarContinuation(i);
+      prop.values = [val];
+      i = prop.end;
     } else {
-      prop.kind = "scalar";
-      prop.values = [unquote(val)];
-      prop.type = scalarType(val);
+      const q = hasUnclosedQuote(val);
+      const end = q ? consumeQuoted(i, q) : consumeScalarContinuation(i);
+      if (end > i) {
+        prop.end = end;
+        i = end;
+        let parsedVal: unknown;
+        try {
+          const obj = parseYaml(body.slice(prop.start, prop.end + 1).join("\n"));
+          if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+            parsedVal = (obj as Record<string, unknown>)[key];
+          }
+        } catch {
+          parsedVal = undefined;
+        }
+        if (typeof parsedVal === "string" && !parsedVal.includes("\n")) {
+          prop.kind = "scalar";
+          prop.values = [parsedVal];
+          prop.type = "text";
+        } else {
+          prop.kind = "complex";
+          prop.values = [typeof parsedVal === "string" ? parsedVal : val];
+        }
+      } else {
+        prop.kind = "scalar";
+        prop.values = [unquote(val)];
+        prop.type = scalarType(val);
+      }
     }
     props.push(prop);
   }
