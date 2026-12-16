@@ -2828,10 +2828,10 @@ export default function App() {
     };
   }, [processChanges, handleRescan]);
 
-  // Never lose a pending edit on focus loss or app close.
+  // Never lose a pending edit on focus loss, window close, or app quit.
   useEffect(() => {
     const onBlur = () => {
-      void flushAll();
+      void flushAllRef.current();
     };
     window.addEventListener("blur", onBlur);
 
@@ -2840,12 +2840,12 @@ export default function App() {
     // edits are pending — the browser's prompt lets the user cancel so autosave
     // can finish, preventing a silent loss the desktop close-guard would catch.
     const onVisibility = () => {
-      if (document.visibilityState === "hidden" || pending.current.size > 0) void flushAll();
+      if (document.visibilityState === "hidden" || pending.current.size > 0) void flushAllRef.current();
     };
-    const onOnline = () => void flushAll();
+    const onOnline = () => void flushAllRef.current();
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (pending.current.size > 0 || unsavedRecordingRef.current !== null || recorderRef.current !== null) {
-        void flushAll();
+        void flushAllRef.current();
         e.preventDefault();
         e.returnValue = "";
       }
@@ -2857,26 +2857,55 @@ export default function App() {
     }
 
     let unlisten: (() => void) | undefined;
+    let unlistenQuit: (() => void) | undefined;
     let closing = false;
+    let quitting = false;
+    let cancelled = false;
     (async () => {
       try {
         const win = getCurrentWindow();
-        unlisten = await win.onCloseRequested(async (event) => {
+        const uClose = await win.onCloseRequested(async (event) => {
           if (closing) return;
           closing = true;
           event.preventDefault();
-          await flushAll();
+          await flushAllRef.current();
           if (!(await okToDropUnsaved("Close the window"))) {
             closing = false;
             return;
           }
           void win.close();
         });
+        if (cancelled) {
+          uClose();
+          return;
+        }
+        unlisten = uClose;
+        if (isTauri) {
+          const uQuit = await listen<number>("app-quit-requested", async ({ payload: seq }) => {
+            if (quitting) return;
+            quitting = true;
+            let allow = false;
+            try {
+              await flushAllRef.current();
+              allow = await okToDropUnsaved("Quit Basalt");
+            } finally {
+              quitting = false;
+            }
+            void invoke("respond_quit", { seq, allow }).catch(() => {});
+          });
+          if (cancelled) {
+            uQuit();
+            return;
+          }
+          unlistenQuit = uQuit;
+          void invoke("register_quit_guard").catch(() => {});
+        }
       } catch {
         /* not running under Tauri */
       }
     })();
     return () => {
+      cancelled = true;
       window.removeEventListener("blur", onBlur);
       if (!isTauri) {
         document.removeEventListener("visibilitychange", onVisibility);
@@ -2884,8 +2913,9 @@ export default function App() {
         window.removeEventListener("beforeunload", onBeforeUnload);
       }
       unlisten?.();
+      unlistenQuit?.();
     };
-  }, [flushAll]);
+  }, [okToDropUnsaved]);
 
   // Quick switcher (Cmd/Ctrl-O) and vault search (Cmd/Ctrl-Shift-F).
   useEffect(() => {

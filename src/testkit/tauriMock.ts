@@ -225,6 +225,8 @@ function invokeNow<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     case "rename_folder":
     case "open_attachment":
     case "export_file":
+    case "register_quit_guard":
+    case "respond_quit":
       return ok(undefined);
     default:
       // Surface anything unmocked so tests fail loudly rather than hang.

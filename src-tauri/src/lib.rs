@@ -13,7 +13,7 @@
 // RELATIVE path (not absolute), because macOS FSEvents reports firmlink/symlink-
 // resolved absolute paths that won't string-match the dialog-derived path.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -34,6 +34,250 @@ struct WatcherState(Mutex<HashMap<String, notify::RecommendedWatcher>>);
 /// while the app is already running are delivered by the `deep-link-open` event
 /// instead.
 struct PendingDeepLink(Mutex<Option<String>>);
+
+/// Decision returned when requesting an application quit across guarded windows.
+#[derive(Debug, PartialEq, Eq)]
+enum ExitAction {
+    Allow,
+    AlreadyPending,
+    Wait(u64, Vec<String>),
+}
+
+/// Coordinates graceful app quit across open Tauri windows so Cmd-Q flushes
+/// pending saves and prompts on unsaved changes before exiting.
+#[derive(Default)]
+struct QuitCoordinator {
+    guarded: HashSet<String>,
+    seq: u64,
+    pending: Option<(u64, HashSet<String>)>,
+    allow_exit: bool,
+}
+
+impl QuitCoordinator {
+    fn register(&mut self, label: String) {
+        self.guarded.insert(label);
+    }
+
+    fn request_exit(&mut self, open_windows: &[String]) -> ExitAction {
+        if self.allow_exit {
+            return ExitAction::Allow;
+        }
+        if self.pending.is_some() {
+            return ExitAction::AlreadyPending;
+        }
+        let mut targets: Vec<String> = open_windows
+            .iter()
+            .filter(|label| self.guarded.contains(*label))
+            .cloned()
+            .collect();
+        targets.sort();
+        if targets.is_empty() {
+            return ExitAction::Allow;
+        }
+        self.seq += 1;
+        let seq = self.seq;
+        self.pending = Some((seq, targets.iter().cloned().collect()));
+        ExitAction::Wait(seq, targets)
+    }
+
+    fn respond(&mut self, label: &str, seq: u64, allow: bool) -> bool {
+        let Some((pending_seq, ref mut set)) = self.pending else {
+            return false;
+        };
+        if pending_seq != seq {
+            return false;
+        }
+        if !allow {
+            self.pending = None;
+            self.allow_exit = false;
+            return false;
+        }
+        set.remove(label);
+        if set.is_empty() {
+            self.pending = None;
+            self.allow_exit = true;
+            return true;
+        }
+        false
+    }
+
+    fn window_destroyed(&mut self, label: &str) -> bool {
+        self.guarded.remove(label);
+        if let Some((_, ref mut set)) = self.pending {
+            set.remove(label);
+            if set.is_empty() {
+                self.pending = None;
+                self.allow_exit = true;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+struct QuitState(Mutex<QuitCoordinator>);
+
+#[cfg(desktop)]
+const QUIT_MENU_ID: &str = "basalt-quit";
+
+fn begin_exit_check(app: &AppHandle) -> ExitAction {
+    let open: Vec<String> = app.webview_windows().into_keys().collect();
+    let Some(state) = app.try_state::<QuitState>() else {
+        return ExitAction::Allow;
+    };
+    let Ok(mut coord) = state.0.lock() else {
+        return ExitAction::Allow;
+    };
+    coord.request_exit(&open)
+}
+
+fn emit_quit_requests(app: &AppHandle, seq: u64, targets: Vec<String>) {
+    for label in targets {
+        if app.emit_to(label.as_str(), "app-quit-requested", seq).is_err() {
+            let should_exit = app
+                .try_state::<QuitState>()
+                .and_then(|s| s.0.lock().ok().map(|mut q| q.window_destroyed(&label)))
+                .unwrap_or(false);
+            if should_exit {
+                app.exit(0);
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn request_app_quit(app: &AppHandle) {
+    match begin_exit_check(app) {
+        ExitAction::Allow => app.exit(0),
+        ExitAction::AlreadyPending => {}
+        ExitAction::Wait(seq, targets) => emit_quit_requests(app, seq, targets),
+    }
+}
+
+#[cfg(desktop)]
+fn build_app_menu(app_handle: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{
+        AboutMetadata, Menu, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
+    };
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )))]
+    use tauri::menu::MenuItem;
+
+    let pkg_info = app_handle.package_info();
+    let config = app_handle.config();
+    #[cfg(target_os = "macos")]
+    let app_name = config.product_name.clone().unwrap_or_else(|| pkg_info.name.clone());
+    let about_metadata = AboutMetadata {
+        name: Some(pkg_info.name.clone()),
+        version: Some(pkg_info.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+
+    let window_menu = Submenu::with_id_and_items(
+        app_handle,
+        WINDOW_SUBMENU_ID,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app_handle, None)?,
+            &PredefinedMenuItem::maximize(app_handle, None)?,
+            #[cfg(target_os = "macos")]
+            &PredefinedMenuItem::separator(app_handle)?,
+            &PredefinedMenuItem::close_window(app_handle, None)?,
+        ],
+    )?;
+
+    let help_menu = Submenu::with_id_and_items(
+        app_handle,
+        HELP_SUBMENU_ID,
+        "Help",
+        true,
+        &[
+            #[cfg(not(target_os = "macos"))]
+            &PredefinedMenuItem::about(app_handle, None, Some(about_metadata))?,
+        ],
+    )?;
+
+    Menu::with_items(
+        app_handle,
+        &[
+            #[cfg(target_os = "macos")]
+            &Submenu::with_items(
+                app_handle,
+                app_name.clone(),
+                true,
+                &[
+                    &PredefinedMenuItem::about(app_handle, None, Some(about_metadata))?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::services(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::hide(app_handle, None)?,
+                    &PredefinedMenuItem::hide_others(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    // Route Cmd-Q / Quit through a custom MenuItem so on_menu_event can
+                    // flush saves before exiting (PredefinedMenuItem::quit invokes
+                    // macOS NSApp.terminate:, bypassing CloseRequested and ExitRequested).
+                    &MenuItem::with_id(
+                        app_handle,
+                        QUIT_MENU_ID,
+                        format!("Quit {app_name}"),
+                        true,
+                        Some("CmdOrCtrl+Q"),
+                    )?,
+                ],
+            )?,
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "dragonfly",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd"
+            )))]
+            &Submenu::with_items(
+                app_handle,
+                "File",
+                true,
+                &[
+                    &PredefinedMenuItem::close_window(app_handle, None)?,
+                    #[cfg(not(target_os = "macos"))]
+                    &MenuItem::with_id(app_handle, QUIT_MENU_ID, "Quit", true, Some("CmdOrCtrl+Q"))?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "Edit",
+                true,
+                &[
+                    &PredefinedMenuItem::undo(app_handle, None)?,
+                    &PredefinedMenuItem::redo(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::cut(app_handle, None)?,
+                    &PredefinedMenuItem::copy(app_handle, None)?,
+                    &PredefinedMenuItem::paste(app_handle, None)?,
+                    &PredefinedMenuItem::select_all(app_handle, None)?,
+                ],
+            )?,
+            #[cfg(target_os = "macos")]
+            &Submenu::with_items(
+                app_handle,
+                "View",
+                true,
+                &[&PredefinedMenuItem::fullscreen(app_handle, None)?],
+            )?,
+            &window_menu,
+            &help_menu,
+        ],
+    )
+}
 
 /// The canonical root of the vault open in `label`'s window.
 fn current_root(state: &State<VaultState>, label: &str) -> Result<PathBuf, String> {
@@ -505,6 +749,36 @@ fn write_plugin_data(
     basalt_core::write_plugin_data(&root, id, data)
 }
 
+/// Mark this window as protected by an active JS quit-guard listener.
+#[tauri::command]
+fn register_quit_guard(window: tauri::Window, state: State<QuitState>) -> Result<(), String> {
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .register(window.label().to_string());
+    Ok(())
+}
+
+/// Reply from a window after flushing/confirming an `app-quit-requested` check.
+#[tauri::command]
+fn respond_quit(
+    seq: u64,
+    allow: bool,
+    window: tauri::Window,
+    app: AppHandle,
+    state: State<QuitState>,
+) -> Result<(), String> {
+    let should_exit = {
+        let mut coord = state.0.lock().map_err(|e| e.to_string())?;
+        coord.respond(window.label(), seq, allow)
+    };
+    if should_exit {
+        app.exit(0);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
@@ -520,6 +794,13 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }));
+        builder = builder
+            .menu(build_app_menu)
+            .on_menu_event(|app, event| {
+                if event.id().as_ref() == QUIT_MENU_ID {
+                    request_app_quit(app);
+                }
+            });
     }
 
     builder
@@ -529,6 +810,7 @@ pub fn run() {
         .manage(VaultState(Mutex::new(HashMap::new())))
         .manage(WatcherState(Mutex::new(HashMap::new())))
         .manage(PendingDeepLink(Mutex::new(None)))
+        .manage(QuitState::default())
         .setup(|app| {
             use tauri_plugin_deep_link::DeepLinkExt;
             // A URL the app was launched with → stash for the frontend to take.
@@ -578,6 +860,13 @@ pub fn run() {
                     let old = s.0.lock().ok().and_then(|mut m| m.remove(&label));
                     drop(old);
                 }
+                let should_exit = app
+                    .try_state::<QuitState>()
+                    .and_then(|s| s.0.lock().ok().map(|mut q| q.window_destroyed(&label)))
+                    .unwrap_or(false);
+                if should_exit {
+                    app.exit(0);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -618,8 +907,107 @@ pub fn run() {
             read_image,
             list_plugins,
             write_plugin_data,
+            register_quit_guard,
+            respond_quit,
             debug_log
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    match begin_exit_check(app_handle) {
+                        ExitAction::Allow => {}
+                        ExitAction::AlreadyPending => api.prevent_exit(),
+                        ExitAction::Wait(seq, targets) => {
+                            api.prevent_exit();
+                            emit_quit_requests(app_handle, seq, targets);
+                        }
+                    }
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExitAction, QuitCoordinator};
+
+    #[test]
+    fn exit_allowed_when_no_guarded_windows() {
+        let mut q = QuitCoordinator::default();
+        assert_eq!(q.request_exit(&["main".into()]), ExitAction::Allow);
+    }
+
+    #[test]
+    fn single_guarded_window_waits_dedups_and_allows_after_approval() {
+        let mut q = QuitCoordinator::default();
+        q.register("main".into());
+        assert_eq!(
+            q.request_exit(&["main".into()]),
+            ExitAction::Wait(1, vec!["main".into()])
+        );
+        assert_eq!(q.request_exit(&["main".into()]), ExitAction::AlreadyPending);
+        assert!(q.respond("main", 1, true));
+        assert_eq!(q.request_exit(&["main".into()]), ExitAction::Allow);
+    }
+
+    #[test]
+    fn two_windows_wait_for_both_and_cancel_resets_pending() {
+        let mut q = QuitCoordinator::default();
+        q.register("w1".into());
+        q.register("main".into());
+        assert_eq!(
+            q.request_exit(&["w1".into(), "main".into()]),
+            ExitAction::Wait(1, vec!["main".into(), "w1".into()])
+        );
+        assert!(!q.respond("main", 1, true));
+        assert!(!q.respond("w1", 1, false));
+        assert_eq!(
+            q.request_exit(&["w1".into(), "main".into()]),
+            ExitAction::Wait(2, vec!["main".into(), "w1".into()])
+        );
+    }
+
+    #[test]
+    fn stale_seq_replies_are_ignored() {
+        let mut q = QuitCoordinator::default();
+        q.register("main".into());
+        assert_eq!(
+            q.request_exit(&["main".into()]),
+            ExitAction::Wait(1, vec!["main".into()])
+        );
+        assert!(!q.respond("main", 1, false));
+        // Stale seq 1 approval after cancel must not approve exit.
+        assert!(!q.respond("main", 1, true));
+        assert_eq!(
+            q.request_exit(&["main".into()]),
+            ExitAction::Wait(2, vec!["main".into()])
+        );
+        // Stale seq 1 approval while seq 2 is active must be ignored.
+        assert!(!q.respond("main", 1, true));
+        assert!(q.respond("main", 2, true));
+    }
+
+    #[test]
+    fn window_destroyed_completes_pending_quit_for_last_window() {
+        let mut q = QuitCoordinator::default();
+        q.register("main".into());
+        q.register("w1".into());
+        assert_eq!(
+            q.request_exit(&["main".into(), "w1".into()]),
+            ExitAction::Wait(1, vec!["main".into(), "w1".into()])
+        );
+        assert!(!q.window_destroyed("main"));
+        assert!(q.respond("w1", 1, true));
+
+        let mut q2 = QuitCoordinator::default();
+        q2.register("main".into());
+        assert_eq!(
+            q2.request_exit(&["main".into()]),
+            ExitAction::Wait(1, vec!["main".into()])
+        );
+        assert!(q2.window_destroyed("main"));
+        assert_eq!(q2.request_exit(&[]), ExitAction::Allow);
+    }
 }
