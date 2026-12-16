@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { EditorSelection, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { isolateHistory, undoDepth } from "@codemirror/commands";
@@ -233,6 +233,7 @@ export function EditorPane({
 }: Props) {
   const host = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
+  const tabHintId = useId();
   // Keep the latest callbacks in refs so the editor (rebuilt only per `path`)
   // always calls through to fresh closures without being torn down on every render.
   // Fingerprints of the texts this editor reported lately, oldest first. A `doc`
@@ -305,7 +306,7 @@ export function EditorPane({
     if (prevKey) handoff.delete(prevKey);
     const continuing = prev !== undefined;
     const v = new EditorView({
-      state: createEditorState(continuing ? prev.text : doc, adapter.current, sourceModeRef.current, darkRef.current, selfRelRef.current, spellcheckRef.current, vimRef.current, rtlRef.current, lineNumbersRef.current),
+      state: createEditorState(continuing ? prev.text : doc, adapter.current, sourceModeRef.current, darkRef.current, selfRelRef.current, spellcheckRef.current, vimRef.current, rtlRef.current, lineNumbersRef.current, tabHintId),
       parent: host.current,
     });
     view.current = v;
@@ -566,5 +567,12 @@ export function EditorPane({
     if (view.current) setLineNumbers(view.current, lineNumbers);
   }, [lineNumbers]);
 
-  return <div className="editor-host" data-self-rel={selfRel} ref={host} />;
+  return (
+    <>
+      <span id={tabHintId} className="sr-only">
+        Press Escape then Tab to move focus out of the editor, or F6 to switch panes.
+      </span>
+      <div className="editor-host" data-self-rel={selfRel} ref={host} />
+    </>
+  );
 }

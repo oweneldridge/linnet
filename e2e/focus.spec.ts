@@ -515,3 +515,34 @@ test("a table in a callout keeps its words whole and scrolls in the callout", as
   const { sw, cw } = await view.evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
   expect(sw).toBeLessThanOrEqual(cw);
 });
+
+test("editor documents Tab escape via aria-describedby and Settings, and F6 cycles panes", async ({ page }) => {
+  await fresh(page);
+  await page.locator(".tree-row.file", { hasText: "Welcome" }).click();
+  const cm = page.locator(".pane:not(.dock) .cm-content").first();
+  await cm.click();
+  const desc = await cm.evaluate((el) => {
+    const id = el.getAttribute("aria-describedby");
+    return id ? (document.getElementById(id)?.textContent ?? "") : "";
+  });
+  expect(desc).toMatch(/Escape.*Tab/i);
+  expect(desc).toMatch(/F6/);
+
+  // Escape then Tab moves focus out of the editor.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  await expect(cm).not.toBeFocused();
+
+  // F6 leaves the editor to another pane/dock, and Shift+F6 returns.
+  await cm.click();
+  await expect(cm).toBeFocused();
+  await page.keyboard.press("F6");
+  await expect(cm).not.toBeFocused();
+  await page.keyboard.press("Shift+F6");
+  await expect(cm).toBeFocused();
+
+  // Settings Hotkeys hint documents the same escape path.
+  await page.keyboard.press("ControlOrMeta+,");
+  await expect(page.locator("dialog[open]")).toContainText("Escape then Tab");
+  await expect(page.locator("dialog[open]")).toContainText("F6");
+});

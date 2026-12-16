@@ -3370,6 +3370,49 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleReading]);
 
+  // F6 / Shift+F6: cycle keyboard focus across visible panes and docks.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !vaultRef.current || switching.current) return;
+      if (e.key !== "F6" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (document.querySelector("dialog[open]")) return;
+      const regions = [...document.querySelectorAll<HTMLElement>(".pane.dock-left, .pane:not(.dock), .pane.dock-right")];
+      const targets: { region: HTMLElement; target: HTMLElement }[] = [];
+      for (const region of regions) {
+        if (region.closest("[inert]")) continue;
+        const rr = region.getBoundingClientRect();
+        if (rr.width <= 0 || rr.height <= 0) continue;
+        const selectors = region.classList.contains("dock")
+          ? ['[role="tab"][aria-selected="true"]', ".tree-row.active", ".tree-row", "button", "input"]
+          : [".cm-content", ".reading-view", ".canvas-node", ".canvas-view", ".base-view", ".placeholder", '[role="tab"][aria-selected="true"]'];
+        let target: HTMLElement | null = null;
+        for (const sel of selectors) {
+          const el = region.querySelector<HTMLElement>(sel);
+          if (!el) continue;
+          const tr = el.getBoundingClientRect();
+          if (tr.width > 0 && tr.height > 0) {
+            target = el;
+            break;
+          }
+        }
+        if (target) targets.push({ region, target });
+      }
+      if (targets.length === 0) return;
+      e.preventDefault();
+      const active = document.activeElement;
+      const idx = targets.findIndex((t) => active && t.region.contains(active));
+      const next =
+        idx < 0
+          ? e.shiftKey
+            ? targets.length - 1
+            : 0
+          : (idx + (e.shiftKey ? -1 : 1) + targets.length) % targets.length;
+      targets[next].target.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // Back and forward through the notes each pane has shown (Obsidian's
   // Cmd-Opt-Left/Right). Recorded from the panes' active notes, so every way
   // of opening a note counts.

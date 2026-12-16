@@ -340,7 +340,8 @@ export function SettingsModal({
           </div>
           <p className="settings-hint">
             Click a binding, then press the combination. One command per chord; built-in
-            shortcuts (⌘O, ⌘P, …) take precedence.
+            shortcuts (⌘O, ⌘P, …) take precedence. In the editor, press Escape then Tab
+            to move focus out, or F6 to switch panes.
           </p>
         </section>
 
