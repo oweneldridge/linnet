@@ -101,6 +101,12 @@ async function holdSwitch(
     sent.push(`${body.cmd}@${backend === to.url ? "new" : "old"}`);
     return route.fulfill({ response: resp }).catch(() => {});
   });
+  await page.route("**/api/plugin/**", async (route) => {
+    const u = new URL(route.request().url());
+    const resp = await route.fetch({ url: `${backend}${u.pathname}${u.search}` }).catch(() => null);
+    if (!resp) return;
+    return route.fulfill({ response: resp }).catch(() => {});
+  });
   return sent;
 }
 
