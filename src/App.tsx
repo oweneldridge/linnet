@@ -5244,7 +5244,7 @@ export default function App() {
         const newBaseKey = normalizeName(newBase);
         const taken =
           preNotes.some((n) => n.path !== oldPath && normalizeName(n.name) === newBaseKey) ||
-          preIndex.allAliases().some((a) => a.rel !== newRel && normalizeName(a.alias) === newBaseKey);
+          index.current.allAliases().some((a) => a.rel !== newRel && normalizeName(a.alias) === newBaseKey);
         const newRelNoExt = newRel.replace(/\.md$/i, "");
 
         // The renamed note's own links: self-links retargeted, and any link whose
@@ -5279,8 +5279,9 @@ export default function App() {
               if (!destNote) return null;
               const destKey = normalizeName(destNote.name);
               const destTaken =
-                preNotes.some((n) => n.path !== dest && normalizeName(n.name) === destKey) ||
-                preIndex.allAliases().some((a) => a.rel !== destNote.rel && normalizeName(a.alias) === destKey);
+                normalizeName(newBase) === destKey ||
+                preNotes.some((n) => n.path !== dest && n.path !== oldPath && normalizeName(n.name) === destKey) ||
+                index.current.allAliases().some((a) => a.rel !== destNote.rel && normalizeName(a.alias) === destKey);
               return linkTargetForFormat(
                 fmt,
                 destNote.rel.replace(/\.md$/i, ""),
