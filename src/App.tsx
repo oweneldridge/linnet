@@ -1025,32 +1025,38 @@ export default function App() {
       return next;
     });
   }, []);
-  const loadVault = useCallback(async () => {
-    let startSeq = saveSeq.current;
-    let startGen = structGen.current;
-    let [read, atts] = await Promise.all([readVault(), listAttachments()]);
-    // A note created, renamed or deleted in the app during the read isn't in
-    // that listing, and taking it would drop or revive one: read again.
-    for (let retry = 0; retry < 3 && structGen.current !== startGen; retry++) {
-      startSeq = saveSeq.current;
-      startGen = structGen.current;
-      [read, atts] = await Promise.all([readVault(), listAttachments()]);
-    }
-    if (!showHiddenRef.current) {
-      read = read.filter((n) => !isHiddenRel(n.rel));
-      atts = atts.filter((a) => !isHiddenRel(a.rel));
-    }
-    const list = read.map((n) => {
-      const w = lastSave.current.get(n.path);
-      return w && w.seq > startSeq ? { ...n, content: w.content } : n;
-    });
-    index.current.build(list);
-    notesRef.current = list; // the next save's baseline, before React re-renders
-    setNotes(list);
-    setAttachmentsList(atts);
-    bumpStructure();
-    return { notes: list, attachments: atts };
-  }, [bumpStructure]);
+  const loadVault = useCallback(
+    async (isCurrent?: () => Promise<boolean>): Promise<{ notes: VaultNote[]; attachments: Attachment[]; stale?: boolean }> => {
+      let startSeq = saveSeq.current;
+      let startGen = structGen.current;
+      let [read, atts] = await Promise.all([readVault(), listAttachments()]);
+      if (isCurrent && !(await isCurrent())) return { notes: [], attachments: [], stale: true };
+      // A note created, renamed or deleted in the app during the read isn't in
+      // that listing, and taking it would drop or revive one: read again.
+      for (let retry = 0; retry < 3 && structGen.current !== startGen; retry++) {
+        startSeq = saveSeq.current;
+        startGen = structGen.current;
+        [read, atts] = await Promise.all([readVault(), listAttachments()]);
+        if (isCurrent && !(await isCurrent())) return { notes: [], attachments: [], stale: true };
+      }
+      if (!showHiddenRef.current) {
+        read = read.filter((n) => !isHiddenRel(n.rel));
+        atts = atts.filter((a) => !isHiddenRel(a.rel));
+      }
+      const list = read.map((n) => {
+        const w = lastSave.current.get(n.path);
+        return w && w.seq > startSeq ? { ...n, content: w.content } : n;
+      });
+      if (isCurrent && !(await isCurrent())) return { notes: [], attachments: [], stale: true };
+      index.current.build(list);
+      notesRef.current = list; // the next save's baseline, before React re-renders
+      setNotes(list);
+      setAttachmentsList(atts);
+      bumpStructure();
+      return { notes: list, attachments: atts };
+    },
+    [bumpStructure],
+  );
 
   // Notes over the index cap are listed without their text. While one is shown,
   // this holds the text last seen on disk, its save baseline; the listing never
@@ -1327,23 +1333,28 @@ export default function App() {
   const writeViewer = useCallback(
     async (path: string, doc: string, force = false) => {
       setSaving(true);
+      const vault = vaultRef.current;
       const gen = shownGen.current;
       try {
+        if (!vault || vaultRef.current !== vault) return;
         const att = attachmentsRef.current.find((a) => a.path === path);
         const rel = att?.rel;
         const write = /\.base$/i.test(path) ? writeBase : writeCanvas;
         // The baseline (seeded on open, refreshed on each save) is what Basalt
         // last saw on disk; the core refuses the write if the file moved on.
         const baseline = rel !== undefined && !force ? selfWrites.current.get(rel) : undefined;
+        if (vaultRef.current !== vault) return;
         try {
           await write(path, doc, baseline);
         } catch (e) {
+          if (vaultRef.current !== vault) return;
           if (!isWriteConflict(e)) throw e;
           addConflict(path);
           // "Mine" is the newest edit, not the doc of a save that lost the race.
           if (!pending.current.has(path)) pending.current.set(path, doc);
           return;
         }
+        if (vaultRef.current !== vault) return;
         setSaveError(null);
         retryDelay.current = 2000;
         if (rel !== undefined) rememberSelfWrite(rel, doc); // AFTER a successful write
@@ -1358,6 +1369,7 @@ export default function App() {
           }
         }
       } catch (e) {
+        if (vaultRef.current !== vault) return;
         if (!pending.current.has(path) && attachmentsRef.current.some((a) => a.path === path)) {
           pending.current.set(path, doc);
         }
@@ -1365,7 +1377,7 @@ export default function App() {
         retryLater();
       } finally {
         savesDone.current++;
-        if (shownGen.current === gen) setSaving(false);
+        if (shownGen.current === gen && vaultRef.current === vault) setSaving(false);
       }
     },
     [rememberSelfWrite, addConflict],
@@ -2001,8 +2013,15 @@ export default function App() {
   // state falls back to the default (an editor pane + a right dock), and a
   // restored layout without a right dock gets one grafted on (v1/v2 migration).
   const restoreWorkspace = useCallback(
-    async (savedWs: string | null, list: VaultNote[], atts: Attachment[]) => {
+    async (
+      savedWs: string | null,
+      list: VaultNote[],
+      atts: Attachment[],
+      isCurrent?: () => Promise<boolean>,
+    ): Promise<boolean> => {
+      const viewerBaselines: [string, string][] = [];
       const commit = (rebuilt: Record<string, Pane>, lay: LayoutNode, focus: string | null) => {
+        for (const [rel, doc] of viewerBaselines) rememberSelfWrite(rel, doc);
         panesRef.current = rebuilt;
         layoutRef.current = lay;
         focusedIdRef.current = focus;
@@ -2019,7 +2038,8 @@ export default function App() {
         return { pane: makeLeftDock(id), leaf: { kind: "leaf", id } };
       };
       // A fresh workspace: file-tree dock | editor | right dock.
-      const buildDefault = () => {
+      const buildDefault = async () => {
+        if (isCurrent && !(await isCurrent())) return false;
         const left = leftDockLeaf();
         const centerId = `pane${(paneCounter.current += 1)}`;
         const center: Pane = { id: centerId, tabs: [], active: null, doc: "" };
@@ -2031,6 +2051,7 @@ export default function App() {
           children: [left.leaf, { kind: "leaf", id: centerId }, right.leaf],
         };
         commit({ [left.pane.id]: left.pane, [centerId]: center, [right.pane.id]: right.pane }, lay, centerId);
+        return true;
       };
 
       if (!savedWs) return buildDefault();
@@ -2068,7 +2089,13 @@ export default function App() {
         if (!isViewPath(active)) {
           try {
             doc = await readToOpen(active);
+            if (isCurrent && !(await isCurrent())) return false;
+            if (isViewerPath(active)) {
+              const att = atts.find((a) => a.path === active);
+              if (att) viewerBaselines.push([att.rel, doc]);
+            }
           } catch {
+            if (isCurrent && !(await isCurrent())) return false;
             shown = null; // unreadable: no editor on placeholder text
           }
         }
@@ -2083,6 +2110,7 @@ export default function App() {
       let lay: LayoutNode | null = ws.layout;
       for (const id of ids) if (!rebuilt[id] && lay) lay = removeLeaf(lay, id);
       if (!lay || Object.keys(rebuilt).length === 0) return buildDefault();
+      if (isCurrent && !(await isCurrent())) return false;
       paneCounter.current = Math.max(paneCounter.current, maxN);
       // One-time migration: pre-v3 workspaces (fixed sidebars) get docks grafted
       // on. A v3 workspace is respected as-is, so a dock the user closed stays
@@ -2101,8 +2129,9 @@ export default function App() {
       }
       const focus = ws.focusedId && rebuilt[ws.focusedId] ? ws.focusedId : firstLeafId(lay);
       commit(rebuilt, lay, focus);
+      return true;
     },
-    [],
+    [rememberSelfWrite, readToOpen],
   );
 
   const switchTo = useCallback(
@@ -2138,11 +2167,15 @@ export default function App() {
       // effect and overwrites it) so it survives until restore below.
       const savedWs = localStorage.getItem(workspaceKey(root));
       recents.current = loadRecents(root);
-      obsConfigRef.current = await readObsidianConfig().catch(() => null);
-      setStrictLineBreaks(obsConfigRef.current?.strictLineBreaks ?? false);
-      setLineNumbers(obsConfigRef.current?.showLineNumber ?? false);
-      if (localStorage.getItem(READABLE_WIDTH_KEY) === null) setReadableWidth(obsConfigRef.current?.readableLineLength ?? true);
-      setBookmarks(await readObsidianBookmarks().catch(() => []));
+      const cfg = await readObsidianConfig().catch(() => null);
+      if (!(await stillCurrent(gen))) return false;
+      const bms = await readObsidianBookmarks().catch(() => []);
+      if (!(await stillCurrent(gen))) return false;
+      obsConfigRef.current = cfg;
+      setStrictLineBreaks(cfg?.strictLineBreaks ?? false);
+      setLineNumbers(cfg?.showLineNumber ?? false);
+      if (localStorage.getItem(READABLE_WIDTH_KEY) === null) setReadableWidth(cfg?.readableLineLength ?? true);
+      setBookmarks(bms);
       // The switch stopped the plugins, so they load again even for this vault.
       pluginsReady.current?.done(); // anything waiting on the last vault's plugins stops waiting
       let done = () => {};
@@ -2199,15 +2232,22 @@ export default function App() {
       // be clickable while the new vault loads.
       setNotes([]);
       index.current.build([]);
-      const { notes: list, attachments: atts } = await loadVault();
-      await restoreWorkspace(savedWs, list, atts);
+      const current = () => stillCurrent(gen);
+      const loaded = await loadVault(current);
+      if (loaded.stale || !(await stillCurrent(gen))) return false;
+      const { notes: list, attachments: atts } = loaded;
+      if (!(await restoreWorkspace(savedWs, list, atts, current)) || !(await stillCurrent(gen))) return false;
       // "Move tab to new window" spawns a window that opens the note directly —
       // use the freshly loaded list (notesRef isn't updated until a render).
       if (openNoteRel) {
         const target = list.find((n) => n.rel === openNoteRel);
-        if (target) await openInPane(ensureWorkspace(), target.path);
+        if (target) {
+          await openInPane(ensureWorkspace(), target.path);
+          if (!(await stillCurrent(gen))) return false;
+        }
       }
       await listenerReady.current?.promise; // ensure we can hear events first
+      if (!(await stillCurrent(gen))) return false;
       startWatching().catch(() => {
         /* watcher unavailable — degrade gracefully */
       });
@@ -2697,10 +2737,14 @@ export default function App() {
   // Full-index rescan (folder rename/delete — the watcher can't enumerate the
   // affected notes, so reload everything and reconcile the open note).
   const handleRescan = useCallback(async () => {
-    if (!vaultRef.current) return;
+    const vault = vaultRef.current;
+    if (!vault) return;
+    const gen = shownGen.current;
     // Snapshot each pane's live note content before the reload.
     const prevByPath = new Map(notesRef.current.map((n) => [n.path, n.content]));
-    const { notes: list, attachments: atts } = await loadVault();
+    const loaded = await loadVault(async () => vaultRef.current === vault && (await stillCurrent(gen)));
+    if (loaded.stale || vaultRef.current !== vault || !(await stillCurrent(gen))) return;
+    const { notes: list, attachments: atts } = loaded;
     changedBuf.current.clear(); // the reload covered anything still buffered
     const byPath = new Map(list.map((n) => [n.path, n]));
     const attPaths = new Set(atts.map((a) => a.path));
@@ -2718,6 +2762,7 @@ export default function App() {
           const rel = attByPath.get(path)?.rel;
           void readNote(path)
             .then((fresh) => {
+              if (vaultRef.current !== vault) return;
               // Our OWN write echoing back through the watcher — ignore it (same
               // content-based suppression notes get via processChanges).
               if ((rel !== undefined && selfWrites.current.get(rel) === fresh) || isBeingWritten(path, fresh)) return;
@@ -2812,7 +2857,7 @@ export default function App() {
         } catch {
           return;
         }
-        if (isWriting(path) || bigGen.current.get(path) !== gen || fresh === bigBase.current.get(path)) return;
+        if (vaultRef.current !== vault || isWriting(path) || bigGen.current.get(path) !== gen || fresh === bigBase.current.get(path)) return;
         setBigBase(path, fresh);
         if (pending.current.has(path)) {
           addConflict(path);
@@ -2824,8 +2869,8 @@ export default function App() {
       }),
     );
     // Back after a gap: anything that couldn't be saved meanwhile goes now.
-    if (pending.current.size > 0) void flushAllRef.current();
-  }, [loadVault, addConflict, patchPane, rememberSelfWrite, setBigBase, bumpIndex]);
+    if (vaultRef.current === vault && pending.current.size > 0) void flushAllRef.current();
+  }, [loadVault, addConflict, patchPane, rememberSelfWrite, setBigBase, bumpIndex, stillCurrent]);
 
   // Showing dot files reads the vault again to find them. Hiding them drops
   // them from what's loaded, at once, however long a big vault takes to read.
@@ -3194,7 +3239,8 @@ export default function App() {
   const handleReloadFromDisk = useCallback(async () => {
     const id = focusedIdRef.current;
     const path = id ? panesRef.current[id]?.active : null;
-    if (!id || !path) return;
+    const vault = vaultRef.current;
+    if (!id || !path || !vault) return;
     const t = saveTimers.current.get(path);
     if (t !== undefined) {
       window.clearTimeout(t);
@@ -3204,26 +3250,33 @@ export default function App() {
     clearConflict(path);
     try {
       const doc = await readNote(path);
+      if (vaultRef.current !== vault) return;
       // The text just read is the new save baseline: selfWrites for a viewer,
-      // the index copy for a note (else the next save conflicts again).
+      // bigBase for an unlisted note, or the index copy (else the next save conflicts again).
       const att = isViewerPath(path) ? attachmentsRef.current.find((a) => a.path === path) : undefined;
       if (att) rememberSelfWrite(att.rel, doc);
-      const meta = att ? undefined : notesRef.current.find((n) => n.path === path);
-      if (meta && meta.content !== doc) {
-        const updated: VaultNote = { ...meta, content: doc, ...writtenNow(doc) };
-        index.current.setNote(updated);
-        notesRef.current = notesRef.current.map((n) => (n.path === path ? updated : n));
-        setNotes((prev) => prev.map((n) => (n.path === path ? updated : n)));
+      if (!att) {
+        const isBig = bigBase.current.has(path) || unlisted(path);
+        if (isBig) setBigBase(path, doc);
+        const meta = notesRef.current.find((n) => n.path === path);
+        if (!isBig && meta && meta.content !== doc) {
+          const updated: VaultNote = { ...meta, content: doc, ...writtenNow(doc) };
+          index.current.setNote(updated);
+          notesRef.current = notesRef.current.map((n) => (n.path === path ? updated : n));
+          setNotes((prev) => prev.map((n) => (n.path === path ? updated : n)));
+        }
       }
-      // Sync every pane showing this note to the on-disk version.
+      // Sync every pane and stacked column showing this note to the on-disk version.
       for (const p of Object.values(panesRef.current)) {
         if (p.active === path) patchPane(p.id, { doc, scrollToLine: undefined });
       }
-      editorApiRef.current?.focus(); // the button that had focus is gone
+      showText(path, doc);
+      if (editorApiRef.current) editorApiRef.current.focus(); // the button that had focus is gone
+      else refocusIfLost();
     } catch {
-      void closeTab(id, path); // vanished — close its tab
+      if (vaultRef.current === vault) void closeTab(id, path); // vanished — close its tab
     }
-  }, [clearConflict, patchPane, closeTab, rememberSelfWrite]);
+  }, [clearConflict, patchPane, closeTab, rememberSelfWrite, setBigBase]);
 
   // Conflict resolution (focused pane): keep local edits, overwriting disk.
   const handleKeepMine = useCallback(async () => {

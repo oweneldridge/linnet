@@ -31,4 +31,23 @@ test.describe("canvas overlapping saves", () => {
     }
     expect(conflict).toBe(false);
   });
+
+  test("a canvas restored on reload catches an outside disk edit instead of overwriting it", async ({ page, vault }) => {
+    await openApp(page, vault);
+    await page.locator(".tree-row.file", { hasText: "Board" }).first().click();
+    await expect(page.locator(".canvas-node")).toHaveCount(1);
+    await settle(page, 1000);
+
+    await page.reload();
+    await expect(page.locator(".canvas-node")).toHaveCount(1);
+
+    await page.route("**/api/events*", (route) => route.abort());
+    vault.write(
+      "Board.canvas",
+      JSON.stringify({ nodes: [{ id: "ext", type: "text", text: "External", x: 50, y: 50, width: 200, height: 80 }], edges: [] }, null, "\t"),
+    );
+    await page.getByRole("button", { name: /card/i }).first().click();
+    await expect(page.locator(".conflict")).toBeVisible({ timeout: 5000 });
+    expect(vault.read("Board.canvas")).toContain("External");
+  });
 });

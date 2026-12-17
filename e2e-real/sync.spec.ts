@@ -466,6 +466,36 @@ test.describe("big notes and a slow rescan", () => {
     await expect(col.locator(".cm-content")).toBeVisible({ timeout: 20000 });
     expect(hung).toBe(true);
   });
+
+  test("Reload on an unlisted big note refreshes its baseline so the next edit saves without conflict", async ({ page, vault }) => {
+    await openApp(page, vault);
+    await openNote(page, "Big");
+    await settle(page, 1000);
+
+    const dropEvents = (route: import("@playwright/test").Route) => route.abort();
+    await page.route("**/api/events*", dropEvents);
+    vault.write("Big.md", big.replace("head line", "head line EXTERNAL"));
+
+    const editor = page.locator(".pane:not(.dock) .cm-content").first();
+    await editor.locator(".cm-line", { hasText: "head line" }).first().click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" LOCAL");
+    await expect(page.locator(".conflict")).toBeVisible({ timeout: 10000 });
+
+    await page.locator(".conflict").getByRole("button", { name: "Reload" }).click();
+    await expect(editor).toContainText("head line EXTERNAL", { timeout: 5000 });
+    await expect(page.locator(".conflict")).toHaveCount(0);
+
+    await page.unroute("**/api/events*", dropEvents);
+    mkdirSync(vault.path("TriggerRescan"));
+    await settle(page, 2500);
+
+    await editor.locator(".cm-line", { hasText: "head line EXTERNAL" }).first().click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" NEXT");
+    await expect.poll(() => vault.read("Big.md").slice(0, 60), { timeout: 10000 }).toContain("head line EXTERNAL NEXT");
+    await expect(page.locator(".conflict")).toHaveCount(0);
+  });
 });
 
 test("slow write and read replies never put back an older save", async ({ page, vault }) => {

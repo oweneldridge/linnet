@@ -1260,3 +1260,71 @@ test.describe("an image paste upload never writes placeholders to disk across sw
     await expect(page.getByRole("alert")).toHaveText("");
   });
 });
+
+test.describe("superseded vault switch during slow loadVault", () => {
+  test.use({ vaultFiles: { "Start.md": "start\n" } });
+
+  test("slow read_vault from superseded switch B never overwrites newer vault C", async ({ page, vault }) => {
+    test.setTimeout(90000);
+    const b = await otherVault({ "Welcome B.md": "b\n" });
+    const c = await otherVault({ "Welcome C.md": "c\n" });
+    try {
+      let backend = vault.url;
+      let readBStarted = false;
+      let queue: Promise<unknown> = Promise.resolve();
+      const one = <T,>(fn: () => Promise<T>) => {
+        const p = queue.then(fn, fn);
+        queue = p.catch(() => {});
+        return p;
+      };
+      await page.addInitScript(
+        ([rb, rc]) =>
+          localStorage.setItem(
+            "basalt.recentVaults",
+            JSON.stringify([
+              { path: rb, name: "VaultB", ts: Date.now() },
+              { path: rc, name: "VaultC", ts: Date.now() - 1000 },
+            ]),
+          ),
+        [b.root, c.root],
+      );
+      await page.route("**/api/invoke", async (route) => {
+        const body = JSON.parse(route.request().postData() ?? "{}");
+        if (body.cmd === "open_vault" && body.args?.path === b.root) {
+          await one(async () => {
+            backend = b.url;
+          });
+          return route.fulfill({ contentType: "application/json", body: JSON.stringify({ result: b.root }) });
+        }
+        if (body.cmd === "open_vault" && body.args?.path === c.root) {
+          await one(async () => {
+            backend = c.url;
+          });
+          return route.fulfill({ contentType: "application/json", body: JSON.stringify({ result: c.root }) });
+        }
+        if (body.cmd === "read_vault" && backend === b.url) {
+          readBStarted = true;
+          const resp = await route.fetch({ url: `${b.url}/api/invoke` }).catch(() => null);
+          if (!resp) return;
+          await new Promise((r) => setTimeout(r, 4000));
+          return route.fulfill({ response: resp }).catch(() => {});
+        }
+        const resp = await one(async () => route.fetch({ url: `${backend}/api/invoke` }).catch(() => null));
+        if (!resp) return;
+        return route.fulfill({ response: resp }).catch(() => {});
+      });
+
+      await openApp(page, vault);
+      await switchTo(page, b.root);
+      await expect.poll(() => readBStarted, { timeout: 10000 }).toBe(true);
+      await switchTo(page, c.root, true);
+      await expect(page.locator(".tree-row.file", { hasText: "Welcome C" })).toBeVisible({ timeout: 15000 });
+      await page.waitForTimeout(5000); // wait past B's slow read_vault settling
+      await expect(page.locator(".tree-row.file", { hasText: "Welcome C" })).toBeVisible();
+      await expect(page.locator(".tree-row.file", { hasText: "Welcome B" })).toHaveCount(0);
+    } finally {
+      await b.stop();
+      await c.stop();
+    }
+  });
+});
