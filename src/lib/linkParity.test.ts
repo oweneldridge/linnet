@@ -8,11 +8,11 @@ import { VaultIndex } from "./vaultIndex";
 
 type Step = { do: string; name?: string; what?: string; path?: string; content?: string };
 
-const BASALT_CHOICES = new Set([
-  "lr-42", // Obsidian's answer depends on which copy arrived first. Basalt goes by path: see linkpath.test.ts.
-  "lr-30", // Basalt also lets a plain [[alias]] reach its note. Obsidian leaves it unresolved.
+const LINNET_CHOICES = new Set([
+  "lr-42", // Obsidian's answer depends on which copy arrived first. Linnet goes by path: see linkpath.test.ts.
+  "lr-30", // Linnet also lets a plain [[alias]] reach its note. Obsidian leaves it unresolved.
   "ld-09", // The same choice as lr-30.
-  "lr-65", // Obsidian drops a Markdown link with a malformed escape. Basalt still follows it.
+  "lr-65", // Obsidian drops a Markdown link with a malformed escape. Linnet still follows it.
 ]);
 
 function walk(dir: string, base = dir, out: string[] = []): string[] {
@@ -27,7 +27,7 @@ function walk(dir: string, base = dir, out: string[] = []): string[] {
 function recorded(prefixes: string[]) {
   const cases = [];
   for (const id of readdirSync("parity/cases").sort()) {
-    if (!prefixes.some((p) => id.startsWith(`${p}-`)) || BASALT_CHOICES.has(id)) continue;
+    if (!prefixes.some((p) => id.startsWith(`${p}-`)) || LINNET_CHOICES.has(id)) continue;
     const golden = join("parity/goldens", id, "observations.json");
     if (!existsSync(golden)) continue;
     const steps: Step[] = JSON.parse(readFileSync(join("parity/cases", id, "steps.json"), "utf8"));

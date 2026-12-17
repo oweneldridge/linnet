@@ -13,7 +13,7 @@
 //
 // NOT full Obsidian-Kanban: no per-card metadata UI, no archive, no board
 // settings, no swimlanes. One board per block for editing.
-const { Plugin, Notice } = require("basalt");
+const { Plugin, Notice } = require("linnet");
 
 // ---- pure model: parse / serialize / locate (unit-tested) ----------------
 const HEADING = /^##\s+(.*)$/;

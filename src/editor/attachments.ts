@@ -89,7 +89,7 @@ function insertAll(view: EditorView, files: File[], pos: number, opts: Attachmen
 
 // A note dragged from the file tree carries its path under this MIME type
 // (see Sidebar). Dropping it in the editor inserts a `[[wikilink]]`.
-const NOTE_MIME = "application/x-basalt-note";
+const NOTE_MIME = "application/x-linnet-note";
 
 export function attachments(opts: AttachmentOptions): Extension {
   return EditorView.domEventHandlers({

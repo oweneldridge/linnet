@@ -349,9 +349,9 @@ export function embedBody(
     });
     const nextChain = [...chain, resolved.path];
     // Resolve images relative to the EMBEDDED note (again once raw HTML is in).
-    const images = () => body.querySelectorAll<HTMLImageElement>("img[data-basalt-img]").forEach((img) => {
-      const target = img.dataset.basaltImg ?? "";
-      img.removeAttribute("data-basalt-img");
+    const images = () => body.querySelectorAll<HTMLImageElement>("img[data-linnet-img]").forEach((img) => {
+      const target = img.dataset.linnetImg ?? "";
+      img.removeAttribute("data-linnet-img");
       if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("//")) {
         if (isRemoteUrl(target) && !remoteImagesAllowed()) img.replaceWith(blockedImage(target, img.alt));
         else img.src = target;
@@ -365,22 +365,22 @@ export function embedBody(
     // Render math + sanitize raw HTML inside the embed (lazy, like the reader).
     if (body.querySelector("[data-math]")) void import("./math").then((m) => m.fillMath(body));
     images();
-    if (body.querySelector("[data-basalt-html]")) {
+    if (body.querySelector("[data-linnet-html]")) {
       void import("./sanitize").then((m) => {
         m.fillRawHtml(body);
         images();
       });
     }
-    if (body.querySelector("[data-basalt-media]")) {
+    if (body.querySelector("[data-linnet-media]")) {
       void import("./media").then((m) => m.fillMedia(body, (t) => host.resolveImage(t, resolved.rel)));
     }
     // Recurse into nested embeds (breadth-capped via the shared budget).
-    body.querySelectorAll<HTMLElement>("[data-basalt-embed]").forEach((marker) => {
+    body.querySelectorAll<HTMLElement>("[data-linnet-embed]").forEach((marker) => {
       if (budget.n > MAX_TOTAL_EMBEDS) {
         marker.replaceWith(box("embed-error", "Embed limit reached"));
         return;
       }
-      const t = marker.dataset.basaltEmbed ?? "";
+      const t = marker.dataset.linnetEmbed ?? "";
       marker.replaceWith(renderEmbedElement(t, resolved.rel, host, nextChain, budget));
     });
   };

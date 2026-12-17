@@ -3,7 +3,7 @@
 // its own pass. This is a pure string renderer (no DOM) so it's unit-testable
 // and reusable for file export; ALL user text is HTML-escaped, and only a fixed
 // set of tags/classes is emitted, so the output is safe to insert via
-// innerHTML. Vault-relative images are emitted as <img data-basalt-img> for the
+// innerHTML. Vault-relative images are emitted as <img data-linnet-img> for the
 // Reading component to resolve asynchronously (same as the editor).
 //
 // Parsing is @lezer/markdown, the parser Live Preview runs on (CommonMark +
@@ -449,7 +449,7 @@ function inlineHtml(tag: string): string | null {
   if (name === "a") return `<a class="md-link" data-href="${escapeHtml(attrs.href ?? "")}"${safe}>`;
   if (name === "img") {
     const size = ["width", "height"].map((k) => (/^\d+$/.test(attrs[k] ?? "") ? ` ${k}="${attrs[k]}"` : "")).join("");
-    return `<img class="md-image" data-basalt-img="${escapeHtml(mdImageTarget(attrs.src ?? ""))}" alt="${escapeHtml(attrs.alt ?? "")}"${size}${safe} />`;
+    return `<img class="md-image" data-linnet-img="${escapeHtml(mdImageTarget(attrs.src ?? ""))}" alt="${escapeHtml(attrs.alt ?? "")}"${size}${safe} />`;
   }
   return `<${name}${safe}>`;
 }
@@ -470,9 +470,9 @@ function embed(inner: string): string {
   const target = name.trim();
   const pathPart = target.split("#")[0];
   if (IMG_EXT.test(pathPart))
-    return `<img class="md-embed" data-basalt-img="${escapeHtml(target)}" alt="${escapeHtml(target)}"${size} />`;
-  if (MEDIA_EXT.test(pathPart)) return `<span class="md-media-ref" data-basalt-media="${escapeHtml(target)}"></span>`;
-  return `<span class="md-embed-ref" data-basalt-embed="${escapeHtml(text.split("|")[0].trim())}"></span>`;
+    return `<img class="md-embed" data-linnet-img="${escapeHtml(target)}" alt="${escapeHtml(target)}"${size} />`;
+  if (MEDIA_EXT.test(pathPart)) return `<span class="md-media-ref" data-linnet-media="${escapeHtml(target)}"></span>`;
+  return `<span class="md-embed-ref" data-linnet-embed="${escapeHtml(text.split("|")[0].trim())}"></span>`;
 }
 
 const refKey = (s: string) => s.replace(/^\[|\]$/g, "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -668,7 +668,7 @@ class Inline {
     href = unescapeMd(href);
     if (isImage) {
       const { name, size } = sized(this.doc.src.slice(open.to, close.from));
-      this.out += `<img class="md-image" data-basalt-img="${escapeHtml(mdImageTarget(href))}" alt="${escapeHtml(unescapeMd(name))}"${size} />`;
+      this.out += `<img class="md-image" data-linnet-img="${escapeHtml(mdImageTarget(href))}" alt="${escapeHtml(unescapeMd(name))}"${size} />`;
       return;
     }
     this.out += `<a class="md-link" data-href="${escapeHtml(href)}">`;
@@ -913,7 +913,7 @@ class Blocks {
         const src = this.src(n);
         const end = src.indexOf("-->");
         const tail = end < 0 ? "" : src.slice(end + 3).trim();
-        return tail ? `<div class="raw-html" data-basalt-html="${escapeHtml(tail)}"></div>` : "";
+        return tail ? `<div class="raw-html" data-linnet-html="${escapeHtml(tail)}"></div>` : "";
       }
       case "LinkReference":
         if (isCaretLinkRef(this.doc.src, n)) {
@@ -953,7 +953,7 @@ class Blocks {
     const src = this.src(n);
     const lines = src.split("\n");
     if (!lines[0].includes(">")) return `<p>${escapeHtml(src)}</p>`;
-    const raw = (h: string) => `<div class="raw-html" data-basalt-html="${escapeHtml(h)}"></div>`;
+    const raw = (h: string) => `<div class="raw-html" data-linnet-html="${escapeHtml(h)}"></div>`;
     const k = htmlLines(lines);
     if (k < 0) return raw(src);
     const at = lineOf(this.doc, n.from) + k + 1;

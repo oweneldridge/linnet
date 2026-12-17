@@ -15,7 +15,7 @@ let mermaidPromise: Promise<MermaidApi> | null = null;
 let counter = 0;
 const cache = new Map<string, string>();
 
-/** Mermaid theme tracking Basalt's appearance (read from the document root). */
+/** Mermaid theme tracking Linnet's appearance (read from the document root). */
 export function mermaidTheme(): "dark" | "default" {
   return document.documentElement.dataset.theme === "light" ? "default" : "dark";
 }
@@ -59,7 +59,7 @@ export async function renderMermaid(source: string): Promise<MermaidResult> {
       securityLevel: "strict",
       fontFamily: "inherit",
     });
-    const { svg } = await mermaid.render(`basalt-mermaid-${(counter += 1)}`, src);
+    const { svg } = await mermaid.render(`linnet-mermaid-${(counter += 1)}`, src);
     cache.set(key, svg);
     return { svg };
   } catch (e) {

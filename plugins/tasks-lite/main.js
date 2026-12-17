@@ -1,11 +1,11 @@
-// Tasks Lite — a `tasks` code-block query (obsidian-tasks subset) for Basalt.
+// Tasks Lite — a `tasks` code-block query (obsidian-tasks subset) for Linnet.
 // Scans every note for checkbox lines, filters/sorts them, and renders a linked
 // checkbox list. Supported filters: done | not done | has/no due date | due
 // before|after|on <YYYY-MM-DD> | path includes|does not include <text> |
 // description includes <text> | tags include <tag>; plus `sort by due|
 // description` and `limit <n>`. Not full obsidian-tasks (no recurrence, no
 // editing, no priority emojis beyond parsing).
-const { Plugin } = require("basalt");
+const { Plugin } = require("linnet");
 
 const TASK_RE = /^\s*[-*+] \[([ xX/\-])\]\s+(.*)$/;
 const DUE_RE = /(?:📅|\[due::\s*)\s*(\d{4}-\d{2}-\d{2})/;

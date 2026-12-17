@@ -5,6 +5,6 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 
-localStorage.setItem("basalt.lastVault", "/mock/vault");
+localStorage.setItem("linnet.lastVault", "/mock/vault");
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<App />);

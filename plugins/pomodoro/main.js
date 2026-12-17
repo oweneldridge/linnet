@@ -1,7 +1,7 @@
-// Pomodoro Timer — a first-party Basalt plugin. Demonstrates the plugin API:
+// Pomodoro Timer — a first-party Linnet plugin. Demonstrates the plugin API:
 // addStatusBarItem, registerInterval, addCommand, addSettingTab, loadData/saveData,
 // registerDomEvent, and Notice. Pure client-side; no vault writes.
-const { Plugin, Notice, PluginSettingTab } = require("basalt");
+const { Plugin, Notice, PluginSettingTab } = require("linnet");
 
 const DEFAULTS = { work: 25, shortBreak: 5, longBreak: 15, cycles: 4 };
 

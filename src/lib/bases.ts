@@ -162,12 +162,12 @@ export interface BaseDef {
   /** custom summary formulas (receive `values`) */
   summaries: Record<string, string>;
   views: BaseViewDef[];
-  /** Original parsed root — everything Basalt's editor doesn't touch
+  /** Original parsed root — everything Linnet's editor doesn't touch
    * (formulas, properties, top-level filters, unknown keys) round-trips
    * through here so a save never drops it. */
   raw?: Record<string, unknown>;
   /** The exact source text, so serializeBase can edit through a YAML Document
-   * and preserve comments/formatting Basalt only rewrites the `views` of. */
+   * and preserve comments/formatting Linnet only rewrites the `views` of. */
   rawText?: string;
 }
 
@@ -256,12 +256,12 @@ export function parseBase(text: string): BaseDef | null {
   return { filters: filterNode(root.filters), formulas, display, summaries, views, raw: root, rawText: text };
 }
 
-/** Rebuild the plain `views` array Basalt writes. Only the keys in Obsidian's
+/** Rebuild the plain `views` array Linnet writes. Only the keys in Obsidian's
  * documented .base view schema (help.obsidian.md/bases/syntax) are written from
  * the model — `type`, `name`, `limit`, `order`, `image`, `groupBy`, and a
  * simple string `filters`; everything else round-trips through each view's
  * `raw`. Obsidian documents no per-view `sort` key, so we never emit one (a
- * legacy Basalt `sort` survives via raw). A nested/unchanged filter is left in
+ * legacy `sort` survives via raw). A nested/unchanged filter is left in
  * raw verbatim — only a simple string filter (the only kind the editor edits)
  * is re-written. */
 function buildViews(def: BaseDef): Record<string, unknown>[] {
@@ -298,7 +298,7 @@ function buildViews(def: BaseDef): Record<string, unknown>[] {
   });
 }
 
-/** Serialize a BaseDef back to `.base` YAML. Basalt only edits VIEW-level
+/** Serialize a BaseDef back to `.base` YAML. Linnet only edits VIEW-level
  * fields, so — to preserve comments, blank lines, and formatting on the live
  * shared file — it edits through a YAML Document and replaces ONLY the `views`
  * node; everything else (top-level filters, formulas, properties, comments)
@@ -396,7 +396,7 @@ class RegexVal {
   constructor(public re: RegExp) {}
 }
 /** html()/image()/icon() results — the component decides how to render them
- * (html is shown as plain text: Basalt does not execute HTML from a .base). */
+ * (html is shown as plain text: Linnet does not execute HTML from a .base). */
 export class RenderVal {
   constructor(
     public kind: "html" | "image" | "icon",
@@ -1463,7 +1463,7 @@ function globalCall(name: string, argAsts: Ast[], ctx: EvalCtx): Val {
       return p === null ? null : new RenderVal("icon", toText(p));
     }
     case "html": {
-      // Rendered as plain text by Basalt (no HTML execution from a .base).
+      // Rendered as plain text by Linnet (no HTML execution from a .base).
       const [p] = argVals(argAsts, ctx);
       return p === null ? null : new RenderVal("html", toText(p));
     }

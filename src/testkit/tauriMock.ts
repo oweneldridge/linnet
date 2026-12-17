@@ -100,7 +100,7 @@ function invokeNow<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
       const path = String(a.path);
       const current = files.get(path) ?? notes.get(path)?.content;
       if (typeof a.expected === "string" && (current === undefined || (current !== a.expected && current !== a.content))) {
-        return Promise.reject("Changed on disk since Basalt last read it");
+        return Promise.reject("Changed on disk since Linnet last read it");
       }
       if (files.has(path)) files.set(path, String(a.content));
       const n = notes.get(path);
@@ -159,7 +159,7 @@ function invokeNow<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
           minAppVersion: "",
           data: null,
           code: [
-            'const { Plugin, PluginSettingTab, Notice } = require("basalt");',
+            'const { Plugin, PluginSettingTab, Notice } = require("linnet");',
             "module.exports = class extends Plugin {",
             "  onload() {",
             "    const tab = new PluginSettingTab(this.app, this);",
@@ -198,7 +198,7 @@ function invokeNow<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
       return ok({ path: `${VAULT}/${name}`, rel: name, name, mtime: now, ctime: now, size: 0 });
     }
     case "begin_attachment": {
-      const tempRel = `.basalt-tmp-mock-${++uploadSeq}.tmp`;
+      const tempRel = `.linnet-tmp-mock-${++uploadSeq}.tmp`;
       pendingUploads.set(tempRel, { chunks: [] });
       return ok(tempRel);
     }
@@ -228,7 +228,7 @@ function invokeNow<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
       return ok("w1");
     }
     case "take_pending_deep_link":
-      return ok(null); // the harness never launches via a basalt:// URL
+      return ok(null); // the harness never launches via a linnet:// URL
     case "approve_plugin": {
       const id = String(a.id ?? "");
       const hash = String(a.hash ?? "");

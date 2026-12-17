@@ -75,7 +75,7 @@ describe("serializeBase", () => {
     expect(out.views[0].name).toBe("Everything");
     expect(out.views[0].order).toEqual(["file.name", "status", "age"]);
     expect(out.views[0].sort).toEqual([{ property: "status", direction: "DESC" }]);
-    // everything Basalt's editor doesn't touch is preserved
+    // everything Linnet's editor doesn't touch is preserved
     expect(out.formulas.age).toBe("now() - file.ctime");
     expect(out.display.status).toBe("State");
     expect(out.filters).toBe('status != "done"');
@@ -315,7 +315,7 @@ describe("file.* and links", () => {
       ext: "md",
       size: 42,
       mtime: new Date(2026, 0, 10).getTime(),
-      tags: ["book", "project/basalt"],
+      tags: ["book", "project/linnet"],
       linkKeys: ["textbook", "reading/textbook"],
       properties: { status: "todo" },
     });

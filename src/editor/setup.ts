@@ -81,7 +81,7 @@ const wrapSelectionOnType = EditorView.inputHandler.of((view, _from, _to, text) 
   return true;
 });
 
-import { basaltThemeFor, basaltHighlight } from "./theme";
+import { linnetThemeFor, linnetHighlight } from "./theme";
 import { livePreview } from "./livePreview";
 import { tables } from "./tables";
 import { frontmatter } from "./frontmatter";
@@ -292,7 +292,7 @@ export function setSpellcheck(view: EditorView, on: boolean): void {
 
 /** Swap the editor theme between dark and light without rebuilding the editor. */
 export function setEditorTheme(view: EditorView, dark: boolean): void {
-  view.dispatch({ effects: themeCompartment.reconfigure(basaltThemeFor(dark)) });
+  view.dispatch({ effects: themeCompartment.reconfigure(linnetThemeFor(dark)) });
 }
 
 /** Re-apply the current set of plugin editor extensions to a live editor, and
@@ -424,8 +424,8 @@ export function createEditorState(
         { key: "Backspace", run: deleteMarkupOnly },
       ]),
     ),
-    basaltHighlight,
-    themeCompartment.of(basaltThemeFor(dark)),
+    linnetHighlight,
+    themeCompartment.of(linnetThemeFor(dark)),
     // Heading folding — outside the render compartment, so it works in both
     // Live Preview and source mode.
     headingFold,

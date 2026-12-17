@@ -28,9 +28,9 @@ class HtmlBlockWidget extends WidgetType {
     wrap.replaceChildren(sanitizeToFragment(this.source)); // DOMPurify: no scripts, styles or handlers
     // A vault image in it loads through the note's resolver.
     const host = getTranscludeHost();
-    wrap.querySelectorAll<HTMLImageElement>("img[data-basalt-img]").forEach((img) => {
-      const target = img.dataset.basaltImg ?? "";
-      img.removeAttribute("data-basalt-img");
+    wrap.querySelectorAll<HTMLImageElement>("img[data-linnet-img]").forEach((img) => {
+      const target = img.dataset.linnetImg ?? "";
+      img.removeAttribute("data-linnet-img");
       void host?.resolveImage(target, this.notePath).then((url) => {
         if (url) img.src = url;
       });

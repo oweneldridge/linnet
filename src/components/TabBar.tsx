@@ -41,7 +41,7 @@ interface Props {
 }
 
 // A tab drag carries "<paneId>\n<path>" under this private MIME type.
-const TAB_MIME = "application/x-basalt-tab";
+const TAB_MIME = "application/x-linnet-tab";
 
 export function TabBar({ paneId, tabs, activePath, onSelect, onClose, onNew, onTogglePin, onTabDrop, onContextMenu, onDragStateChange, linked, onToggleLink, stacked, onToggleStacked, dock, where }: Props) {
   // Index the drop indicator sits before (null = none, tabs.length = at end).

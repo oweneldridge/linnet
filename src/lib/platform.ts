@@ -1,10 +1,10 @@
 // Platform transport. The frontend talks to its backend the same way whether
-// it's the desktop app (Tauri IPC) or the web app (HTTP/SSE to basalt-server).
+// it's the desktop app (Tauri IPC) or the web app (HTTP/SSE to linnet-server).
 // Everything funnels through here, chosen at RUNTIME by `isTauri`, so one build
 // serves both: in the Tauri webview it uses IPC; served over HTTP it uses fetch.
 //
 // The desktop path is a straight pass-through to @tauri-apps/api (behaviour is
-// identical to importing it directly). The web path mirrors basalt-server's
+// identical to importing it directly). The web path mirrors linnet-server's
 // contract: POST /api/invoke {cmd,args} and an SSE stream of {event,payload}.
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -15,7 +15,7 @@ import { openUrl as tauriOpenUrl, openPath as tauriOpenPath, revealItemInDir as 
 /** True inside the Tauri desktop shell; false in a plain browser (web app). */
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-// basalt-server is same-origin in production (it serves the built app), and in
+// linnet-server is same-origin in production (it serves the built app), and in
 // dev vite proxies /api → the server (see vite.config.ts). So a relative base
 // works everywhere — no CORS, no cross-origin credentials.
 const API = "";
@@ -154,7 +154,7 @@ export function revealItemInDir(path: string): Promise<void> {
   return Promise.resolve();
 }
 
-/** The vault root basalt-server hosts (web only) — used to seed the app's
+/** The vault root linnet-server hosts (web only) — used to seed the app's
  * last-vault on boot and to answer the web folder picker. */
 export async function webVaultRoot(): Promise<string> {
   const { root } = await fetch(`${API}/api/vault-root`).then((r) => r.json());

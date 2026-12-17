@@ -7,7 +7,7 @@ import type { Extension } from "@codemirror/state";
 
 // All colors are CSS variables (styles.css), so a light/dark switch is a palette
 // flip on <html> — this spec is theme-agnostic. Only CM6's built-in `dark` flag
-// differs between modes (see basaltThemeFor), which EditorPane swaps via a
+// differs between modes (see linnetThemeFor), which EditorPane swaps via a
 // compartment without remounting.
 const themeSpec = {
     "&": {
@@ -375,11 +375,11 @@ const themeSpec = {
 /** The editor theme for a given mode. `dark` only sets CM6's built-in flag; the
  * actual colors come from the CSS-variable palette, which the document root
  * flips. */
-export function basaltThemeFor(dark: boolean): Extension {
+export function linnetThemeFor(dark: boolean): Extension {
   return EditorView.theme(themeSpec, { dark });
 }
 
-export const basaltTheme: Extension = basaltThemeFor(true);
+export const linnetTheme: Extension = linnetThemeFor(true);
 
 const highlight = HighlightStyle.define([
   { tag: t.heading1, fontSize: "1.8em", fontWeight: "700", lineHeight: "1.3" },
@@ -400,4 +400,4 @@ const highlight = HighlightStyle.define([
   { tag: t.comment, color: "var(--code-comment)", fontStyle: "italic" },
 ]);
 
-export const basaltHighlight: Extension = [syntaxHighlighting(highlight), syntaxHighlighting(codeHighlighter)];
+export const linnetHighlight: Extension = [syntaxHighlighting(highlight), syntaxHighlighting(codeHighlighter)];

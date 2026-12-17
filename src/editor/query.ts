@@ -1,4 +1,4 @@
-// Live Preview for ```dataview (and ```basalt-query) fenced blocks: render the
+// Live Preview for ```dataview / ```linnet-query (and legacy ```basalt-query) fenced blocks: render the
 // query result when the cursor is outside the block, reveal the raw source for
 // editing when it's inside. A block replacement, so it comes from a StateField
 // (like mermaid/tables). The result is produced by the QueryHost that App
@@ -17,7 +17,7 @@ export const notePathFacet = Facet.define<string, string>({
   combine: (values) => values[0] ?? "",
 });
 
-const QUERY_LANGS = new Set(["dataview", "basalt-query", "query"]);
+const QUERY_LANGS = new Set(["dataview", "linnet-query", "basalt-query", "query"]);
 
 class QueryWidget extends WidgetType {
   constructor(

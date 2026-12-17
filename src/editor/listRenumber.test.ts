@@ -15,14 +15,14 @@ import { editorMarkdown } from "./markdownExt";
 
 type Step = { do: string; path?: string; at?: { line: number; ch: number }; text?: string; keys?: string };
 
-const BASALT_CHOICES = new Set([
-  "ln-18 sp4.md", // Basalt unindents 4 spaces on Shift-Tab even when indentUnit is tab.
-  "ln-25 indented.md", // Basalt stops list renumbering across indented code blocks rather than merging lists across them.
-  "ln-25 div.md", // Basalt stops list renumbering at HTML blocks (<div>) rather than merging across them.
-  "ln-25 comment.md", // Basalt stops list renumbering at HTML comments (<!-- -->) rather than merging across them.
-  "ln-25 math.md", // Basalt stops list renumbering at math blocks ($$) rather than merging across them.
-  "ln-29 fence.md", // Basalt does not continue or renumber list-like lines inside fenced code blocks.
-  "ln-29 indented.md", // Basalt does not continue or renumber list-like lines inside indented code blocks.
+const LINNET_CHOICES = new Set([
+  "ln-18 sp4.md", // Linnet unindents 4 spaces on Shift-Tab even when indentUnit is tab.
+  "ln-25 indented.md", // Linnet stops list renumbering across indented code blocks rather than merging lists across them.
+  "ln-25 div.md", // Linnet stops list renumbering at HTML blocks (<div>) rather than merging across them.
+  "ln-25 comment.md", // Linnet stops list renumbering at HTML comments (<!-- -->) rather than merging across them.
+  "ln-25 math.md", // Linnet stops list renumbering at math blocks ($$) rather than merging across them.
+  "ln-29 fence.md", // Linnet does not continue or renumber list-like lines inside fenced code blocks.
+  "ln-29 indented.md", // Linnet does not continue or renumber list-like lines inside indented code blocks.
 ]);
 
 const open = (doc: string, line: number, ch: number) => {
@@ -100,7 +100,7 @@ describe("recorded list edits", () => {
       byPath.set(p, [...(byPath.get(p) ?? []), step]);
     }
     for (const [path, fileSteps] of byPath) {
-      if (BASALT_CHOICES.has(`${id} ${path}`)) continue;
+      if (LINNET_CHOICES.has(`${id} ${path}`)) continue;
       it(`${id} ${path}`, () => {
         const doc = readFileSync(join("parity/cases", id, "vault", path), "utf8");
         const want = readFileSync(join("parity/goldens", id, "vault", path), "utf8");
@@ -154,7 +154,7 @@ describe("renumbering", () => {
     expect(enterAt("1. a\n2. b\n- c\n7. d", 0)).toBe("1. a\n2. \n3. b\n- c\n7. d");
   });
 
-  it("Basalt choice: Shift-Tab unindents 4-space nested items and Enter in a fence leaves code untouched", () => {
+  it("Linnet choice: Shift-Tab unindents 4-space nested items and Enter in a fence leaves code untouched", () => {
     expect(replay("1. a\n    1. b\n    2. c\n2. d\n", [{ do: "key", keys: "Shift-Tab", at: { line: 1, ch: 7 } }])).toBe(
       "1. a\n2. b\n    1. c\n3. d\n",
     );

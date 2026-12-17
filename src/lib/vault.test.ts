@@ -4,7 +4,7 @@ import { WRITE_CONFLICT, bufferChange, isWriteConflict, type ChangedNote } from 
 
 describe("WRITE_CONFLICT", () => {
   it("matches the string the Rust core returns", () => {
-    const core = readFileSync(new URL("../../basalt-core/src/lib.rs", import.meta.url), "utf8");
+    const core = readFileSync(new URL("../../linnet-core/src/lib.rs", import.meta.url), "utf8");
     expect(core).toContain(`pub const WRITE_CONFLICT: &str = "${WRITE_CONFLICT}";`);
   });
 

@@ -100,7 +100,7 @@ export function ReadingView({
 
     // Render ```dataview / ```query blocks, replacing their <pre> with the result.
     el.querySelectorAll<HTMLElement>(
-      "pre.md-code > code.language-dataview, pre.md-code > code.language-basalt-query, pre.md-code > code.language-query",
+      "pre.md-code > code.language-dataview, pre.md-code > code.language-linnet-query, pre.md-code > code.language-basalt-query, pre.md-code > code.language-query",
     ).forEach((code) => {
       const pre = code.parentElement;
       if (!pre) return;
@@ -125,8 +125,8 @@ export function ReadingView({
     }
 
     // Transclude ![[Note]] / ![[Note#Heading]] / ![[Note#^block]] embeds inline.
-    el.querySelectorAll<HTMLElement>("span.md-embed-ref[data-basalt-embed]").forEach((marker) => {
-      const target = marker.dataset.basaltEmbed ?? "";
+    el.querySelectorAll<HTMLElement>("span.md-embed-ref[data-linnet-embed]").forEach((marker) => {
+      const target = marker.dataset.linnetEmbed ?? "";
       marker.replaceWith(renderEmbedSource(target, selfRel));
     });
 
@@ -139,7 +139,7 @@ export function ReadingView({
 
     // Sanitize + insert any raw HTML blocks (lazy-load DOMPurify on demand);
     // their vault images resolve like any other.
-    if (el.querySelector("[data-basalt-html]")) {
+    if (el.querySelector("[data-linnet-html]")) {
       void import("../lib/sanitize").then((mod) => {
         if (cancelled || !el.isConnected) return;
         mod.fillRawHtml(el);
@@ -148,7 +148,7 @@ export function ReadingView({
     }
 
     // Audio / video / PDF embeds → players (resolved like images).
-    if (el.querySelector("[data-basalt-media]")) {
+    if (el.querySelector("[data-linnet-media]")) {
       void import("../lib/media").then((mod) => {
         if (!cancelled && el.isConnected) mod.fillMedia(el, (t) => resolver.current(t));
       });
@@ -193,9 +193,9 @@ export function ReadingView({
     // Resolve vault images asynchronously (external http(s) src pass through).
     resolveImages();
     function resolveImages() {
-      el!.querySelectorAll<HTMLImageElement>("img[data-basalt-img]").forEach((img) => {
-        const target = img.dataset.basaltImg ?? "";
-        img.removeAttribute("data-basalt-img");
+      el!.querySelectorAll<HTMLImageElement>("img[data-linnet-img]").forEach((img) => {
+        const target = img.dataset.linnetImg ?? "";
+        img.removeAttribute("data-linnet-img");
         if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("//")) {
           if (isRemoteUrl(target) && !remoteImagesAllowed()) img.replaceWith(blockedImage(target, img.alt));
           else img.src = target; // already a URL

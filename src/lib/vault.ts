@@ -76,7 +76,7 @@ export function openNewWindow(vault?: string, note?: string): Promise<string> {
   return invoke<string>("open_new_window", { vault: vault ?? null, note: note ?? null });
 }
 
-/** The `basalt://` URL the app was launched with (consumed once), or null. */
+/** The `linnet://` (or legacy `basalt://`) URL the app was launched with (consumed once), or null. */
 export function takePendingDeepLink(): Promise<string | null> {
   return invoke<string | null>("take_pending_deep_link");
 }
@@ -86,8 +86,8 @@ export function readNote(path: string): Promise<string> {
 }
 
 /** Error text the core returns when a write's `expected` no longer matches the
- * file on disk (basalt-core WRITE_CONFLICT; keep the two identical). */
-export const WRITE_CONFLICT = "Changed on disk since Basalt last read it";
+ * file on disk (linnet-core WRITE_CONFLICT; keep the two identical). */
+export const WRITE_CONFLICT = "Changed on disk since Linnet last read it";
 
 export function isWriteConflict(e: unknown): boolean {
   return String(e).includes(WRITE_CONFLICT);
@@ -96,7 +96,7 @@ export function isWriteConflict(e: unknown): boolean {
 /** Write a note. With `expected` (what the caller last saw on disk) the core
  * refuses with WRITE_CONFLICT if someone else changed the file in between. */
 // Text being written right now, by path. A write can land, and the watcher
-// read it, before its reply comes back; that text is Basalt's own.
+// read it, before its reply comes back; that text is Linnet's own.
 const inFlight = new Map<string, string[]>();
 
 async function tracked(path: string, content: string, write: Promise<void>): Promise<void> {
@@ -117,12 +117,12 @@ async function tracked(path: string, content: string, write: Promise<void>): Pro
   }
 }
 
-/** Whether Basalt is writing to `path` right now. */
+/** Whether Linnet is writing to `path` right now. */
 export function isWriting(path: string): boolean {
   return inFlight.has(path);
 }
 
-/** Whether `content` is what Basalt is writing to `path` right now. */
+/** Whether `content` is what Linnet is writing to `path` right now. */
 export function isBeingWritten(path: string, content: string): boolean {
   return inFlight.get(path)?.includes(content) ?? false;
 }
@@ -233,7 +233,7 @@ export function abortAttachment(tempRel: string): Promise<void> {
   return invoke<void>("abort_attachment", { tempRel });
 }
 
-/** Read-only view of the Obsidian settings Basalt honors. */
+/** Read-only view of the Obsidian settings Linnet honors. */
 export interface ObsidianConfig {
   newLinkFormat?: string | null;
   useMarkdownLinks?: boolean | null;
@@ -270,11 +270,11 @@ export function readObsidianImport(): Promise<ObsidianImportRaw> {
   return invoke<ObsidianImportRaw>("read_obsidian_import");
 }
 
-/** A CSS snippet from `.basalt/snippets/*.css`. */
+/** A CSS snippet from `.linnet/snippets/*.css` (or legacy `.basalt/snippets/*.css`). */
 export interface CssSnippet {
   name: string;
   css: string;
-  /** From `.obsidian/snippets` (else `.basalt/snippets`). */
+  /** From `.obsidian/snippets` (else `.linnet/snippets` or `.basalt/snippets`). */
   fromObsidian?: boolean;
   /** Listed in Obsidian's appearance.json `enabledCssSnippets`. */
   enabledInObsidian?: boolean;
@@ -283,7 +283,7 @@ export function listCssSnippets(): Promise<CssSnippet[]> {
   return invoke<CssSnippet[]>("list_css_snippets");
 }
 
-/** Raw plugin as read from `.basalt/plugins/<id>/`. */
+/** Raw plugin as read from `.linnet/plugins/<id>/` (or legacy `.basalt/plugins/<id>/`). */
 export interface PluginInfo {
   id: string;
   name: string;

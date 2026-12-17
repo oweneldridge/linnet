@@ -16,7 +16,7 @@ export function calloutIcon(type: string): string {
 }
 
 // Built-in callout types and aliases from help:Editing and formatting/Callouts.md,
-// mapped to Basalt's 7 colour groups (a Basalt choice until a computed-colour probe runs).
+// mapped to Linnet's 7 colour groups (a Linnet choice until a computed-colour probe runs).
 const CALLOUT_COLOR_GROUP: ReadonlyMap<string, string> = new Map([
   ["note", "blue"],
   ["info", "blue"],

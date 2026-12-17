@@ -47,6 +47,8 @@ export function pruneSnapshots(
 // ---------------------------------------------------------------------------
 // IndexedDB store: one record per note, value = Snapshot[] (ascending by ts).
 
+// Kept as "basalt-snapshots" across the Linnet rename so existing desktop/web
+// file-recovery history stays readable without an async IndexedDB copy step.
 const DB_NAME = "basalt-snapshots";
 const STORE = "notes";
 const SEP = "\u0000"; // NUL: can never appear in a vault path/rel

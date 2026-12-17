@@ -63,8 +63,8 @@ describe("inline", () => {
     expect(renderInline("a#b")).toBe("a#b");
   });
   it("images / embeds become resolvable img tags", () => {
-    expect(renderInline("![alt](pic.png)")).toContain('<img class="md-image" data-basalt-img="pic.png"');
-    expect(renderInline("![[diagram.png]]")).toContain('<img class="md-embed" data-basalt-img="diagram.png"');
+    expect(renderInline("![alt](pic.png)")).toContain('<img class="md-image" data-linnet-img="pic.png"');
+    expect(renderInline("![[diagram.png]]")).toContain('<img class="md-embed" data-linnet-img="diagram.png"');
   });
 });
 
@@ -301,7 +301,7 @@ describe("raw HTML", () => {
   it("emits a block-HTML placeholder (filled/sanitized by the reader)", () => {
     const out = renderMarkdown('<div class="box">\nhello\n</div>');
     expect(out).toContain("raw-html");
-    expect(out).toContain('data-basalt-html="');
+    expect(out).toContain('data-linnet-html="');
     // the raw HTML is escaped INTO the attribute (not live in the output)
     expect(out).not.toContain('<div class="box">');
   });
@@ -334,7 +334,7 @@ describe("raw HTML", () => {
     // A common Obsidian daily-note template: <font color=…><center>…<cite>…</cite></center></font>
     const out = renderMarkdown('<font color="#ff0000"><center>Wednesday<cite>a quote</cite></center></font>');
     expect(out).toContain("raw-html");
-    expect(out).toContain('data-basalt-html="');
+    expect(out).toContain('data-linnet-html="');
     // the full source (font/center/cite) is escaped INTO the placeholder for the
     // sanitizer to fill — NOT emitted as escaped literal prose…
     expect(out).toContain("&lt;font color=&quot;#ff0000&quot;&gt;");
@@ -359,12 +359,12 @@ describe("raw HTML — review fixes", () => {
 describe("media embeds", () => {
   it("emits a media marker for audio/video/pdf, not a transclusion", () => {
     const audio = renderMarkdown("![[song.mp3]]");
-    expect(audio).toContain('data-basalt-media="song.mp3"');
-    expect(audio).not.toContain("data-basalt-embed");
-    expect(renderMarkdown("![[paper.pdf]]")).toContain("data-basalt-media");
+    expect(audio).toContain('data-linnet-media="song.mp3"');
+    expect(audio).not.toContain("data-linnet-embed");
+    expect(renderMarkdown("![[paper.pdf]]")).toContain("data-linnet-media");
     // notes still transclude, images still img
-    expect(renderMarkdown("![[Some Note]]")).toContain("data-basalt-embed");
-    expect(renderMarkdown("![[pic.png]]")).toContain("data-basalt-img");
+    expect(renderMarkdown("![[Some Note]]")).toContain("data-linnet-embed");
+    expect(renderMarkdown("![[pic.png]]")).toContain("data-linnet-img");
   });
 });
 
@@ -409,18 +409,18 @@ describe("reading-view task lines", () => {
 
 describe("markdown image paths", () => {
   it("names the decoded vault file, as Obsidian writes spaces and # encoded", () => {
-    expect(renderInline("![s](Media/shot%20one.png)")).toContain('data-basalt-img="Media/shot one.png"');
-    expect(renderInline("![s](a%23b.png)")).toContain('data-basalt-img="a#b.png"');
-    expect(renderInline("![s](<Media/shot one.png>)")).toContain('data-basalt-img="Media/shot one.png"');
-    expect(renderInline("![s](100%.png)")).toContain('data-basalt-img="100%.png"');
-    expect(renderInline("![s](https://x.test/a%20b.png)")).toContain('data-basalt-img="https://x.test/a%20b.png"');
+    expect(renderInline("![s](Media/shot%20one.png)")).toContain('data-linnet-img="Media/shot one.png"');
+    expect(renderInline("![s](a%23b.png)")).toContain('data-linnet-img="a#b.png"');
+    expect(renderInline("![s](<Media/shot one.png>)")).toContain('data-linnet-img="Media/shot one.png"');
+    expect(renderInline("![s](100%.png)")).toContain('data-linnet-img="100%.png"');
+    expect(renderInline("![s](https://x.test/a%20b.png)")).toContain('data-linnet-img="https://x.test/a%20b.png"');
   });
 });
 
 describe("CommonMark and Obsidian fidelity (Reading view hunt)", () => {
   it("resolves reference images and links, hiding their definitions", () => {
     const html = renderMarkdown("![][image1] and [text][r] and [r]\n\n[image1]: <data:image/png;base64,AAA>\n[r]: https://x.com");
-    expect(html).toContain('data-basalt-img="data:image/png;base64,AAA"');
+    expect(html).toContain('data-linnet-img="data:image/png;base64,AAA"');
     expect(html).toContain('<a class="md-link" data-href="https://x.com">text</a>');
     expect(html).toContain('<a class="md-link" data-href="https://x.com">r</a>');
     expect(html).not.toContain("base64,AAA&gt;");
@@ -518,7 +518,7 @@ describe("CommonMark and Obsidian fidelity (Reading view hunt)", () => {
     expect(renderMarkdown("> [!note] T\n> [a]: /u\n\nsee [a]")).toMatch(/<p>see <a [^>]*>a<\/a><\/p>/);
   });
   it("shows an HTML block that closes on its last line as HTML alone", () => {
-    expect(renderMarkdown("<div>\nx\n</div>")).toBe('<div class="raw-html" data-basalt-html="&lt;div&gt;\nx\n&lt;/div&gt;"></div>');
+    expect(renderMarkdown("<div>\nx\n</div>")).toBe('<div class="raw-html" data-linnet-html="&lt;div&gt;\nx\n&lt;/div&gt;"></div>');
   });
   it("shows no body for a callout whose body shows nothing", () => {
     expect(renderMarkdown(">[!e]\n>\n>[1]:e")).not.toContain("md-callout-body");
@@ -600,7 +600,7 @@ describe("CommonMark and Obsidian fidelity (Reading view hunt)", () => {
   });
 
   it("renders linked images and sized images", () => {
-    expect(renderMarkdown("[![a](i.png)](https://u.com)")).toMatch(/<a class="md-link" data-href="https:\/\/u.com"><img [^>]*data-basalt-img="i.png"/);
+    expect(renderMarkdown("[![a](i.png)](https://u.com)")).toMatch(/<a class="md-link" data-href="https:\/\/u.com"><img [^>]*data-linnet-img="i.png"/);
     expect(renderMarkdown("![[pic.png|300]]")).toContain('width="300"');
     expect(renderMarkdown("![[pic.png|300x100]]")).toContain('width="300" height="100"');
     expect(renderMarkdown("![shot|150](x.png)")).toMatch(/alt="shot" width="150"/);

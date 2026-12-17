@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useRef } from "react";
 import type { Attachment, VaultNote } from "../lib/vault";
 import { ancestorFolders, buildTree, sameShape, type TreeNode, type SortOrder } from "../lib/tree";
+import { getStored, setStored } from "../lib/storage";
 import { menuKeyOpens } from "./ContextMenu";
 
 interface Props {
@@ -26,11 +27,14 @@ interface Props {
   onMoveToFolder: (notePath: string, folderRel: string) => void;
 }
 
-const expandKey = (vault: string | null) => `basalt.tree.expanded.${vault ?? ""}`;
+const expandKey = (vault: string | null) => `linnet.tree.expanded.${vault ?? ""}`;
+const legacyExpandKey = (vault: string | null) => `basalt.tree.expanded.${vault ?? ""}`;
+const SORT_KEY = "linnet.fileSort";
+const LEGACY_SORT_KEY = "basalt.fileSort";
 
 function loadExpanded(vault: string | null): Set<string> {
   try {
-    const raw = localStorage.getItem(expandKey(vault));
+    const raw = getStored(expandKey(vault), legacyExpandKey(vault));
     if (raw) return new Set(JSON.parse(raw) as string[]);
   } catch {
     /* ignore */
@@ -39,14 +43,10 @@ function loadExpanded(vault: string | null): Set<string> {
 }
 
 function saveExpanded(vault: string | null, set: Set<string>): void {
-  try {
-    localStorage.setItem(expandKey(vault), JSON.stringify([...set]));
-  } catch {
-    /* ignore */
-  }
+  setStored(expandKey(vault), legacyExpandKey(vault), JSON.stringify([...set]));
 }
 
-const DND_MIME = "application/x-basalt-note";
+const DND_MIME = "application/x-linnet-note";
 
 /** A non-note file's name as Obsidian lists it: the name without its
  * extension, then the extension as a small tag. */
@@ -79,9 +79,9 @@ export function Sidebar({ notes, attachments, folders = [], revealFolder = null,
     requestAnimationFrame(() => noteListRef.current?.querySelector(".active")?.scrollIntoView({ block: "center" }));
   };
   const [sort, setSort] = useState<SortOrder>(
-    () => (localStorage.getItem("basalt.fileSort") as SortOrder | null) ?? "name-asc",
+    () => (getStored(SORT_KEY, LEGACY_SORT_KEY) as SortOrder | null) ?? "name-asc",
   );
-  useEffect(() => localStorage.setItem("basalt.fileSort", sort), [sort]);
+  useEffect(() => setStored(SORT_KEY, LEGACY_SORT_KEY, sort), [sort]);
 
   // The tree only needs each note's path, and the date it's sorted by: an edit
   // to a note (a link fix across hundreds of notes, say) doesn't rebuild it.
