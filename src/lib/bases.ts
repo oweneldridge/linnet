@@ -1895,20 +1895,21 @@ const BUILTIN_SUMMARIES: Record<string, (vals: Val[]) => Val> = {
     return n.length ? Math.max(...n) : null;
   },
   median: (v) => {
-    const n = v
-      .map(coerceNumber)
+    const nums = v
+      .map(num1)
       .filter((x): x is number => x !== null)
       .sort((a, b) => a - b);
-    if (!n.length) return null;
-    const mid = n.length >> 1;
-    return n.length % 2 ? n[mid] : (n[mid - 1] + n[mid]) / 2;
+    if (nums.length === 0) return null;
+    const mid = Math.floor(nums.length / 2);
+    return nums.length % 2 === 1 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
   },
-  // Population standard deviation, as Obsidian computes it.
   stddev: (v) => {
-    const n = v.map(coerceNumber).filter((x): x is number => x !== null);
-    if (!n.length) return null;
-    const mean = n.reduce((a, b) => a + b, 0) / n.length;
-    return Math.sqrt(n.reduce((a, b) => a + (b - mean) ** 2, 0) / n.length);
+    const nums = v.map(num1).filter((x): x is number => x !== null);
+    if (nums.length === 0) return null;
+    if (nums.length === 1) return 0;
+    const mean = nums.reduce((acc, x) => acc + x, 0) / nums.length;
+    const variance = nums.reduce((acc, x) => acc + (x - mean) ** 2, 0) / nums.length;
+    return Math.sqrt(variance);
   },
   earliest: (v) => {
     const ms = v.map(asDateMs).filter((x): x is number => x !== null);

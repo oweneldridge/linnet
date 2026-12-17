@@ -752,11 +752,27 @@ describe("validateExpr", () => {
 
 describe("Bases vocabulary added in Obsidian 1.9 to 1.10", () => {
   it("median and stddev on lists", () => {
-    const on = (xs: unknown[]) => mkCtx({ properties: { xs } });
-    expect(ev("xs.median()", on([1, 2, 3, 4]))).toBe(2.5);
-    expect(ev("xs.median()", on([3, 1, 2]))).toBe(2);
-    expect(ev("xs.stddev()", on([2, 4, 4, 4, 5, 5, 7, 9]))).toBe(2);
-    expect(ev("xs.stddev()", on([]))).toBeNull();
+    const c = mkCtx({
+      properties: {
+        odd: [10, 2, 4],
+        even: [10, 1, 2, 4],
+        single: [7],
+        empty: [],
+        mixed: [null, "skip", 9, 3, 5, "42"],
+        samples: [2, 4, 4, 4, 5, 5, 7, 9],
+        one: [42],
+        nonNumeric: ["nope", null, true],
+      },
+    });
+    expect(ev("odd.median()", c)).toBe(4);
+    expect(ev("even.median()", c)).toBe(3);
+    expect(ev("single.median()", c)).toBe(7);
+    expect(ev("empty.median()", c)).toBeNull();
+    expect(ev("mixed.median()", c)).toBe(5);
+    expect(ev("samples.stddev()", c)).toBe(2);
+    expect(ev("one.stddev()", c)).toBe(0);
+    expect(ev("empty.stddev()", c)).toBeNull();
+    expect(ev("nonNumeric.stddev()", c)).toBeNull();
   });
   it("file.backlinks and file.embeds come from the row's accessors", () => {
     const ctx = mkCtx({ backlinks: () => ["Daily/2026-10-03", "Index"], embeds: () => ["pic.png"] });
@@ -765,11 +781,29 @@ describe("Bases vocabulary added in Obsidian 1.9 to 1.10", () => {
     expect(toText(ev("file.embeds", ctx))).toContain("pic.png");
     expect(ev("file.backlinks.length", mkCtx())).toBe(0);
   });
-  it("a Stddev summary", () => {
-    const def = parseBase("views:\n  - type: table\n    order: [note.n]\n    summaries:\n      note.n: Stddev\n")!;
-    const rows = [2, 4, 4, 4, 5, 5, 7, 9].map((n, i) => row({ path: `N${i}.md`, properties: { n } }));
-    const res = runView(def, def.views[0], rows, { nowMs: NOW });
-    expect(res.summary).toEqual(["2"]);
+  it("a Stddev and Median table summary", () => {
+    const def = parseBase(`views:
+  - type: table
+    name: Stats
+    order: [score]
+    summaries:
+      score: Stddev
+`)!;
+    const rows = [2, 4, 4, 4, 5, 5, 7, 9].map((score, i) =>
+      row({ path: `N${i}.md`, name: `N${i}.md`, basename: `N${i}`, properties: { score } }),
+    );
+    expect(runView(def, def.views[0], rows, { nowMs: NOW }).summary).toEqual(["2"]);
+
+    const medDef = parseBase(`views:
+  - type: table
+    name: Stats
+    order: [score]
+    summaries:
+      score: Median
+`)!;
+    expect(runView(medDef, medDef.views[0], rows, { nowMs: NOW }).summary).toEqual(["4.5"]);
+    expect(runView(def, def.views[0], rows.slice(0, 1), { nowMs: NOW }).summary).toEqual(["0"]);
+    expect(runView(def, def.views[0], [], { nowMs: NOW }).summary).toBeNull();
   });
 });
 
