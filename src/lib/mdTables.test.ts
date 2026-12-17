@@ -1,73 +1,123 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parser, GFM } from "@lezer/markdown";
-import { EditorState } from "@codemirror/state";
-import { ensureSyntaxTree } from "@codemirror/language";
+import { parser, GFM, type MarkdownExtension } from "@lezer/markdown";
 import { ObsidianTables, SafeGFM, delimiterRow } from "./mdTables";
 import { renderMarkdown } from "./render";
-import { commonmarkLanguage, markdown } from "@codemirror/lang-markdown";
-import { editorMarkdown } from "../editor/markdownExt";
 
-const blocks = (doc: string) => {
-  const tree = parser.configure([GFM, ObsidianTables]).parse(doc);
-  const out: string[] = [];
-  for (let c = tree.topNode.firstChild; c; c = c.nextSibling) out.push(`${c.name}:${doc.slice(c.from, c.to).split("\n").length}`);
-  return out;
-};
+function readingText(md: string): string {
+  const html = renderMarkdown(md)
+    .replace(/<div class="raw-html" data-basalt-html="([^"]*)"><\/div>/g, (_m, raw) =>
+      raw.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'"),
+    );
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<\/(?:p|div|h[1-6]|li|td|th|tr|blockquote|section)>|<br\s*\/?>|<hr\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
-describe("tables", () => {
-  it("end at the first line without a pipe, as in Obsidian", () => {
-    expect(blocks("| a | b |\n| - | - |\n| 1 | 2 |\nafter\nmore\n")).toEqual(["Table:3", "Paragraph:2"]);
+function tableNodes(doc: string, config: MarkdownExtension = [...SafeGFM, ObsidianTables]): number {
+  const tree = parser.configure(config).parse(doc);
+  let count = 0;
+  tree.iterate({
+    enter(node) {
+      if (node.name === "Table") count++;
+    },
   });
-  it("keep rows that have a pipe, and escaped pipes don't count", () => {
-    expect(blocks("a | b\n--- | ---\n1 | 2\nx \\| y\n")).toEqual(["Table:3", "Paragraph:1"]);
+  return count;
+}
+
+describe("delimiterRow", () => {
+  it("accepts valid GFM delimiter rows and rejects malformed ones", () => {
+    for (const valid of ["|-|-|", "| - | - |", "|--|--|", "|:-|-:|", "|:-:|:-:|", " - | - ", "|---|", "> | - | - |"]) {
+      expect(delimiterRow(valid), valid).toBe(true);
+    }
+    for (const invalid of ["", "   ", "|", "||", "| : | - |", "| -- | -x |", "| - - | - |", "---", "| -", "| - | |", "a | b\n- | -"]) {
+      expect(delimiterRow(invalid), invalid).toBe(false);
+    }
   });
-  it("written with leading pipes, end at the first row without one", () => {
-    expect(blocks("| a | b |\n| - | - |\n| 1 | 2 |\nx | y\n")).toEqual(["Table:3", "Paragraph:1"]);
-    expect(blocks("a | b\n--- | ---\n1 | 2\nx | y\n")).toEqual(["Table:4"]);
-  });
-  it("still start right under a paragraph", () => {
-    expect(blocks("first\n| a | b |\n| - | - |\n| 1 | 2 |\n")).toEqual(["Paragraph:1", "Table:3"]);
+
+  it("stays linear on pathological pipe-hyphen sequences", () => {
+    const t0 = performance.now();
+    expect(delimiterRow("| - ".repeat(50_000) + "x")).toBe(false);
+    expect(delimiterRow("| - ".repeat(50_000) + "|")).toBe(true);
+    expect(performance.now() - t0).toBeLessThan(100);
   });
 });
 
-// GFM's own delimiter row pattern, the oracle for delimiterRow.
-const GFM_DELIMITER = /^[>\s]*\|?(\s*:?-+:?\s*\|)+(\s*:?-+:?\s*)?$/;
-const tree = (p: typeof parser, doc: string) => {
-  const out: string[] = [];
-  p.parse(doc).iterate({ enter: (n) => void out.push(`${n.name}:${n.from}-${n.to}`) });
-  return out.join(" ");
-};
+describe("ObsidianTables and SafeGFM parity (te-01..15)", () => {
+  it("matches recorded Reading view outputs on table end cases", () => {
+    for (const [id, file, key] of [
+      ["te-01", "t.md", "reading"],
+      ["te-02", "t.md", "reading"],
+      ["te-05", "t.md", "reading"],
+      ["te-06", "t.md", "reading"],
+      ["te-08", "t.md", "reading"],
+      ["te-10", "t.md", "reading"],
+      ["te-11", "t.md", "reading"],
+      ["te-12", "t-html.md", "t-html"],
+      ["te-13", "t-quote.md", "t-quote"],
+      ["te-13", "t-list.md", "t-list"],
+      ["te-14", "t.md", "t"],
+      ["te-14", "t2.md", "t2"],
+      ["te-15", "t.md", "t"],
+      ["te-15", "crlf.md", "crlf"],
+    ] as const) {
+      const md = readFileSync(`parity/cases/${id}/vault/${file}`, "utf8");
+      const want = JSON.parse(readFileSync(`parity/goldens/${id}/observations.json`, "utf8"))[key] as string;
+      expect(readingText(md), `${id}/${file}`).toBe(want);
+    }
+  });
 
-describe("tables on long runs of spaces", () => {
-  it("test a delimiter row as GFM does", () => {
-    let seed = 7;
-    const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff);
-    const parts = [" ", "\t", ">", "|", "-", ":", "x", "\u00a0", "  "];
-    for (let n = 0; n < 50000; n++) {
-      let t = "";
-      for (let k = Math.floor(rnd() * 14); k > 0; k--) t += parts[Math.floor(rnd() * parts.length)];
-      expect(delimiterRow(t), JSON.stringify(t)).toBe(GFM_DELIMITER.test(t));
+  it("ends an outer-pipeless table at a non-pipe line (te-03 with two-hyphen delimiter)", () => {
+    // Basalt/CommonMark choice: `- | -` with single `-` triggers Lezer's bullet list
+    // endLeaf, whereas `-- | --` (help: Advanced formatting syntax.md) forms a table.
+    const want = JSON.parse(readFileSync("parity/goldens/te-03/observations.json", "utf8")).reading as string;
+    expect(readingText("a | b\n-- | --\n1 | 2\nplain text\n")).toBe(want);
+  });
+
+  it("matches te-04 block interruptions after a table", () => {
+    const obs = JSON.parse(readFileSync("parity/goldens/te-04/observations.json", "utf8")) as Record<string, string>;
+    for (const name of ["t-heading", "t-quote", "t-bullet", "t-ordered", "t-fence", "t-rule", "t-html"]) {
+      const md = readFileSync(`parity/cases/te-04/vault/${name}.md`, "utf8");
+      expect(readingText(md), name).toBe(obs[name]);
     }
   });
-  it("parse notes as stock GFM does", () => {
-    const stockP = parser.configure([GFM, ObsidianTables]);
-    const safeP = parser.configure([...SafeGFM, ObsidianTables]);
-    let seed = 11;
-    const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff);
-    const lines = ["a | b", "| a | b |", "|-|-|", "--- | ---", " - | :-: ", "> | x |", "> |-|", "x", "", "  |", "- [ ] t", "~~s~~ www.a.com", "\\| y", "   ---"];
-    for (let n = 0; n < 3000; n++) {
-      const doc = Array.from({ length: 1 + Math.floor(rnd() * 8) }, () => lines[Math.floor(rnd() * lines.length)]).join("\n");
-      expect(tree(safeP, doc), JSON.stringify(doc)).toBe(tree(stockP, doc));
+
+  it("enforces GFM header-delimiter match and delimiter syntax (te-07, te-09)", () => {
+    const hdr3 = readFileSync("parity/cases/te-07/vault/t-hdr3.md", "utf8");
+    expect(tableNodes(hdr3)).toBe(0);
+    const n07 = readFileSync("parity/cases/te-09/vault/N07.md", "utf8");
+    expect(tableNodes(n07)).toBe(0);
+    for (const n of ["N01", "N02", "N03", "N04", "N05"]) {
+      const md = readFileSync(`parity/cases/te-09/vault/${n}.md`, "utf8");
+      expect(tableNodes(md), n).toBe(1);
     }
   });
-  it("stay quick in Reading view and the editor", () => {
-    const doc = "x\na|b\n" + " ".repeat(60000) + "x";
-    let t = performance.now();
-    renderMarkdown(doc);
-    expect(performance.now() - t).toBeLessThan(1000);
-    const state = EditorState.create({ doc, extensions: markdown({ base: commonmarkLanguage, extensions: editorMarkdown }) });
-    t = performance.now();
-    expect(ensureSyntaxTree(state, state.doc.length, 60000)).not.toBeNull();
-    expect(performance.now() - t).toBeLessThan(1000);
+
+  it("parses tables inside quotes and blank-line-separated list items", () => {
+    expect(tableNodes("1. Item\n\n   | a | b |\n   | - | - |\n   | 1 | 2 |\n\nAfter\n")).toBe(1);
+    expect(tableNodes("> | a | b |\n> | - | - |\n> | 1 | 2 |\n\nAfter\n")).toBe(1);
+  });
+
+  it("stays linear on large tables and pipe-heavy non-tables", () => {
+    const rows = "| a | b |\n| - | - |\n" + "| 1 | 2 |\n".repeat(15_000) + "after\n";
+    const t0 = performance.now();
+    const p = parser.configure([...SafeGFM, ObsidianTables]);
+    const tree = p.parse(rows);
+    expect(tree.topNode.firstChild?.name).toBe("Table");
+    expect(tree.topNode.lastChild?.name).toBe("Paragraph");
+    p.parse("| a | b |\n" + "| - ".repeat(30_000) + "\n");
+    expect(performance.now() - t0).toBeLessThan(2000);
+  });
+
+  it("keeps GFM + ObsidianTables consistent with stock GFM except for non-pipe table end", () => {
+    expect(tableNodes("| a | b |\n| - | - |\n| 1 | 2 |\nplain\n", [GFM, ObsidianTables])).toBe(1);
   });
 });

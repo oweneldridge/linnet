@@ -1847,7 +1847,8 @@ function shallower(line: string): string {
   return line.slice(0, cut) + line.slice(lead);
 }
 
-function render(src: string, opts: { lines?: boolean }, seen?: Seen): string {
+function render(rawSrc: string, opts: { lines?: boolean }, seen?: Seen): string {
+  const src = rawSrc.includes("\r\n") ? rawSrc.replace(/\r\n/g, "\n") : rawSrc;
   const { text: stripped, map } = stripCommentsMapped(src);
   let md = stripBlockIds(stripped);
   const parts: string[] = [];
