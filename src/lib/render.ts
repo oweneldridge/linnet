@@ -1749,6 +1749,14 @@ function extractFootnoteDefs(md: string): { text: string; defs: Map<string, stri
       }
       const nextBody = stripQuotePrefix(next);
       if (DEF_HEAD.test(nextBody)) break;
+      if (
+        !/^[ \t]/.test(nextBody) &&
+        /^(?:`{3,}|~{3,}|#{1,6}(?:[ \t]|$)|>|[-*+][ \t]|\d{1,9}[.)][ \t]|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(
+          nextBody,
+        )
+      ) {
+        break;
+      }
       parts.push(nextBody.trim());
       out[i] = "";
       i++;
