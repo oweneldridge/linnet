@@ -767,3 +767,187 @@ export async function vetEnabledPlugins(
   return { run, changed };
 }
 
+// Code-block languages that execute arbitrary JavaScript embedded in notes.
+// Each distinct block source hash requires explicit approval on this device
+// before running on render.
+const GATED_BLOCK_LANGS = new Set(["dataviewjs"]);
+const trustedBlocksKey = (vault: string) => `basalt.plugins.trustedBlocks.${vault}`;
+const blockHashCache = new Map<string, string>();
+let trustRev = 0;
+
+export function isGatedBlockLang(lang: string): boolean {
+  return GATED_BLOCK_LANGS.has(lang.toLowerCase());
+}
+
+export function normalizeBlockSource(source: string): string {
+  return source.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+}
+
+/** Monotonic counter bumped whenever per-vault trusted block hashes change. */
+export function trustedBlocksVersion(): number {
+  return trustRev;
+}
+
+export function loadTrustedBlockHashes(vault: string): string[] {
+  if (!vault) return [];
+  try {
+    const raw = localStorage.getItem(trustedBlocksKey(vault));
+    const arr = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTrustedBlockHashes(vault: string, hashes: string[]): void {
+  if (!vault) return;
+  try {
+    const key = trustedBlocksKey(vault);
+    const unique = [...new Set(hashes)];
+    if (unique.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(unique));
+  } catch {
+    /* quota, non-fatal */
+  }
+}
+
+export async function blockSourceHash(source: string): Promise<string> {
+  const norm = normalizeBlockSource(source);
+  const cached = blockHashCache.get(norm);
+  if (cached !== undefined) return cached;
+  const h = await codeHash(norm);
+  if (blockHashCache.size >= 2048) blockHashCache.clear();
+  blockHashCache.set(norm, h);
+  return h;
+}
+
+export async function isTrustedBlock(vault: string, source: string): Promise<boolean> {
+  if (!vault) return false;
+  const h = await blockSourceHash(source);
+  return loadTrustedBlockHashes(vault).includes(h);
+}
+
+export async function trustBlockSource(vault: string, source: string): Promise<string> {
+  const h = await blockSourceHash(source);
+  if (vault) {
+    const existing = loadTrustedBlockHashes(vault);
+    if (!existing.includes(h)) saveTrustedBlockHashes(vault, [...existing, h]);
+  }
+  trustRev++;
+  deps?.onRegistryChanged();
+  return h;
+}
+
+export function clearTrustedBlocks(vault: string): void {
+  if (!vault) return;
+  saveTrustedBlockHashes(vault, []);
+  trustRev++;
+  deps?.onRegistryChanged();
+}
+
+/** Render a plugin-registered code block into `el`. Returns false if no
+ * processor is registered for `lang`. Gated languages (e.g. dataviewjs) prompt
+ * for per-block approval on this device before executing unless already
+ * trusted for the open vault. */
+export function renderPluginBlock(
+  lang: string,
+  source: string,
+  el: HTMLElement,
+  ctx: { notePath: string },
+  errorClass: string,
+): boolean {
+  const fn = codeBlockProcessor(lang);
+  if (!fn) return false;
+  const invoke = () => {
+    el.classList?.remove(errorClass);
+    try {
+      fn(source, el, ctx);
+    } catch (e) {
+      el.classList?.add(errorClass);
+      el.textContent = `Plugin block error: ${e instanceof Error ? e.message : e}`;
+    }
+  };
+  if (!isGatedBlockLang(lang)) {
+    invoke();
+    return true;
+  }
+
+  const vault = deps?.vaultPath?.() ?? "";
+  const cached = blockHashCache.get(normalizeBlockSource(source));
+  if (vault && cached && loadTrustedBlockHashes(vault).includes(cached)) {
+    invoke();
+    return true;
+  }
+
+  let cancelled = false;
+  void blockSourceHash(source).then((h) => {
+    if (cancelled || ("isConnected" in el && el.isConnected === false)) return;
+    if (vault && loadTrustedBlockHashes(vault).includes(h)) {
+      invoke();
+      return;
+    }
+
+    const gate = document.createElement("div");
+    gate.className = "plugin-block-gate";
+    gate.setAttribute?.("role", "region");
+    gate.setAttribute?.("aria-label", `${lang} block requires approval`);
+
+    const msg = document.createElement("div");
+    msg.className = "plugin-block-gate-msg";
+    msg.textContent = `This ${lang} block hasn't been approved on this device. Note scripts run with full vault access.`;
+
+    const actions = document.createElement("div");
+    actions.className = "plugin-block-gate-actions";
+
+    const trustBtn = document.createElement("button");
+    trustBtn.type = "button";
+    trustBtn.className = "plugin-block-trust";
+    trustBtn.textContent = "Run & trust";
+
+    const onceBtn = document.createElement("button");
+    onceBtn.type = "button";
+    onceBtn.className = "plugin-block-once";
+    onceBtn.textContent = "Run once";
+
+    trustBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation?.();
+      cancelled = true;
+      trustBtn.disabled = true;
+      onceBtn.disabled = true;
+      void trustBlockSource(vault, source).then(() => {
+        // Without a host re-render loop, run directly in this element.
+        if (!deps || !vault) {
+          if (!("isConnected" in el) || el.isConnected !== false) {
+            el.replaceChildren();
+            invoke();
+          }
+        }
+      });
+    });
+
+    onceBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation?.();
+      cancelled = true;
+      el.replaceChildren();
+      invoke();
+    });
+
+    actions.append(trustBtn, onceBtn);
+
+    const preview = document.createElement("details");
+    preview.className = "plugin-block-preview";
+    const summary = document.createElement("summary");
+    summary.textContent = "Show code";
+    const pre = document.createElement("pre");
+    const code = document.createElement("code");
+    code.textContent = source;
+    pre.appendChild(code);
+    preview.append(summary, pre);
+
+    gate.append(msg, actions, preview);
+    el.replaceChildren(gate);
+  });
+
+  return true;
+}
+

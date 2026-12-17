@@ -1949,6 +1949,80 @@ button.primary:hover {
   font-family: var(--font-mono, monospace);
   font-size: 12px;
 }
+.plugin-block-gate {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  background: var(--bg-elev);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.plugin-block-gate-msg {
+  font-size: 12.5px;
+  color: var(--text);
+}
+.plugin-block-gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.plugin-block-trust {
+  background: var(--accent);
+  color: var(--accent-text);
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.plugin-block-trust:hover {
+  filter: brightness(1.08);
+}
+.plugin-block-once,
+.plugin-trust-revoke {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.plugin-block-once:hover,
+.plugin-trust-revoke:hover {
+  border-color: var(--text-muted);
+}
+.plugin-block-preview {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.plugin-block-preview summary {
+  cursor: pointer;
+  user-select: none;
+}
+.plugin-block-preview pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  overflow-x: auto;
+  font-size: 12px;
+}
+.plugin-trust-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.plugin-trust-count {
+  font-size: 12px;
+  color: var(--text-muted);
+}
 
 /* ------- Outgoing links pane ------- */
 .outgoing {

@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { renderMarkdown } from "../lib/render";
 import { renderMermaid } from "../lib/mermaid";
 import { renderQuerySource } from "../lib/queryHost";
-import { codeBlockProcessor } from "../lib/plugins";
+import { hasCodeBlockProcessor, renderPluginBlock } from "../lib/plugins";
 import { linkResolves, renderEmbedSource } from "../lib/transclude";
 import { internalLinkTarget } from "../lib/markdown";
 import { clickedLink } from "../lib/anchors";
@@ -28,6 +28,8 @@ interface Props {
   scrollToLine?: number;
   /** Changes when the same line is asked for again. */
   scrollRev?: number;
+  /** Re-render when plugins or trusted block approvals change. */
+  pluginVersion?: number;
 }
 
 /** The last rendered block starting at or before 0-based source `line`. */
@@ -64,6 +66,7 @@ export function ReadingView({
   dark,
   scrollToLine,
   scrollRev,
+  pluginVersion,
   where,
 }: Props) {
   const host = useRef<HTMLDivElement | null>(null);
@@ -154,20 +157,13 @@ export function ReadingView({
     // Render fenced blocks a PLUGIN registered a processor for.
     el.querySelectorAll<HTMLElement>("pre.md-code > code[class^='language-']").forEach((code) => {
       const lang = (code.className.match(/language-([\w-]+)/)?.[1] ?? "").toLowerCase();
-      const fn = lang ? codeBlockProcessor(lang) : null;
-      if (!fn) return;
+      if (!lang || !hasCodeBlockProcessor(lang)) return;
       const pre = code.parentElement;
       if (!pre) return;
       const box = document.createElement("div");
       box.className = "md-plugin-block";
-      try {
-        fn(code.textContent ?? "", box, { notePath: selfRel });
-        swap(pre, box);
-      } catch (e) {
-        box.className = "md-plugin-block md-plugin-block-error";
-        box.textContent = `Plugin block error: ${e instanceof Error ? e.message : e}`;
-        swap(pre, box);
-      }
+      swap(pre, box);
+      renderPluginBlock(lang, code.textContent ?? "", box, { notePath: selfRel }, "md-plugin-block-error");
     });
 
     // Render ```mermaid blocks to SVG, replacing their <pre> with the diagram.
@@ -223,7 +219,7 @@ export function ReadingView({
       cancelled = true;
       unmounts.forEach((u) => u());
     };
-  }, [doc, selfRel, dark]);
+  }, [doc, selfRel, dark, pluginVersion]);
 
   // Scroll to a linked heading or block, holding it in place while images,
   // diagrams and embeds above it load, until the reader scrolls.

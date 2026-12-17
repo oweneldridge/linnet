@@ -25,6 +25,7 @@ interface Props {
   doc: string;
   selfRel: string;
   dark: boolean;
+  pluginVersion?: number;
   onOpenInternal: (target: string) => void;
   onOpenUrl: (url: string) => void;
   resolveImage: (target: string) => Promise<string | null>;
@@ -33,7 +34,7 @@ interface Props {
 
 /** Fullscreen presentation of the active note, one `---`-separated slide at a
  * time. ←/→ (or Space) navigate, Esc exits. */
-export function SlidesView({ doc, selfRel, dark, onOpenInternal, onOpenUrl, resolveImage, onClose }: Props) {
+export function SlidesView({ doc, selfRel, dark, pluginVersion, onOpenInternal, onOpenUrl, resolveImage, onClose }: Props) {
   const slides = splitSlides(doc);
   const [i, setI] = useState(0);
   const idx = Math.min(i, slides.length - 1);
@@ -86,6 +87,7 @@ export function SlidesView({ doc, selfRel, dark, onOpenInternal, onOpenUrl, reso
             doc={slides[idx]}
             selfRel={selfRel}
             dark={dark}
+            pluginVersion={pluginVersion}
             onOpenInternal={onOpenInternal}
             onOpenUrl={onOpenUrl}
             onToggleTask={() => {}}

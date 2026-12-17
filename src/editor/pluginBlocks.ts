@@ -7,7 +7,7 @@ import type { EditorState, Extension } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import type { DecorationSet } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
-import { codeBlockProcessor, hasCodeBlockProcessor } from "../lib/plugins";
+import { hasCodeBlockProcessor, isGatedBlockLang, renderPluginBlock, trustedBlocksVersion } from "../lib/plugins";
 import { notePathFacet } from "./query";
 import { blockEdges } from "./blockEdges";
 
@@ -16,27 +16,22 @@ class PluginBlockWidget extends WidgetType {
     readonly lang: string,
     readonly source: string,
     readonly notePath: string,
+    readonly trustRev: number,
   ) {
     super();
   }
   eq(o: PluginBlockWidget): boolean {
-    return o.lang === this.lang && o.source === this.source && o.notePath === this.notePath;
+    return o.lang === this.lang && o.source === this.source && o.notePath === this.notePath && o.trustRev === this.trustRev;
   }
   toDOM(): HTMLElement {
     const wrap = document.createElement("div");
     wrap.className = "cm-plugin-block";
-    const fn = codeBlockProcessor(this.lang);
-    if (fn) {
-      try {
-        fn(this.source, wrap, { notePath: this.notePath });
-      } catch (e) {
-        wrap.className = "cm-plugin-block cm-plugin-block-error";
-        wrap.textContent = `Plugin block error: ${e instanceof Error ? e.message : e}`;
-      }
-    }
+    renderPluginBlock(this.lang, this.source, wrap, { notePath: this.notePath }, "cm-plugin-block-error");
     return wrap;
   }
   ignoreEvent(event: Event): boolean {
+    const t = event.target instanceof Element ? event.target : null;
+    if (t?.closest("a, input, button, summary, details")) return true;
     return event.type !== "mousedown" && event.type !== "click" && event.type !== "change";
   }
 }
@@ -45,6 +40,7 @@ function compute(state: EditorState): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
   const sel = state.selection;
   const notePath = state.facet(notePathFacet);
+  const rev = trustedBlocksVersion();
   syntaxTree(state).iterate({
     enter: (node) => {
       if (node.name !== "FencedCode") return;
@@ -57,7 +53,7 @@ function compute(state: EditorState): DecorationSet {
       builder.add(
         node.from,
         node.to,
-        Decoration.replace({ widget: new PluginBlockWidget(lang, source, notePath), block: true }),
+        Decoration.replace({ widget: new PluginBlockWidget(lang, source, notePath, isGatedBlockLang(lang) ? rev : 0), block: true }),
       );
       return false;
     },
@@ -74,7 +70,7 @@ const pluginBlockField = StateField.define<DecorationSet>({
 const pluginBlockClick = EditorView.domEventHandlers({
   mousedown: (event, view) => {
     const t = event.target as HTMLElement | null;
-    if (!t || t.closest("a, input, button")) return false;
+    if (!t || t.closest("a, input, button, summary, details")) return false;
     const el = t.closest(".cm-plugin-block") as HTMLElement | null;
     if (!el) return false;
     const pos = view.posAtDOM(el);

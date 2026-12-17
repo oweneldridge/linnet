@@ -45,6 +45,8 @@ interface Props {
   /** Currently-enabled plugin ids. */
   enabledPlugins: string[];
   onTogglePlugin: (info: PluginInfo, enabled: boolean) => void;
+  trustedDataviewJsCount?: number;
+  onClearTrustedDataviewJs?: () => void;
   readableWidth: boolean;
   onReadableWidth: (on: boolean) => void;
   spellcheck: boolean;
@@ -102,6 +104,8 @@ export function SettingsModal({
   plugins,
   enabledPlugins,
   onTogglePlugin,
+  trustedDataviewJsCount,
+  onClearTrustedDataviewJs,
   readableWidth,
   onReadableWidth,
   spellcheck,
@@ -396,6 +400,20 @@ export function SettingsModal({
                   {p.description && <div className="plugin-desc">{p.description}</div>}
                   {enabled.has(p.id) && settingTabById.get(p.id) && (
                     <PluginSettings tab={settingTabById.get(p.id)!} />
+                  )}
+                  {p.id === "dataviewjs" && (enabled.has(p.id) || (trustedDataviewJsCount ?? 0) > 0) && (
+                    <div className="plugin-trust-row">
+                      <span className="plugin-trust-count">
+                        {(trustedDataviewJsCount ?? 0) === 0
+                          ? "No trusted blocks yet — new blocks ask before running."
+                          : `${trustedDataviewJsCount} trusted ${trustedDataviewJsCount === 1 ? "block" : "blocks"} on this device`}
+                      </span>
+                      {(trustedDataviewJsCount ?? 0) > 0 && onClearTrustedDataviewJs && (
+                        <button type="button" className="plugin-trust-revoke" onClick={onClearTrustedDataviewJs}>
+                          Revoke trusted blocks
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               ))}

@@ -21,6 +21,13 @@ import {
   pluginRibbonItems,
   pluginStatusBarItems,
   pluginEditorExtensions,
+  normalizeBlockSource,
+  loadTrustedBlockHashes,
+  isTrustedBlock,
+  trustBlockSource,
+  clearTrustedBlocks,
+  trustedBlocksVersion,
+  renderPluginBlock,
   UNLOAD_WAIT_MS,
   type HostDeps,
   type PluginInfo,
@@ -721,5 +728,191 @@ describe("enabled plugins are tied to their code", () => {
     saveEnabled("/v", ["p"]);
     expect((await vetEnabledPlugins("/v", [plugin("old")])).run).toHaveLength(1);
     expect((await vetEnabledPlugins("/v", [plugin("new")])).changed).toHaveLength(1);
+  });
+});
+
+describe("dataviewjs per-block approval gate", () => {
+  interface StubEl {
+    tag: string;
+    type: string;
+    className: string;
+    textContent: string;
+    disabled: boolean;
+    children: StubEl[];
+    attrs: Record<string, string>;
+    listeners: Record<string, Array<(ev: { stopPropagation?: () => void }) => void>>;
+    classList: { add(c: string): void; remove(c: string): void };
+    setAttribute(k: string, v: string): void;
+    appendChild(c: StubEl): StubEl;
+    append(...c: StubEl[]): void;
+    replaceChildren(...c: StubEl[]): void;
+    addEventListener(type: string, cb: (ev: { stopPropagation?: () => void }) => void): void;
+    click(): void;
+  }
+  const makeStub = (tag = "div"): StubEl => {
+    const classes = new Set<string>();
+    const el: StubEl = {
+      tag,
+      type: "",
+      className: "",
+      textContent: "",
+      disabled: false,
+      children: [],
+      attrs: {},
+      listeners: {},
+      classList: {
+        add: (c) => void classes.add(c),
+        remove: (c) => void classes.delete(c),
+      },
+      setAttribute: (k, v) => {
+        el.attrs[k] = v;
+      },
+      appendChild: (c) => {
+        el.children.push(c);
+        return c;
+      },
+      append: (...c) => void el.children.push(...c),
+      replaceChildren: (...c) => {
+        el.children = [...c];
+      },
+      addEventListener: (t, cb) => {
+        (el.listeners[t] ??= []).push(cb);
+      },
+      click: () => {
+        for (const cb of el.listeners.click ?? []) cb({ stopPropagation: () => {} });
+      },
+    };
+    return el;
+  };
+  const findClass = (root: StubEl, cls: string): StubEl | null => {
+    if (root.className.split(/\s+/).includes(cls)) return root;
+    for (const c of root.children) {
+      const hit = findClass(c, cls);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const store = new Map<string, string>();
+  const flush = () => new Promise((r) => setTimeout(r, 10));
+
+  beforeEach(() => {
+    store.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    vi.stubGlobal("document", { createElement: (t: string) => makeStub(t) });
+  });
+
+  it("normalizes CRLF and trailing newlines so Live Preview and Reading view share hashes", async () => {
+    expect(normalizeBlockSource("a\r\nb\r\n\n")).toBe("a\nb");
+    await trustBlockSource("/v1", "dv.paragraph('ok')\r\n\r\n");
+    expect(await isTrustedBlock("/v1", "dv.paragraph('ok')")).toBe(true);
+    expect(await isTrustedBlock("/v1", "dv.paragraph('ok')\n")).toBe(true);
+    expect(await isTrustedBlock("/v1", "dv.paragraph('changed')")).toBe(false);
+    expect(await isTrustedBlock("/v2", "dv.paragraph('ok')")).toBe(false);
+  });
+
+  it("gates unapproved dataviewjs blocks while running non-gated processors immediately", async () => {
+    let dvRuns = 0;
+    let greetRuns = 0;
+    let registryBumps = 0;
+    const { host } = fakeHost({
+      vaultPath: () => "/v1",
+      onRegistryChanged: () => {
+        registryBumps++;
+      },
+    });
+    installHost(host);
+    await loadPlugin(
+      info({
+        id: "dv-and-greet",
+        code: `
+          const { Plugin } = require("basalt");
+          module.exports = class extends Plugin {
+            onload() {
+              this.registerMarkdownCodeBlockProcessor("dataviewjs", (src, el) => {
+                globalThis.__dvHit(src, el);
+              });
+              this.registerMarkdownCodeBlockProcessor("greet", (src, el) => {
+                globalThis.__greetHit(src, el);
+              });
+            }
+          };
+        `,
+      }),
+    );
+    (globalThis as Record<string, unknown>).__dvHit = (src: string, el: StubEl) => {
+      dvRuns++;
+      el.textContent = "RAN:" + src;
+    };
+    (globalThis as Record<string, unknown>).__greetHit = (src: string, el: StubEl) => {
+      greetRuns++;
+      el.textContent = "HI:" + src;
+    };
+
+    // Non-gated processor executes synchronously without gating.
+    const greetBox = makeStub();
+    expect(renderPluginBlock("greet", "world", greetBox as unknown as HTMLElement, { notePath: "A.md" }, "err")).toBe(true);
+    expect(greetRuns).toBe(1);
+    expect(greetBox.textContent).toBe("HI:world");
+
+    // Unapproved dataviewjs block renders the gate and does NOT execute.
+    const dvBox = makeStub();
+    expect(
+      renderPluginBlock("dataviewjs", "dv.paragraph(1)", dvBox as unknown as HTMLElement, { notePath: "A.md" }, "err"),
+    ).toBe(true);
+    await flush();
+    expect(dvRuns).toBe(0);
+    expect(findClass(dvBox, "plugin-block-gate")).not.toBeNull();
+    expect(loadTrustedBlockHashes("/v1")).toEqual([]);
+
+    // Clicking "Run once" executes without storing a hash.
+    findClass(dvBox, "plugin-block-once")!.click();
+    expect(dvRuns).toBe(1);
+    expect(dvBox.textContent).toBe("RAN:dv.paragraph(1)");
+    expect(loadTrustedBlockHashes("/v1")).toEqual([]);
+
+    // Rendering again still gates.
+    const dvBox2 = makeStub();
+    renderPluginBlock("dataviewjs", "dv.paragraph(1)", dvBox2 as unknown as HTMLElement, { notePath: "A.md" }, "err");
+    await flush();
+    expect(dvRuns).toBe(1);
+    expect(findClass(dvBox2, "plugin-block-gate")).not.toBeNull();
+
+    // Clicking "Run & trust" persists the hash, bumps trustRev + notifies host.
+    const revBefore = trustedBlocksVersion();
+    const bumpsBefore = registryBumps;
+    findClass(dvBox2, "plugin-block-trust")!.click();
+    await flush();
+    expect(loadTrustedBlockHashes("/v1")).toHaveLength(1);
+    expect(trustedBlocksVersion()).toBe(revBefore + 1);
+    expect(registryBumps).toBe(bumpsBefore + 1);
+
+    // Identical source (even in another note) now executes immediately without a gate.
+    const dvBox3 = makeStub();
+    renderPluginBlock("dataviewjs", "dv.paragraph(1)\n", dvBox3 as unknown as HTMLElement, { notePath: "B.md" }, "err");
+    expect(dvRuns).toBe(2);
+    expect(dvBox3.textContent).toBe("RAN:dv.paragraph(1)\n");
+    expect(findClass(dvBox3, "plugin-block-gate")).toBeNull();
+
+    // Edited source requires fresh approval.
+    const editedBox = makeStub();
+    renderPluginBlock("dataviewjs", "dv.paragraph(2)", editedBox as unknown as HTMLElement, { notePath: "B.md" }, "err");
+    await flush();
+    expect(dvRuns).toBe(2);
+    expect(findClass(editedBox, "plugin-block-gate")).not.toBeNull();
+
+    // Revoking clears stored hashes and increments trustRev; old block gates again.
+    clearTrustedBlocks("/v1");
+    expect(loadTrustedBlockHashes("/v1")).toEqual([]);
+    expect(trustedBlocksVersion()).toBe(revBefore + 2);
+    const afterRevoke = makeStub();
+    renderPluginBlock("dataviewjs", "dv.paragraph(1)", afterRevoke as unknown as HTMLElement, { notePath: "A.md" }, "err");
+    await flush();
+    expect(dvRuns).toBe(2);
+    expect(findClass(afterRevoke, "plugin-block-gate")).not.toBeNull();
   });
 });

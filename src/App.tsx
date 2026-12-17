@@ -73,6 +73,8 @@ import {
   loadEnabled,
   vetEnabledPlugins,
   rememberPluginCode,
+  loadTrustedBlockHashes,
+  clearTrustedBlocks,
   saveEnabled,
   emitVaultEvent,
   emitWorkspaceEvent,
@@ -6419,6 +6421,7 @@ export default function App() {
               selfRel={rel}
               where={sameNoteAt(id, path)}
               dark={dark}
+              pluginVersion={pluginVersion}
               scrollToLine={pane.scrollToLine}
               scrollRev={pane.scrollRev}
               onOpenInternal={handleOpenWikilink}
@@ -6748,6 +6751,10 @@ export default function App() {
           plugins={installedPlugins}
           enabledPlugins={vault ? loadEnabled(vault) : []}
           onTogglePlugin={(info, on) => void setPluginEnabled(info, on)}
+          trustedDataviewJsCount={vault ? loadTrustedBlockHashes(vault).length : 0}
+          onClearTrustedDataviewJs={() => {
+            if (vault) clearTrustedBlocks(vault);
+          }}
           readableWidth={readableWidth}
           onReadableWidth={chooseReadableWidth}
           spellcheck={spellcheck}
@@ -7212,6 +7219,7 @@ export default function App() {
               doc={docFor(focusedPane)}
               selfRel={srel}
               dark={dark}
+              pluginVersion={pluginVersion}
               onOpenInternal={(t) => {
                 setSlidesOpen(false);
                 void handleOpenWikilink(t);
