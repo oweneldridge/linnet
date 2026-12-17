@@ -15,16 +15,39 @@ export function calloutIcon(type: string): string {
   return ICONS[type.toLowerCase()] ?? "🗒️";
 }
 
-// Each type's colour, as Obsidian colours them; any other type is a note.
-const COLORS: Record<string, string> = {
-  abstract: "cyan", summary: "cyan", tldr: "cyan", tip: "cyan", hint: "cyan", important: "cyan",
-  success: "green", check: "green", done: "green",
-  question: "orange", help: "orange", faq: "orange", warning: "orange", caution: "orange", attention: "orange",
-  failure: "red", fail: "red", missing: "red", danger: "red", error: "red", bug: "red",
-  example: "purple", quote: "gray", cite: "gray",
-};
+// Built-in callout types and aliases from help:Editing and formatting/Callouts.md,
+// mapped to Basalt's 7 colour groups (a Basalt choice until a computed-colour probe runs).
+const CALLOUT_COLOR_GROUP: ReadonlyMap<string, string> = new Map([
+  ["note", "blue"],
+  ["info", "blue"],
+  ["todo", "blue"],
+  ["abstract", "cyan"],
+  ["summary", "cyan"],
+  ["tldr", "cyan"],
+  ["tip", "cyan"],
+  ["hint", "cyan"],
+  ["important", "cyan"],
+  ["success", "green"],
+  ["check", "green"],
+  ["done", "green"],
+  ["question", "orange"],
+  ["help", "orange"],
+  ["faq", "orange"],
+  ["warning", "orange"],
+  ["caution", "orange"],
+  ["attention", "orange"],
+  ["failure", "red"],
+  ["fail", "red"],
+  ["missing", "red"],
+  ["danger", "red"],
+  ["error", "red"],
+  ["bug", "red"],
+  ["example", "purple"],
+  ["quote", "gray"],
+  ["cite", "gray"],
+]);
 
-/** The colour group (`blue`, `cyan`, `green`, …) a callout type shows in. */
+/** Color group for a callout type (case-insensitive; unknown types fall back to note). */
 export function calloutColor(type: string): string {
-  return COLORS[type.toLowerCase()] ?? "blue";
+  return CALLOUT_COLOR_GROUP.get(type.toLowerCase()) ?? "blue";
 }
