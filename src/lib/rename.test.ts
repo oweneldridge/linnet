@@ -385,4 +385,10 @@ describe("property links, from recorded cases", () => {
     expect(rewriteLinks("[x](Old%20Note#My%20Sec)", map)).toBe("[x](New%20Note.md#My%20Sec)");
     expect(rewriteLinks("[x](<Old Note>)", map)).toBe("[x](<New Note.md>)");
   });
+
+  it("rewrites Markdown links whose link text contains escaped brackets or backslashes", () => {
+    const map = renameMap("Note", "Renamed");
+    expect(rewriteLinks("[see \\] here](Note.md)", map)).toBe("[see \\] here](Renamed.md)");
+    expect(rewriteLinks("[a \\[1\\] \\\\](Note.md)", map)).toBe("[a \\[1\\] \\\\](Renamed.md)");
+  });
 });

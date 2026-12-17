@@ -81,7 +81,7 @@ function unquote(s: string): string {
 /** True if `source` opens with a `---` fence and has a closing `---`/`...`. */
 export function hasFrontmatter(source: string): boolean {
   const lines = source.split("\n");
-  if (lines.length < 2 || lines[0].trim() !== "---") return false;
+  if (lines.length < 2 || lines[0].replace(/^\uFEFF/, "").trim() !== "---") return false;
   for (let i = 1; i < lines.length; i++) {
     const t = lines[i].trim();
     if (t === "---" || t === "...") return true;
@@ -95,7 +95,7 @@ export function hasFrontmatter(source: string): boolean {
 export function parseFm(source: string): ParsedFm | null {
   const nl = source.includes("\r\n") ? "\r\n" : "\n";
   const lines = source.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
-  if (lines.length < 2 || lines[0].trim() !== "---") return null;
+  if (lines.length < 2 || lines[0].replace(/^\uFEFF/, "").trim() !== "---") return null;
   let closeIdx = -1;
   for (let i = 1; i < lines.length; i++) {
     const t = lines[i].trim();
@@ -738,7 +738,9 @@ export function mergeTemplateProps(note: string, props: string[]): string {
   if (!fm) {
     if (entries.length === 0) return note;
     const block = entries.flatMap((e) => e.rawLines);
-    return ["---", ...block, "---", ""].join(nl) + note;
+    const bom = note.startsWith("\uFEFF") ? "\uFEFF" : "";
+    const rest = bom ? note.slice(1) : note;
+    return bom + ["---", ...block, "---", ""].join(nl) + rest;
   }
 
   if (entries.length === 0) return note;

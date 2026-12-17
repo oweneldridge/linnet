@@ -23,7 +23,7 @@ const INLINE_CODE_RE = /`[^`\n]*`/g;
 // parser agree on every match. The three groups span the match exactly, which
 // the masked-offset splicing below relies on.
 const MD_PARTS =
-  /^(!?\[(?:[^\][\n]|\[[^\][\n]*\])*\]\(\s*)(<[^>]+>|(?:[^()\s]|\([^()\s]*\))+)((?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\))$/;
+  /^(!?\[(?:\\.|[^\\\][\n]|\[[^\][\n]*\])*\]\(\s*)(<[^>]+>|(?:[^()\s]|\([^()\s]*\))+)((?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\))$/;
 
 /** Maps a link target to its new path part, or null to leave it. `literal`
  * means `raw` is a whole file path whose `#` is part of the name (a markdown

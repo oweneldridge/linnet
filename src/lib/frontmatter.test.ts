@@ -430,4 +430,13 @@ describe("multi-line scalar properties", () => {
     ]);
     expect(setProp(src, "title", ["World"])).toBe("---\ntitle: World\n  # keep comment\nnext: 1\n---");
   });
+
+  it("handles leading UTF-8 BOM consistently without duplicating frontmatter in mergeTemplateProps", () => {
+    const withBomFm = "\uFEFF---\ntags: [a]\n---\nbody";
+    expect(hasFrontmatter(withBomFm)).toBe(true);
+    expect(parseFm(withBomFm)?.props.map((p) => [p.key, p.values])).toEqual([["tags", ["a"]]]);
+    expect(mergeTemplateProps(withBomFm, ["author: Ada"])).toBe("\uFEFF---\ntags: [a]\nauthor: Ada\n---\nbody");
+
+    expect(mergeTemplateProps("\uFEFFbody", ["author: Ada"])).toBe("\uFEFF---\nauthor: Ada\n---\nbody");
+  });
 });
