@@ -816,28 +816,108 @@ describe("groupOrder (Obsidian 1.14)", () => {
 });
 
 describe("list view options", () => {
-  const view = (yaml: string) => parseBase(`views:\n  - type: list\n    name: L\n${yaml}`)!.views[0];
+  const parseFirst = (yaml: string) => {
+    const def = parseBase(yaml);
+    if (!def) throw new Error("Expected parsed BaseDef");
+    expect(def.views).toHaveLength(1);
+    return listOptions(def.views[0]);
+  };
 
-  it("defaults to bullets, no indent and a comma separator", () => {
-    expect(listOptions(view(""))).toEqual({ markers: "bullet", indent: false, separator: ", " });
+  it("defaults to bullet markers, no indent, and comma-space separator", () => {
+    expect(parseFirst("views:\n  - type: list\n    name: L\n")).toEqual({
+      markers: "bullet",
+      indent: false,
+      separator: ", ",
+    });
   });
 
-  it("reads markers, indentProperties and separator", () => {
-    const v = view("    markers: number\n    indentProperties: true\n    separator: ' | '\n");
-    expect(listOptions(v)).toEqual({ markers: "number", indent: true, separator: " | " });
-    expect(listOptions(view("    markers: none\n")).markers).toBe("none");
+  it("reads markers, indentProperties, and separator from parsed YAML", () => {
+    expect(
+      parseFirst(`views:
+  - type: list
+    name: L
+    markers: number
+    indentProperties: true
+    separator: " / "
+`),
+    ).toEqual({
+      markers: "number",
+      indent: true,
+      separator: " / ",
+    });
+
+    expect(
+      parseFirst(`views:
+  - type: list
+    name: L
+    markers: numbers
+    indentProperties: "yes"
+`),
+    ).toEqual({
+      markers: "number",
+      indent: false,
+      separator: ", ",
+    });
+
+    expect(
+      parseFirst(`views:
+  - type: list
+    name: L
+    markers: none
+    separator: " "
+`),
+    ).toEqual({
+      markers: "none",
+      indent: false,
+      separator: " ",
+    });
   });
 
-  it("falls back like Obsidian on an unknown marker or empty separator", () => {
-    expect(listOptions(view("    markers: stars\n")).markers).toBe("bullet");
-    expect(listOptions(view("    separator: ''\n")).separator).toBe(", ");
+  it("falls back to defaults on unknown markers or empty separator", () => {
+    expect(
+      parseFirst(`views:
+  - type: list
+    name: L
+    markers: dashed
+    separator: ""
+`),
+    ).toEqual({
+      markers: "bullet",
+      indent: false,
+      separator: ", ",
+    });
+
+    expect(
+      parseFirst(`views:
+  - type: list
+    name: L
+    markers: bullets
+`),
+    ).toEqual({
+      markers: "bullet",
+      indent: false,
+      separator: ", ",
+    });
   });
 
-  it("keeps the options through a save", () => {
-    const def = parseBase("views:\n  - type: list\n    name: L\n    markers: number\n    indentProperties: true\n")!;
-    const out = parseBase(serializeBase({ ...def, views: [{ ...def.views[0], name: "Renamed" }] }))!.views[0];
-    expect(out.type).toBe("list");
-    expect(listOptions(out)).toMatchObject({ markers: "number", indent: true });
+  it("preserves list options across parseBase and serializeBase", () => {
+    const yaml = `views:
+  - type: list
+    name: L
+    markers: number
+    indentProperties: true
+    separator: " | "
+`;
+    const def = parseBase(yaml);
+    if (!def) throw new Error("Expected parsed BaseDef");
+    const saved = serializeBase(def);
+    const reparsed = parseBase(saved);
+    if (!reparsed) throw new Error("Expected re-parsed BaseDef");
+    expect(listOptions(reparsed.views[0])).toEqual({
+      markers: "number",
+      indent: true,
+      separator: " | ",
+    });
   });
 });
 

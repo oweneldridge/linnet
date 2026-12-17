@@ -2129,14 +2129,18 @@ export interface ListOptions {
   separator: string;
 }
 
-/** A list view's options, read the way Obsidian reads them: an unknown marker
- * falls back to bullets and an empty separator to ", ". */
+/** Read list-view display settings from a view's preserved YAML fields. */
 export function listOptions(view: BaseViewDef): ListOptions {
-  const raw = view.raw ?? {};
-  const m = raw.markers;
-  return {
-    markers: m === "number" || m === "none" ? m : "bullet",
-    indent: !!raw.indentProperties,
-    separator: String(raw.separator || ", "),
-  };
+  const raw = view.raw;
+  const rawMarker = typeof raw?.markers === "string" ? raw.markers.trim().toLowerCase() : "";
+  let markers: ListOptions["markers"] = "bullet";
+  if (rawMarker === "number" || rawMarker === "numbers") {
+    markers = "number";
+  } else if (rawMarker === "none") {
+    markers = "none";
+  }
+  const indent = raw?.indentProperties === true;
+  const separator =
+    typeof raw?.separator === "string" && raw.separator.length > 0 ? raw.separator : ", ";
+  return { markers, indent, separator };
 }
