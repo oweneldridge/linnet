@@ -47,6 +47,8 @@ struct AppState {
     /// Caps concurrent (blocking, memory-heavy) command execution so a burst of
     /// read_vault calls can't amplify to an OOM.
     sem: Semaphore,
+    /// Session-scoped `(id, sha256)` plugin approvals registered by the client.
+    approved: std::sync::Mutex<basalt_core::ApprovedPlugins>,
 }
 
 /// Largest request body accepted (a whole vault file can be written in one).
@@ -104,13 +106,21 @@ async fn main() {
         std::process::exit(1);
     });
 
-    let state = Arc::new(AppState { root: root.clone(), tx, sem: Semaphore::new(16) });
+    let state = Arc::new(AppState {
+        root: root.clone(),
+        tx,
+        sem: Semaphore::new(16),
+        approved: std::sync::Mutex::new(basalt_core::ApprovedPlugins::default()),
+    });
 
     let index = web_dir.join("index.html");
     let mut app = Router::new()
         .route("/api/invoke", post(invoke))
         .route("/api/events", get(events))
         .route("/api/vault-root", get(vault_root))
+        .route("/api/plugin/*rest", get(serve_plugin))
+        .route("/api/plugin", get(plugin_not_found))
+        .route("/api/plugin/", get(plugin_not_found))
         // SPA fallback: unknown paths serve index.html so client routing works.
         .fallback_service(ServeDir::new(&web_dir).fallback(ServeFile::new(index)))
         .with_state(state)
@@ -198,9 +208,12 @@ fn frame(event: &str, payload: Value) -> String {
 }
 
 /// Defense in depth for the web app: scripts only from this server, nothing
-/// may frame it, and no `<base>`, form or plugin-object tricks. `'unsafe-eval'`
-/// stays only until plugins load as modules (DESIGN-plugin-loading.md); remote
-/// https images follow the app's own setting.
+/// may frame it, and no `<base>`, form or plugin-object tricks. Plugins load
+/// as hash-verified ES modules from `/api/plugin/<id>/<sha256>.js` (covered by
+/// `'self'`); `'unsafe-eval'` stays solely for `dataviewjs` (per-block
+/// hash-gated in `src/lib/plugins.ts`) and `templater-lite` note/template
+/// scripts until we decide whether to drop it on web (DESIGN-plugin-loading.md).
+/// Remote https images follow the app's own setting.
 const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; \
 img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; media-src 'self' data: blob:; \
 object-src 'self' data: blob:; frame-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -295,6 +308,58 @@ async fn vault_root(State(app): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({ "root": app.root.to_string_lossy() }))
 }
 
+fn not_found_response() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        "",
+    )
+        .into_response()
+}
+
+async fn plugin_not_found() -> Response {
+    not_found_response()
+}
+
+fn serve_plugin_from_path(
+    root: &Path,
+    approved: &basalt_core::ApprovedPlugins,
+    rest: &str,
+) -> Result<String, &'static str> {
+    let path = format!("/{rest}");
+    let (id, hash) = basalt_core::parse_plugin_path(&path).ok_or("invalid plugin path")?;
+    basalt_core::serve_plugin_module(root, approved, id, hash)
+}
+
+async fn serve_plugin(
+    State(app): State<Arc<AppState>>,
+    axum::extract::Path(rest): axum::extract::Path<String>,
+) -> Response {
+    let approved = {
+        let Ok(g) = app.approved.lock() else {
+            return not_found_response();
+        };
+        g.clone()
+    };
+    let root = app.root.clone();
+    let out = tokio::task::spawn_blocking(move || serve_plugin_from_path(&root, &approved, &rest)).await;
+    match out {
+        Ok(Ok(js)) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            js,
+        )
+            .into_response(),
+        _ => not_found_response(),
+    }
+}
+
 async fn events(State(app): State<Arc<AppState>>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = app.tx.subscribe();
     let stream = BroadcastStream::new(rx).map(|msg| match msg {
@@ -328,9 +393,9 @@ async fn invoke(State(app): State<Arc<AppState>>, request: Request) -> Response 
         },
         Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "request too large").into_response(),
     };
-    let root = app.root.clone();
+    let state = Arc::clone(&app);
     // Every core op is blocking fs work — keep it off the async worker threads.
-    let out = tokio::task::spawn_blocking(move || dispatch(&root, &req.cmd, &req.args)).await;
+    let out = tokio::task::spawn_blocking(move || dispatch(&state, &req.cmd, &req.args)).await;
     match out {
         Ok(Ok(v)) => Json(json!({ "result": v })).into_response(),
         Ok(Err(e)) => Json(json!({ "error": e })).into_response(),
@@ -344,7 +409,8 @@ fn to_val<T: serde::Serialize>(v: T) -> Result<Value, String> {
 
 /// Map an `{cmd, args}` request to a `basalt_core` call. This is the whole
 /// command surface the frontend depends on. Arg key names match src/lib/vault.ts.
-fn dispatch(root: &Path, cmd: &str, a: &Value) -> Result<Value, String> {
+fn dispatch(app: &AppState, cmd: &str, a: &Value) -> Result<Value, String> {
+    let root = app.root.as_path();
     let s = |k: &str| {
         a.get(k)
             .and_then(|v| v.as_str())
@@ -391,6 +457,34 @@ fn dispatch(root: &Path, cmd: &str, a: &Value) -> Result<Value, String> {
         "list_css_snippets" => basalt_core::list_css_snippets(root).and_then(to_val),
         "list_plugins" => basalt_core::list_plugins(root).and_then(to_val),
         "write_plugin_data" => basalt_core::write_plugin_data(root, s("id")?, s("data")?).map(|_| Value::Null),
+        "approve_plugin" => {
+            let id = s("id")?;
+            let hash = s("hash")?;
+            app.approved
+                .lock()
+                .map_err(|e| e.to_string())?
+                .approve(id.clone(), hash.clone())?;
+            Ok(json!(format!("/api/plugin/{id}/{hash}.js")))
+        }
+        "revoke_plugin" => {
+            let id = s("id")?;
+            app.approved.lock().map_err(|e| e.to_string())?.revoke(&id);
+            Ok(Value::Null)
+        }
+        "set_approved_plugins" => {
+            let raw = a
+                .get("plugins")
+                .cloned()
+                .ok_or_else(|| "missing plugins arg".to_string())?;
+            let plugins: Vec<basalt_core::ApprovedPlugin> =
+                serde_json::from_value(raw).map_err(|e| format!("invalid plugins arg: {e}"))?;
+            let entries = plugins.into_iter().map(|p| (p.id, p.hash)).collect();
+            app.approved
+                .lock()
+                .map_err(|e| e.to_string())?
+                .replace(entries)?;
+            Ok(Value::Null)
+        }
         // The watcher already runs from boot, so this is a no-op success.
         "start_watching" => Ok(Value::Null),
         // Deep links / multi-window are desktop-only; keep the frontend happy.
@@ -405,5 +499,101 @@ fn dispatch(root: &Path, cmd: &str, a: &Value) -> Result<Value, String> {
         "export_file" => Err("Exporting to a file isn't available in the web app yet.".into()),
         "open_new_window" => Err("Opening a second window isn't available in the web app.".into()),
         other => Err(format!("unknown command: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_state(tag: &str) -> AppState {
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("basalt-server-{tag}-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let root = fs::canonicalize(&dir).unwrap();
+        let (tx, _rx) = broadcast::channel(8);
+        AppState {
+            root,
+            tx,
+            sem: Semaphore::new(4),
+            approved: std::sync::Mutex::new(basalt_core::ApprovedPlugins::default()),
+        }
+    }
+
+    #[test]
+    fn dispatch_approve_revoke_set_and_serve_plugin_checks() {
+        let app = test_state("plugins");
+        let pdir = app.root.join(".basalt/plugins/demo");
+        fs::create_dir_all(&pdir).unwrap();
+        let code = "const { Plugin } = require(\"basalt\");\nmodule.exports = class extends Plugin {};";
+        fs::write(pdir.join("manifest.json"), r#"{"name":"Demo"}"#).unwrap();
+        fs::write(pdir.join("main.js"), code).unwrap();
+        let hash = basalt_core::sha256_hex(code.as_bytes());
+        let wrong_hash = basalt_core::sha256_hex(b"wrong");
+
+        // Reject invalid id / hash in dispatch.
+        assert!(dispatch(&app, "approve_plugin", &json!({ "id": "../bad", "hash": hash })).is_err());
+        assert!(dispatch(&app, "approve_plugin", &json!({ "id": "demo", "hash": "not-sha256" })).is_err());
+
+        // Disabled/unapproved -> serve fails.
+        let path = format!("demo/{hash}.js");
+        {
+            let guard = app.approved.lock().unwrap();
+            assert!(serve_plugin_from_path(&app.root, &guard, &path).is_err());
+        }
+
+        // Approve -> returns web path and serves wrapped module.
+        let url = dispatch(&app, "approve_plugin", &json!({ "id": "demo", "hash": hash })).unwrap();
+        assert_eq!(url, json!(format!("/api/plugin/demo/{hash}.js")));
+        {
+            let guard = app.approved.lock().unwrap();
+            let served = serve_plugin_from_path(&app.root, &guard, &path).unwrap();
+            assert_eq!(served, basalt_core::wrap_plugin_module("demo", code));
+            assert!(serve_plugin_from_path(&app.root, &guard, &format!("demo/{wrong_hash}.js")).is_err());
+            assert!(serve_plugin_from_path(&app.root, &guard, &format!("../demo/{hash}.js")).is_err());
+            assert!(serve_plugin_from_path(&app.root, &guard, &format!("demo/extra/{hash}.js")).is_err());
+        }
+
+        // Revoke -> fails again.
+        dispatch(&app, "revoke_plugin", &json!({ "id": "demo" })).unwrap();
+        {
+            let guard = app.approved.lock().unwrap();
+            assert!(serve_plugin_from_path(&app.root, &guard, &path).is_err());
+        }
+
+        // Replace via set_approved_plugins.
+        dispatch(
+            &app,
+            "set_approved_plugins",
+            &json!({ "plugins": [{ "id": "demo", "hash": hash }] }),
+        )
+        .unwrap();
+        {
+            let guard = app.approved.lock().unwrap();
+            assert!(serve_plugin_from_path(&app.root, &guard, &path).is_ok());
+        }
+
+        // Symlinked main.js -> fails even if approved.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = app
+                .root
+                .parent()
+                .unwrap()
+                .join(format!("outside-server-{}.js", std::process::id()));
+            fs::write(&outside, code).unwrap();
+            let sym_dir = app.root.join(".basalt/plugins/sym");
+            fs::create_dir_all(&sym_dir).unwrap();
+            symlink(&outside, sym_dir.join("main.js")).unwrap();
+            dispatch(&app, "approve_plugin", &json!({ "id": "sym", "hash": hash })).unwrap();
+            let guard = app.approved.lock().unwrap();
+            assert!(serve_plugin_from_path(&app.root, &guard, &format!("sym/{hash}.js")).is_err());
+            let _ = fs::remove_file(&outside);
+        }
+
+        fs::remove_dir_all(&app.root).unwrap();
     }
 }

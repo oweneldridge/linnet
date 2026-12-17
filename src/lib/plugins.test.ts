@@ -28,6 +28,10 @@ import {
   clearTrustedBlocks,
   trustedBlocksVersion,
   renderPluginBlock,
+  wrapPluginModule,
+  appendReloadVersion,
+  sha256Hex,
+  codeHash,
   UNLOAD_WAIT_MS,
   type HostDeps,
   type PluginInfo,
@@ -221,7 +225,10 @@ describe("plugin host", () => {
     installHost(host);
     vi.stubGlobal("document", { createElement: () => ({ className: "", remove() {} }) });
     let go = () => {};
+    let entered = () => {};
+    const onEnter = new Promise<void>((r) => (entered = r));
     const g = globalThis as any;
+    g.__entered = () => entered();
     g.__late = new Promise<void>((r) => (go = r));
     g.__el = new EventTarget();
     g.__hits = [];
@@ -230,6 +237,7 @@ describe("plugin host", () => {
       const { Plugin } = require("basalt");
       module.exports = class extends Plugin {
         async onload() {
+          globalThis.__entered();
           await globalThis.__late;
           const hit = (what) => () => globalThis.__hits.push(what);
           this.addCommand({ id: "c", name: "C", callback: () => {} });
@@ -249,6 +257,7 @@ describe("plugin host", () => {
       };
     `;
     const loading = loadPlugin(info({ id: "late", code }));
+    await onEnter;
     await unloadPlugin("late");
     go();
     await loading;
@@ -914,5 +923,131 @@ describe("dataviewjs per-block approval gate", () => {
     await flush();
     expect(dvRuns).toBe(2);
     expect(findClass(afterRevoke, "plugin-block-gate")).not.toBeNull();
+  });
+});
+
+describe("ES module plugin loader and SHA-256 fallback", () => {
+  it("wraps CommonJS exports, require('basalt'), and trailing comments into a working ES module", async () => {
+    const { host } = fakeHost();
+    installHost(host);
+    const code = `
+      const { Plugin } = require("basalt");
+      exports.helper = (x) => x + 1;
+      class Wrapped extends Plugin {}
+      module.exports = Object.assign(Wrapped, { helper: exports.helper });
+      // trailing comment without newline`;
+    const wrapped = wrapPluginModule("wrap-test", code);
+    expect(wrapped).toContain('globalThis.__basaltRequire("wrap-test", n)');
+    expect(wrapped).toContain("// trailing comment without newline\nexport default module.exports;\n");
+
+    const url = `data:text/javascript;base64,${Buffer.from(wrapped, "utf8").toString("base64")}`;
+    await expect(import(/* @vite-ignore */ url)).rejects.toThrow(/host API is not available/);
+
+    await loadPlugin(info({ id: "wrap-test", code }));
+    expect(isLoaded("wrap-test")).toBe(true);
+    await unloadPlugin("wrap-test");
+
+    const exportsOnly = `
+      const { Notice } = require("basalt");
+      exports.onload = () => { new Notice("via-exports"); };
+    `;
+    const { host: host2, notices } = fakeHost();
+    installHost(host2);
+    await loadPlugin(info({ id: "exports-only", code: exportsOnly }));
+    expect(notices).toEqual(["via-exports"]);
+  });
+
+  it("uses loadPluginModule/revokePluginModule, handles reload cache-busting, and cancels cleanly mid-import", async () => {
+    const seenLoads: { id: string; hash: string; seq: number }[] = [];
+    const revoked: string[] = [];
+    const { host } = fakeHost({
+      loadPluginModule: async (p, hash, seq) => {
+        seenLoads.push({ id: p.id, hash, seq });
+        const wrapped = `${wrapPluginModule(p.id, p.code)}// seq:${seq}\n`;
+        return `data:text/javascript;base64,${Buffer.from(wrapped, "utf8").toString("base64")}`;
+      },
+      revokePluginModule: (id) => {
+        revoked.push(id);
+      },
+    });
+    installHost(host);
+
+    const code = `
+      const { Plugin } = require("basalt");
+      module.exports = class extends Plugin {
+        onload() { globalThis.__modRuns = (globalThis.__modRuns ?? 0) + 1; }
+      };
+    `;
+    (globalThis as Record<string, unknown>).__modRuns = 0;
+    const expectedHash = sha256Hex(code);
+
+    await loadPlugin(info({ id: "mod", code }));
+    await unloadPlugin("mod");
+    await loadPlugin(info({ id: "mod", code }));
+    await unloadPlugin("mod");
+
+    expect(seenLoads).toHaveLength(2);
+    expect(seenLoads[0].id).toBe("mod");
+    expect(seenLoads[0].hash).toBe(expectedHash);
+    expect(seenLoads[1].hash).toBe(expectedHash);
+    expect(seenLoads[1].seq).toBeGreaterThan(seenLoads[0].seq);
+    expect(revoked).toEqual(["mod", "mod"]);
+    expect((globalThis as Record<string, unknown>).__modRuns).toBe(2);
+
+    // Cache-buster query param helper adds ?v=<seq> for scheme/http URLs and skips blob:/data:.
+    expect(appendReloadVersion("basalt-plugin://localhost/mod/abc.js", 3)).toBe("basalt-plugin://localhost/mod/abc.js?v=3");
+    expect(appendReloadVersion("/api/plugin/mod/abc.js", 4)).toBe("/api/plugin/mod/abc.js?v=4");
+    expect(appendReloadVersion("http://basalt-plugin.localhost/mod/abc.js?x=1", 5)).toBe(
+      "http://basalt-plugin.localhost/mod/abc.js?x=1&v=5",
+    );
+    expect(appendReloadVersion("blob:http://localhost/123", 6)).toBe("blob:http://localhost/123");
+    expect(appendReloadVersion("data:text/javascript;base64,QQ==", 7)).toBe("data:text/javascript;base64,QQ==");
+
+    // Cancelling mid-import leaves nothing loaded, never calls onload, and revokes cleanly.
+    let resolveUrl = (_u: string) => {};
+    let enteredMid = false;
+    const midRevoked: string[] = [];
+    installHost(
+      fakeHost({
+        loadPluginModule: () => new Promise<string>((r) => (resolveUrl = r)),
+        revokePluginModule: (id) => {
+          midRevoked.push(id);
+        },
+      }).host,
+    );
+    const midCode = `
+      const { Plugin } = require("basalt");
+      module.exports = class extends Plugin {
+        onload() { globalThis.__midOnload = true; }
+      };
+    `;
+    (globalThis as Record<string, unknown>).__midOnload = false;
+    const loadingMid = loadPlugin(info({ id: "mid", code: midCode })).then(() => {
+      enteredMid = true;
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    await unloadPlugin("mid");
+    const wrappedMid = wrapPluginModule("mid", midCode);
+    resolveUrl(`data:text/javascript;base64,${Buffer.from(wrappedMid, "utf8").toString("base64")}`);
+    await loadingMid;
+    expect(enteredMid).toBe(true);
+    expect(isLoaded("mid")).toBe(false);
+    expect((globalThis as Record<string, unknown>).__midOnload).toBe(false);
+    expect(midRevoked).toEqual(["mid"]);
+  });
+
+  it("pure-JS sha256Hex and codeHash fallback match NIST vectors and WebCrypto", async () => {
+    expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    expect(sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    const utf8Sample = "é—🚀 basalt plugin code";
+    const subtleHash = await codeHash(utf8Sample);
+    expect(sha256Hex(utf8Sample)).toBe(subtleHash);
+
+    vi.stubGlobal("crypto", {});
+    try {
+      expect(await codeHash(utf8Sample)).toBe(subtleHash);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

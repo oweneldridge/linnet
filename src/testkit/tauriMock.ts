@@ -4,7 +4,8 @@
 //
 // Wired in via Vite `resolve.alias` in vite.harness.config.ts, which points
 // @tauri-apps/api/{core,event,window} and plugin-dialog at this module.
-import type { VaultNote, Attachment, ObsidianConfig } from "../lib/vault";
+import type { VaultNote, Attachment, ObsidianConfig, PluginInfo } from "../lib/vault";
+import { sha256Hex, wrapPluginModule } from "../lib/plugins";
 
 const VAULT = "/mock/vault";
 const now = 1_700_000_000_000;
@@ -59,14 +60,28 @@ for (const [rel, content] of Object.entries(extra)) {
   else files.set(`${VAULT}/${rel}`, content);
 }
 
+const knownPlugins = new Map<string, PluginInfo>();
+const mockPluginUrls = new Map<string, string>();
+
 // A test can slow a command down or answer it itself, from the page:
 // window.__mockHook = async (cmd, args) => { ...; return { result } } (or nothing).
 type Hook = (cmd: string, args: Record<string, unknown>) => Promise<{ result: unknown } | void> | void;
 
 export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const hook = (globalThis as { __mockHook?: Hook }).__mockHook;
-  if (!hook) return invokeNow<T>(cmd, args);
-  return Promise.resolve(hook(cmd, args ?? {})).then((r) => (r ? (r.result as T) : invokeNow<T>(cmd, args)));
+  const res = hook
+    ? Promise.resolve(hook(cmd, args ?? {})).then((r) => (r ? (r.result as T) : invokeNow<T>(cmd, args)))
+    : invokeNow<T>(cmd, args);
+  if (cmd === "list_plugins") {
+    return res.then((list) => {
+      if (Array.isArray(list)) {
+        knownPlugins.clear();
+        for (const p of list as PluginInfo[]) knownPlugins.set(p.id, p);
+      }
+      return list;
+    });
+  }
+  return res;
 }
 
 function invokeNow<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -214,6 +229,39 @@ function invokeNow<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     }
     case "take_pending_deep_link":
       return ok(null); // the harness never launches via a basalt:// URL
+    case "approve_plugin": {
+      const id = String(a.id ?? "");
+      const hash = String(a.hash ?? "");
+      const p = knownPlugins.get(id);
+      if (!p || sha256Hex(p.code) !== hash) {
+        return Promise.reject(new Error(`Plugin ${id}: hash mismatch or unknown plugin`));
+      }
+      const prev = mockPluginUrls.get(id);
+      if (prev) URL.revokeObjectURL(prev);
+      const url = URL.createObjectURL(new Blob([wrapPluginModule(id, p.code)], { type: "text/javascript" }));
+      mockPluginUrls.set(id, url);
+      return ok(url);
+    }
+    case "revoke_plugin": {
+      const id = String(a.id ?? "");
+      const prev = mockPluginUrls.get(id);
+      if (prev) {
+        URL.revokeObjectURL(prev);
+        mockPluginUrls.delete(id);
+      }
+      return ok(undefined);
+    }
+    case "set_approved_plugins": {
+      const list = Array.isArray(a.plugins) ? (a.plugins as { id: string; hash: string }[]) : [];
+      const keep = new Set(list.map((p) => p.id));
+      for (const [id, url] of mockPluginUrls) {
+        if (!keep.has(id)) {
+          URL.revokeObjectURL(url);
+          mockPluginUrls.delete(id);
+        }
+      }
+      return ok(undefined);
+    }
     // Fire-and-forget / no-op side effects.
     case "start_watching":
     case "debug_log":

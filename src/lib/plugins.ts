@@ -105,6 +105,10 @@ export interface HostDeps {
   openDailyNote?: (date: Date, folderIfUnset?: string) => Promise<void>;
   /** Whether the daily note for a date exists. */
   hasDailyNote?: (date: Date, folderIfUnset?: string) => boolean;
+  /** Approve `(id, hash)` on the backend and return the module URL to import(). */
+  loadPluginModule?: (info: PluginInfo, hash: string, reloadSeq: number) => Promise<string>;
+  /** Revoke backend module-serving approval when unloading `id`. */
+  revokePluginModule?: (id: string) => Promise<void> | void;
   /** Re-render open editors/reading views after processors/commands change. */
   onRegistryChanged: () => void;
 }
@@ -584,18 +588,73 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
   return { Plugin, Notice, PluginSettingTab, app };
 }
 
-/** Execute a plugin's main.js in a CommonJS wrapper and return its export. */
-function evalPluginModule(ctx: PluginContext, host: HostDeps): PluginModule {
-  const api = makeBasaltApi(ctx, host);
-  const require = (name: string) => {
-    if (name === "basalt") return api;
-    throw new Error(`Plugin ${ctx.info.id}: require("${name}") is not available`);
+type BasaltApi = ReturnType<typeof makeBasaltApi>;
+const activeApis = new Map<string, { ctx: PluginContext; api: BasaltApi }>();
+let loadSeq = 0;
+
+declare global {
+  var __basaltRequire: ((id: string, name: string) => BasaltApi) | undefined;
+}
+
+function ensureBasaltRequire(): void {
+  globalThis.__basaltRequire = (id: string, name: string): BasaltApi => {
+    if (name !== "basalt") {
+      throw new Error(`Plugin ${id}: require("${name}") is not available`);
+    }
+    const entry = activeApis.get(id);
+    if (!entry) {
+      throw new Error(`Plugin ${id}: host API is not available`);
+    }
+    return entry.api;
   };
-  const module: { exports: unknown } = { exports: {} };
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  const fn = new Function("module", "exports", "require", "basalt", ctx.info.code);
-  fn(module, module.exports, require, api);
-  return module.exports as PluginModule;
+}
+ensureBasaltRequire();
+
+/** Wrap a CommonJS plugin's main.js source as an ES module with a default export. */
+export function wrapPluginModule(id: string, code: string): string {
+  return (
+    `const module = { exports: {} };\n` +
+    `const exports = module.exports;\n` +
+    `const require = (n) => globalThis.__basaltRequire(${JSON.stringify(id)}, n);\n` +
+    `${code}\n` +
+    `export default module.exports;\n`
+  );
+}
+
+function toBase64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+export function appendReloadVersion(url: string, seq: number): string {
+  if (url.startsWith("blob:") || url.startsWith("data:")) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}v=${seq}`;
+}
+
+/** Import a plugin's main.js as an ES module and return its default export. */
+async function importPluginModule(
+  ctx: PluginContext,
+  host: HostDeps,
+  precomputedHash?: string,
+): Promise<PluginModule | null> {
+  ensureBasaltRequire();
+  const hash = precomputedHash ?? (await codeHash(ctx.info.code));
+  if (ctx.stopped) return null;
+  const seq = ++loadSeq;
+  let url: string;
+  if (host.loadPluginModule) {
+    const base = await host.loadPluginModule(ctx.info, hash, seq);
+    if (ctx.stopped) return null;
+    url = appendReloadVersion(base, seq);
+  } else {
+    const wrapped = `${wrapPluginModule(ctx.info.id, ctx.info.code)}// basalt-load:${seq}\n`;
+    url = `data:text/javascript;base64,${toBase64Utf8(wrapped)}`;
+  }
+  const ns = (await import(/* @vite-ignore */ url)) as { default?: PluginModule };
+  if (ctx.stopped) return null;
+  return (ns.default ?? {}) as PluginModule;
 }
 
 function instantiate(mod: PluginModule, ctx: PluginContext): PluginInstance {
@@ -610,27 +669,35 @@ function instantiate(mod: PluginModule, ctx: PluginContext): PluginInstance {
   return mod as PluginInstance;
 }
 
-/** Load and start a single plugin. ATOMIC: if evaluating/instantiating/onload
+/** Load and start a single plugin. ATOMIC: if importing/instantiating/onload
  * throws, everything the plugin registered before failing is rolled back and it
  * is NOT left in the loaded set. Throws on failure (caller reports). */
-export async function loadPlugin(info: PluginInfo): Promise<void> {
+export async function loadPlugin(info: PluginInfo, precomputedHash?: string): Promise<void> {
   if (!deps) throw new Error("plugin host not installed");
   if (loaded.has(info.id)) return;
-  const ctx = new PluginContext(info, deps.vaultPath?.() ?? null);
+  const host = deps;
+  const ctx = new PluginContext(info, host.vaultPath?.() ?? null);
   const entry: LoadedPlugin = { info, instance: {}, ctx };
+  activeApis.set(info.id, { ctx, api: makeBasaltApi(ctx, host) });
   loaded.set(info.id, entry);
   starting.add(info.id);
   try {
-    const mod = evalPluginModule(ctx, deps);
+    const mod = await importPluginModule(ctx, host, precomputedHash);
+    if (mod === null || ctx.stopped) return;
     entry.instance = instantiate(mod, ctx);
     await entry.instance.onload?.();
   } catch (e) {
+    if (ctx.stopped) return;
     await unloadPlugin(info.id); // undo any partial registrations
     throw e;
   } finally {
-    starting.delete(info.id);
+    const cur = loaded.get(info.id);
+    if (!cur || cur.ctx === ctx) starting.delete(info.id);
+    if (ctx.stopped && activeApis.get(info.id)?.ctx === ctx) {
+      activeApis.delete(info.id);
+    }
   }
-  deps.onRegistryChanged();
+  if (!ctx.stopped) host.onRegistryChanged();
 }
 
 // Unloads under way, so unloading everything waits for them too.
@@ -648,6 +715,15 @@ export function unloadPlugin(id: string): Promise<void> {
 }
 
 async function stop(id: string, lp: LoadedPlugin): Promise<void> {
+  let revoke: Promise<unknown> | undefined;
+  if (deps?.revokePluginModule && !loaded.has(id)) {
+    try {
+      revoke = Promise.resolve(deps.revokePluginModule(id)).catch(() => {});
+    } catch {
+      /* never throw */
+    }
+  }
+  if (!lp.instance.onunload) lp.ctx.stopped = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     // One that never finishes doesn't hold up the rest, or a vault switch.
@@ -658,6 +734,7 @@ async function stop(id: string, lp: LoadedPlugin): Promise<void> {
     clearTimeout(timer);
   }
   lp.ctx.stopped = true;
+  if (activeApis.get(id)?.ctx === lp.ctx) activeApis.delete(id);
   for (const off of [...lp.ctx.subscriptions]) off();
   for (const c of lp.ctx.cleanups.splice(0).reverse()) {
     try {
@@ -666,6 +743,7 @@ async function stop(id: string, lp: LoadedPlugin): Promise<void> {
       console.error(`Plugin ${id} cleanup failed:`, e);
     }
   }
+  if (revoke) await revoke;
   deps?.onRegistryChanged();
 }
 
@@ -703,16 +781,93 @@ export function saveEnabled(vault: string, ids: string[]): void {
 // off until the user turns it on again.
 const hashesKey = (vault: string) => `basalt.plugins.hashes.${vault}`;
 
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+/** Synchronous FIPS 180-4 SHA-256 hex digest over UTF-8 bytes (used when
+ * WebCrypto is unavailable over plain HTTP and in synchronous mocks). */
+export function sha256Hex(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) | 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) | 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) | 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) | 0;
+    }
+    h0 = (h0 + a) | 0;
+    h1 = (h1 + b) | 0;
+    h2 = (h2 + c) | 0;
+    h3 = (h3 + d) | 0;
+    h4 = (h4 + e) | 0;
+    h5 = (h5 + f) | 0;
+    h6 = (h6 + g) | 0;
+    h7 = (h7 + h) | 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((x) => (x >>> 0).toString(16).padStart(8, "0")).join("");
+}
+
 export async function codeHash(code: string): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
   if (subtle) {
     const buf = await subtle.digest("SHA-256", new TextEncoder().encode(code));
     return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
   }
-  // No WebCrypto (a plain-http page): FNV-1a plus length, enough to notice edits.
-  let h = 0x811c9dc5;
-  for (let i = 0; i < code.length; i++) h = Math.imul(h ^ code.charCodeAt(i), 0x01000193) >>> 0;
-  return `fnv-${h.toString(16)}-${code.length}`;
+  return sha256Hex(code);
 }
 
 function loadHashes(vault: string): Record<string, string> {
@@ -733,11 +888,13 @@ function saveHashes(vault: string, hashes: Record<string, string>): void {
   }
 }
 
-/** Record the code the user just enabled. */
-export async function rememberPluginCode(vault: string, info: PluginInfo): Promise<void> {
+/** Record the code the user just enabled, returning its SHA-256 hash. */
+export async function rememberPluginCode(vault: string, info: PluginInfo): Promise<string> {
   const hashes = loadHashes(vault);
-  hashes[info.id] = await codeHash(info.code);
+  const h = await codeHash(info.code);
+  hashes[info.id] = h;
   saveHashes(vault, hashes);
+  return h;
 }
 
 /** Split the enabled plugins into those safe to run and those whose code
@@ -746,16 +903,18 @@ export async function rememberPluginCode(vault: string, info: PluginInfo): Promi
 export async function vetEnabledPlugins(
   vault: string,
   infos: PluginInfo[],
-): Promise<{ run: PluginInfo[]; changed: PluginInfo[] }> {
+): Promise<{ run: PluginInfo[]; changed: PluginInfo[]; hashes: Record<string, string> }> {
   const enabled = new Set(loadEnabled(vault));
   const hashes = loadHashes(vault);
   const run: PluginInfo[] = [];
   const changed: PluginInfo[] = [];
+  const vettedHashes: Record<string, string> = {};
   for (const info of infos) {
     if (!enabled.has(info.id)) continue;
     const h = await codeHash(info.code);
     if (hashes[info.id] === undefined || hashes[info.id] === h) {
       hashes[info.id] = h;
+      vettedHashes[info.id] = h;
       run.push(info);
     } else {
       changed.push(info);
@@ -764,7 +923,7 @@ export async function vetEnabledPlugins(
   }
   saveHashes(vault, hashes);
   if (changed.length) saveEnabled(vault, [...enabled]);
-  return { run, changed };
+  return { run, changed, hashes: vettedHashes };
 }
 
 // Code-block languages that execute arbitrary JavaScript embedded in notes.

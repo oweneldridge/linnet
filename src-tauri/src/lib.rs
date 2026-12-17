@@ -29,6 +29,9 @@ struct VaultState(Mutex<HashMap<String, PathBuf>>);
 /// The live vault watcher per window (kept alive so it isn't dropped, which
 /// would stop watching).
 struct WatcherState(Mutex<HashMap<String, notify::RecommendedWatcher>>);
+/// Approved `(id, sha256)` plugins per window, cleared when switching vaults or
+/// closing the window.
+struct ApprovedPluginsState(Mutex<HashMap<String, basalt_core::ApprovedPlugins>>);
 /// A `basalt://` URL the app was launched with, held until the frontend is
 /// ready to consume it (via `take_pending_deep_link`). Deep links that arrive
 /// while the app is already running are delivered by the `deep-link-open` event
@@ -299,6 +302,7 @@ fn open_vault(
     window: tauri::Window,
     state: State<VaultState>,
     watcher_state: State<WatcherState>,
+    approved_state: State<ApprovedPluginsState>,
 ) -> Result<String, String> {
     let root = basalt_core::open_vault(&path)?;
     let label = window.label().to_string();
@@ -307,6 +311,7 @@ fn open_vault(
     // a fresh one). Drop the old watcher outside the lock.
     let old = watcher_state.0.lock().map_err(|e| e.to_string())?.remove(&label);
     drop(old);
+    approved_state.0.lock().map_err(|e| e.to_string())?.remove(&label);
     state.0.lock().map_err(|e| e.to_string())?.insert(label, root.clone());
     Ok(root.to_string_lossy().to_string())
 }
@@ -749,6 +754,136 @@ fn write_plugin_data(
     basalt_core::write_plugin_data(&root, id, data)
 }
 
+fn plugin_module_url(id: &str, hash: &str) -> String {
+    if cfg!(any(windows, target_os = "android")) {
+        format!("http://basalt-plugin.localhost/{id}/{hash}.js")
+    } else {
+        format!("basalt-plugin://localhost/{id}/{hash}.js")
+    }
+}
+
+/// Approve `(id, hash)` for the calling window's current session and return the
+/// scheme URL to load it from via dynamic `import()`.
+#[tauri::command]
+fn approve_plugin(
+    id: String,
+    hash: String,
+    window: tauri::Window,
+    state: State<VaultState>,
+    approved: State<ApprovedPluginsState>,
+) -> Result<String, String> {
+    let label = window.label();
+    let _root = current_root(&state, label)?;
+    let mut map = approved.0.lock().map_err(|e| e.to_string())?;
+    map.entry(label.to_string())
+        .or_default()
+        .approve(id.clone(), hash.clone())?;
+    Ok(plugin_module_url(&id, &hash))
+}
+
+/// Revoke a plugin's module-serving approval for the calling window.
+#[tauri::command]
+fn revoke_plugin(
+    id: String,
+    window: tauri::Window,
+    approved: State<ApprovedPluginsState>,
+) -> Result<(), String> {
+    let mut map = approved.0.lock().map_err(|e| e.to_string())?;
+    if let Some(entry) = map.get_mut(window.label()) {
+        entry.revoke(&id);
+    }
+    Ok(())
+}
+
+/// Replace the calling window's approved plugin set (called on vault open/refresh).
+#[tauri::command]
+fn set_approved_plugins(
+    plugins: Vec<basalt_core::ApprovedPlugin>,
+    window: tauri::Window,
+    state: State<VaultState>,
+    approved: State<ApprovedPluginsState>,
+) -> Result<(), String> {
+    let label = window.label();
+    let _root = current_root(&state, label)?;
+    let entries = plugins.into_iter().map(|p| (p.id, p.hash)).collect();
+    let mut map = approved.0.lock().map_err(|e| e.to_string())?;
+    map.entry(label.to_string()).or_default().replace(entries)
+}
+
+fn allowed_plugin_origin(origin: Option<&str>) -> Option<&'static str> {
+    match origin {
+        None => Some(if cfg!(any(windows, target_os = "android")) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        }),
+        Some("tauri://localhost") => Some("tauri://localhost"),
+        Some("http://tauri.localhost") => Some("http://tauri.localhost"),
+        Some("https://tauri.localhost") => Some("https://tauri.localhost"),
+        #[cfg(debug_assertions)]
+        Some("http://localhost:1420") => Some("http://localhost:1420"),
+        #[cfg(debug_assertions)]
+        Some("http://127.0.0.1:1420") => Some("http://127.0.0.1:1420"),
+        _ => None,
+    }
+}
+
+fn plugin_not_found(origin: Option<&str>) -> tauri::http::Response<Vec<u8>> {
+    let mut b = tauri::http::Response::builder()
+        .status(tauri::http::StatusCode::NOT_FOUND)
+        .header(tauri::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(tauri::http::header::CACHE_CONTROL, "no-store")
+        .header(tauri::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(tauri::http::header::VARY, "Origin");
+    if let Some(o) = origin {
+        b = b.header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
+    }
+    b.body(Vec::new()).unwrap()
+}
+
+fn handle_plugin_scheme_request(
+    root: Option<&std::path::Path>,
+    approved: Option<&basalt_core::ApprovedPlugins>,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    let origin = allowed_plugin_origin(
+        request
+            .headers()
+            .get(tauri::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+    );
+    let Some(origin_val) = origin else {
+        return plugin_not_found(None);
+    };
+    if request.method() != tauri::http::Method::GET {
+        return plugin_not_found(Some(origin_val));
+    }
+    let host_ok = request.uri().host().is_some_and(|h| {
+        h.eq_ignore_ascii_case("localhost") || h.eq_ignore_ascii_case("basalt-plugin.localhost")
+    });
+    if !host_ok {
+        return plugin_not_found(Some(origin_val));
+    }
+    let Some((id, hash)) = basalt_core::parse_plugin_path(request.uri().path()) else {
+        return plugin_not_found(Some(origin_val));
+    };
+    let (Some(root), Some(approved)) = (root, approved) else {
+        return plugin_not_found(Some(origin_val));
+    };
+    match basalt_core::serve_plugin_module(root, approved, id, hash) {
+        Ok(js) => tauri::http::Response::builder()
+            .status(tauri::http::StatusCode::OK)
+            .header(tauri::http::header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+            .header(tauri::http::header::CACHE_CONTROL, "no-store")
+            .header(tauri::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_val)
+            .header(tauri::http::header::VARY, "Origin")
+            .body(js.into_bytes())
+            .unwrap(),
+        Err(_) => plugin_not_found(Some(origin_val)),
+    }
+}
+
 /// Mark this window as protected by an active JS quit-guard listener.
 #[tauri::command]
 fn register_quit_guard(window: tauri::Window, state: State<QuitState>) -> Result<(), String> {
@@ -809,8 +944,23 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .manage(VaultState(Mutex::new(HashMap::new())))
         .manage(WatcherState(Mutex::new(HashMap::new())))
+        .manage(ApprovedPluginsState(Mutex::new(HashMap::new())))
         .manage(PendingDeepLink(Mutex::new(None)))
         .manage(QuitState::default())
+        .register_asynchronous_uri_scheme_protocol("basalt-plugin", |ctx, request, responder| {
+            let label = ctx.webview_label();
+            let app = ctx.app_handle();
+            let root = app
+                .try_state::<VaultState>()
+                .and_then(|s| s.0.lock().ok().and_then(|m| m.get(label).cloned()));
+            let approved = app
+                .try_state::<ApprovedPluginsState>()
+                .and_then(|s| s.0.lock().ok().and_then(|m| m.get(label).cloned()));
+            tauri::async_runtime::spawn_blocking(move || {
+                let resp = handle_plugin_scheme_request(root.as_deref(), approved.as_ref(), &request);
+                responder.respond(resp);
+            });
+        })
         .setup(|app| {
             use tauri_plugin_deep_link::DeepLinkExt;
             // A URL the app was launched with → stash for the frontend to take.
@@ -860,6 +1010,11 @@ pub fn run() {
                     let old = s.0.lock().ok().and_then(|mut m| m.remove(&label));
                     drop(old);
                 }
+                if let Some(s) = app.try_state::<ApprovedPluginsState>() {
+                    if let Ok(mut m) = s.0.lock() {
+                        m.remove(&label);
+                    }
+                }
                 let should_exit = app
                     .try_state::<QuitState>()
                     .and_then(|s| s.0.lock().ok().map(|mut q| q.window_destroyed(&label)))
@@ -907,6 +1062,9 @@ pub fn run() {
             read_image,
             list_plugins,
             write_plugin_data,
+            approve_plugin,
+            revoke_plugin,
+            set_approved_plugins,
             register_quit_guard,
             respond_quit,
             debug_log
@@ -1009,5 +1167,146 @@ mod tests {
         );
         assert!(q2.window_destroyed("main"));
         assert_eq!(q2.request_exit(&[]), ExitAction::Allow);
+    }
+
+    #[test]
+    fn plugin_scheme_serves_approved_hash_and_rejects_invalid_requests() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("basalt-tauri-scheme-{}-{n}", std::process::id()));
+        let pdir = root.join(".basalt/plugins/demo");
+        fs::create_dir_all(&pdir).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let code = "const { Plugin } = require(\"basalt\");\nmodule.exports = class extends Plugin {};";
+        fs::write(pdir.join("manifest.json"), r#"{"name":"Demo"}"#).unwrap();
+        fs::write(pdir.join("main.js"), code).unwrap();
+        let hash = basalt_core::sha256_hex(code.as_bytes());
+        let wrong_hash = basalt_core::sha256_hex(b"other");
+
+        let mut approved = basalt_core::ApprovedPlugins::default();
+        let make_req = |method: tauri::http::Method, uri: &str, origin: Option<&str>| {
+            let mut b = tauri::http::Request::builder().method(method).uri(uri);
+            if let Some(o) = origin {
+                b = b.header(tauri::http::header::ORIGIN, o);
+            }
+            b.body(Vec::new()).unwrap()
+        };
+
+        // Disabled/unapproved plugin -> 404.
+        let r = super::handle_plugin_scheme_request(
+            Some(&root),
+            Some(&approved),
+            &make_req(
+                tauri::http::Method::GET,
+                &format!("basalt-plugin://localhost/demo/{hash}.js?v=1"),
+                Some("tauri://localhost"),
+            ),
+        );
+        assert_eq!(r.status(), tauri::http::StatusCode::NOT_FOUND);
+
+        // Enabled + matching hash -> 200 with ES module wrapper & CORS headers.
+        approved.approve("demo".into(), hash.clone()).unwrap();
+        for uri in [
+            format!("basalt-plugin://localhost/demo/{hash}.js?v=1"),
+            format!("http://basalt-plugin.localhost/demo/{hash}.js"),
+        ] {
+            let r = super::handle_plugin_scheme_request(
+                Some(&root),
+                Some(&approved),
+                &make_req(tauri::http::Method::GET, &uri, Some("tauri://localhost")),
+            );
+            assert_eq!(r.status(), tauri::http::StatusCode::OK, "uri={uri}");
+            assert_eq!(
+                r.headers().get(tauri::http::header::CONTENT_TYPE).unwrap(),
+                "text/javascript; charset=utf-8"
+            );
+            assert_eq!(
+                r.headers().get(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+                "tauri://localhost"
+            );
+            assert_eq!(r.headers().get(tauri::http::header::CACHE_CONTROL).unwrap(), "no-store");
+            assert_eq!(
+                String::from_utf8(r.into_body()).unwrap(),
+                basalt_core::wrap_plugin_module("demo", code)
+            );
+        }
+
+        // Wrong hash -> 404.
+        let r = super::handle_plugin_scheme_request(
+            Some(&root),
+            Some(&approved),
+            &make_req(
+                tauri::http::Method::GET,
+                &format!("basalt-plugin://localhost/demo/{wrong_hash}.js"),
+                Some("tauri://localhost"),
+            ),
+        );
+        assert_eq!(r.status(), tauri::http::StatusCode::NOT_FOUND);
+
+        // Traversal, extra segments, wrong host, untrusted Origin, POST, no open vault -> 404.
+        for req in [
+            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/../demo/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/%2e%2e/demo/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/demo/sub/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("basalt-plugin://evil.example/demo/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/demo/{hash}.js"), Some("https://evil.example")),
+            make_req(tauri::http::Method::POST, &format!("basalt-plugin://localhost/demo/{hash}.js"), Some("tauri://localhost")),
+        ] {
+            let resp = super::handle_plugin_scheme_request(Some(&root), Some(&approved), &req);
+            assert_eq!(resp.status(), tauri::http::StatusCode::NOT_FOUND, "uri={}", req.uri());
+        }
+        let no_vault = super::handle_plugin_scheme_request(
+            None,
+            Some(&approved),
+            &make_req(
+                tauri::http::Method::GET,
+                &format!("basalt-plugin://localhost/demo/{hash}.js"),
+                Some("tauri://localhost"),
+            ),
+        );
+        assert_eq!(no_vault.status(), tauri::http::StatusCode::NOT_FOUND);
+
+        // Symlinked main.js -> 404.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = root.parent().unwrap().join(format!("outside-tauri-{n}.js"));
+            fs::write(&outside, code).unwrap();
+            let sym_dir = root.join(".basalt/plugins/sym");
+            fs::create_dir_all(&sym_dir).unwrap();
+            symlink(&outside, sym_dir.join("main.js")).unwrap();
+            approved.approve("sym".into(), hash.clone()).unwrap();
+            let r = super::handle_plugin_scheme_request(
+                Some(&root),
+                Some(&approved),
+                &make_req(
+                    tauri::http::Method::GET,
+                    &format!("basalt-plugin://localhost/sym/{hash}.js"),
+                    Some("tauri://localhost"),
+                ),
+            );
+            assert_eq!(r.status(), tauri::http::StatusCode::NOT_FOUND);
+            let _ = fs::remove_file(&outside);
+        }
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tauri_conf_csp_allows_plugin_scheme_without_unsafe_eval_or_blob() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+        let script_src = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("script-src "))
+            .expect("release CSP must define script-src");
+        assert!(script_src.contains("'self'"));
+        assert!(script_src.contains("basalt-plugin://localhost"));
+        assert!(script_src.contains("http://basalt-plugin.localhost"));
+        assert!(!script_src.contains("'unsafe-eval'"));
+        assert!(!script_src.contains("blob:"));
     }
 }

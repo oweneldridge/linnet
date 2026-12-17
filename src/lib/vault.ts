@@ -294,11 +294,24 @@ export interface PluginInfo {
   code: string;
   data: string | null;
 }
+export interface ApprovedPlugin {
+  id: string;
+  hash: string;
+}
 export function listPlugins(): Promise<PluginInfo[]> {
   return invoke<PluginInfo[]>("list_plugins");
 }
 export function writePluginData(id: string, data: string): Promise<void> {
   return invoke<void>("write_plugin_data", { id, data });
+}
+export function approvePlugin(id: string, hash: string): Promise<string> {
+  return invoke<string>("approve_plugin", { id, hash });
+}
+export function revokePlugin(id: string): Promise<void> {
+  return invoke<void>("revoke_plugin", { id });
+}
+export function setApprovedPlugins(plugins: ApprovedPlugin[]): Promise<void> {
+  return invoke<void>("set_approved_plugins", { plugins });
 }
 
 /** A flattened entry from `.obsidian/bookmarks.json`. */

@@ -83,7 +83,18 @@ import {
   listensFor,
   type HostDeps,
 } from "./lib/plugins";
-import { listPlugins, writePluginData, listCssSnippets, deleteFolder, renameFolder, type PluginInfo, type CssSnippet } from "./lib/vault";
+import {
+  listPlugins,
+  writePluginData,
+  approvePlugin,
+  revokePlugin,
+  setApprovedPlugins,
+  listCssSnippets,
+  deleteFolder,
+  renameFolder,
+  type PluginInfo,
+  type CssSnippet,
+} from "./lib/vault";
 import type { NoteRef } from "./editor/wikilink";
 import { clearImageCache, resolveImage } from "./lib/assets";
 import { remoteImagesNeedReload, setRemoteImages } from "./lib/remoteImages";
@@ -771,6 +782,7 @@ export default function App() {
   // The vault whose plugins are loaded (or loading); a switch stops them.
   const pluginsFor = useRef<string | null>(null);
   const pluginEpoch = useRef(0);
+  const hadApprovedPlugins = useRef(false);
   const pluginsStopping = useRef(0);
   const pluginsStopped = useRef<Promise<void>>(Promise.resolve());
   const refreshPluginsRef = useRef<() => Promise<void>>(async () => {});
@@ -4489,6 +4501,8 @@ export default function App() {
         if (vaultRef.current !== v) throw new Error("Not done: Basalt opened another vault meanwhile");
       },
       hasDailyNote: (date, folderIfUnset) => dailyNoteApi.current.has(date, folderIfUnset),
+      loadPluginModule: (info, hash) => approvePlugin(info.id, hash),
+      revokePluginModule: (id) => revokePlugin(id),
       onRegistryChanged: () => setPluginVersion((v) => v + 1),
     };
     installHost(deps);
@@ -4514,16 +4528,26 @@ export default function App() {
       }
       if (stale()) return;
       setInstalledPlugins(infos);
-      const { run, changed } = await vetEnabledPlugins(v, infos);
+      const { run, changed, hashes } = await vetEnabledPlugins(v, infos);
       for (const info of changed) {
         showNotice(`Plugin "${info.name}" changed since you enabled it, so it's off. Turn it on again in Settings to run the new version.`, 10000);
       }
       if (stale()) return;
       await unloadAll();
+      if (stale()) return;
+      if (run.length > 0 || hadApprovedPlugins.current) {
+        try {
+          await setApprovedPlugins(run.map((info) => ({ id: info.id, hash: hashes[info.id] })));
+          hadApprovedPlugins.current = run.length > 0;
+        } catch {
+          /* handled per plugin below */
+        }
+        if (stale()) return;
+      }
       for (const info of run) {
         if (stale()) break;
         try {
-          await loadPlugin(info);
+          await loadPlugin(info, hashes[info.id]);
         } catch (e) {
           if (!stale()) showNotice(`Plugin "${info.name}" failed to load: ${e instanceof Error ? e.message : e}`, 8000);
         }
@@ -4547,12 +4571,17 @@ export default function App() {
       if (enabled) cur.add(info.id);
       else cur.delete(info.id);
       saveEnabled(v, [...cur]);
-      if (enabled) await rememberPluginCode(v, info);
+      setPluginVersion((x) => x + 1);
+      const hash = enabled ? await rememberPluginCode(v, info) : undefined;
       // A switch stopped the plugins meanwhile: it loads with the rest if this vault stays.
       if (pluginEpoch.current !== epoch) return;
       try {
-        if (enabled) await loadPlugin(info);
-        else await unloadPlugin(info.id);
+        if (enabled) {
+          hadApprovedPlugins.current = true;
+          await loadPlugin(info, hash);
+        } else {
+          await unloadPlugin(info.id);
+        }
       } catch (e) {
         showNotice(`Plugin "${info.name}": ${e instanceof Error ? e.message : e}`, 8000);
       }

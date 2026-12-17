@@ -19,7 +19,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// A note plus its full content — returned in bulk so the frontend can build
 /// its link/metadata index in a single IPC round-trip. File stats (ms epoch /
@@ -2095,7 +2096,7 @@ pub struct PluginInfo {
 }
 
 /// A plugin id must be a single safe path segment (no traversal, no separators).
-fn valid_plugin_id(id: &str) -> bool {
+pub fn valid_plugin_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
         && id != "."
@@ -2104,6 +2105,185 @@ fn valid_plugin_id(id: &str) -> bool {
         && !id.contains('\\')
         && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         && !id.starts_with('.')
+}
+
+/// True when `hash` is a 64-character lowercase SHA-256 hex digest.
+pub fn valid_sha256_hex(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Compute lowercase 64-character SHA-256 hex digest of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+        .unwrap_or(false)
+}
+
+/// An approved plugin `(id, sha256)` pair registered by the frontend host.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ApprovedPlugin {
+    pub id: String,
+    pub hash: String,
+}
+
+/// Session-scoped registry of enabled plugins and the SHA-256 hash approved
+/// for each plugin id.
+#[derive(Default, Clone, Debug)]
+pub struct ApprovedPlugins {
+    by_id: std::collections::HashMap<String, String>,
+}
+
+impl ApprovedPlugins {
+    /// Record `hash` as the approved SHA-256 digest for plugin `id`.
+    pub fn approve(&mut self, id: String, hash: String) -> Result<(), String> {
+        if !valid_plugin_id(&id) {
+            return Err("invalid plugin id".into());
+        }
+        if !valid_sha256_hex(&hash) {
+            return Err("invalid plugin hash".into());
+        }
+        self.by_id.insert(id, hash);
+        Ok(())
+    }
+
+    /// Remove any active approval for plugin `id`.
+    pub fn revoke(&mut self, id: &str) {
+        self.by_id.remove(id);
+    }
+
+    /// Atomically replace the approved set after validating every entry.
+    pub fn replace(&mut self, entries: Vec<(String, String)>) -> Result<(), String> {
+        let mut next = std::collections::HashMap::with_capacity(entries.len());
+        for (id, hash) in entries {
+            if !valid_plugin_id(&id) {
+                return Err("invalid plugin id".into());
+            }
+            if !valid_sha256_hex(&hash) {
+                return Err("invalid plugin hash".into());
+            }
+            next.insert(id, hash);
+        }
+        self.by_id = next;
+        Ok(())
+    }
+
+    /// Clear every approved plugin (e.g. when switching vaults).
+    pub fn clear(&mut self) {
+        self.by_id.clear();
+    }
+
+    /// True if `id` is currently approved for `hash`.
+    pub fn is_approved(&self, id: &str, hash: &str) -> bool {
+        self.by_id
+            .get(id)
+            .is_some_and(|expected| ct_eq_bytes(expected.as_bytes(), hash.as_bytes()))
+    }
+}
+
+/// Parse `/<id>/<sha256>.js` into `(id, sha256)` after strict validation.
+pub fn parse_plugin_path(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix('/')?;
+    let (id, file) = rest.split_once('/')?;
+    if file.contains('/') {
+        return None;
+    }
+    let hash = file.strip_suffix(".js")?;
+    if valid_plugin_id(id) && valid_sha256_hex(hash) {
+        Some((id, hash))
+    } else {
+        None
+    }
+}
+
+/// Wrap a CommonJS plugin's `main.js` source as an ES module with a default export.
+pub fn wrap_plugin_module(id: &str, code: &str) -> String {
+    let quoted_id = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "const module = {{ exports: {{}} }};\n\
+         const exports = module.exports;\n\
+         const require = (n) => globalThis.__basaltRequire({quoted_id}, n);\n\
+         {code}\n\
+         export default module.exports;\n"
+    )
+}
+
+/// Validate approval, vault containment, non-symlink paths, and SHA-256 hash,
+/// returning the wrapped ES module text for `.basalt/plugins/<id>/main.js`.
+pub fn serve_plugin_module(
+    root: &Path,
+    approved: &ApprovedPlugins,
+    id: &str,
+    expected_hash: &str,
+) -> Result<String, &'static str> {
+    if !valid_plugin_id(id) || !valid_sha256_hex(expected_hash) {
+        return Err("invalid plugin request");
+    }
+    if !approved.is_approved(id, expected_hash) {
+        return Err("plugin not approved");
+    }
+    let basalt_dir = root.join(".basalt");
+    let plugins_dir = basalt_dir.join("plugins");
+    let plugin_dir = plugins_dir.join(id);
+    if !is_real_dir(&basalt_dir) || !is_real_dir(&plugins_dir) || !is_real_dir(&plugin_dir) {
+        return Err("plugin directory not found");
+    }
+    let main_path = plugin_dir.join("main.js");
+    let Ok(meta) = fs::symlink_metadata(&main_path) else {
+        return Err("plugin main.js not found");
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_PLUGIN_BYTES {
+        return Err("plugin main.js invalid");
+    }
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return Err("invalid vault root");
+    };
+    let Ok(canon_plugins) = fs::canonicalize(&plugins_dir) else {
+        return Err("plugin directory not found");
+    };
+    let Ok(canon_main) = fs::canonicalize(&main_path) else {
+        return Err("plugin main.js not found");
+    };
+    if !canon_plugins.starts_with(&canon_root)
+        || !canon_main.starts_with(&canon_plugins)
+        || canon_main != canon_plugins.join(id).join("main.js")
+    {
+        return Err("plugin path escapes vault");
+    }
+    let Ok(bytes) = fs::read(&canon_main) else {
+        return Err("plugin main.js unreadable");
+    };
+    if bytes.len() as u64 > MAX_PLUGIN_BYTES {
+        return Err("plugin main.js too large");
+    }
+    let Ok(code) = String::from_utf8(bytes) else {
+        return Err("plugin main.js not UTF-8");
+    };
+    if !ct_eq_bytes(sha256_hex(code.as_bytes()).as_bytes(), expected_hash.as_bytes()) {
+        return Err("plugin hash mismatch");
+    }
+    Ok(wrap_plugin_module(id, &code))
 }
 
 /// A CSS snippet from `.basalt/snippets/*.css` or `.obsidian/snippets/*.css`
@@ -2161,8 +2341,12 @@ pub fn list_css_snippets(root: &Path) -> Result<Vec<CssSnippet>, String> {
 /// List installed Basalt plugins (each folder under `.basalt/plugins/` with a
 /// manifest.json + main.js). Missing/malformed plugins are skipped, not fatal.
 pub fn list_plugins(root: &Path) -> Result<Vec<PluginInfo>, String> {
-    let dir = root.join(".basalt").join("plugins");
+    let basalt_dir = root.join(".basalt");
+    let dir = basalt_dir.join("plugins");
     let mut out = Vec::new();
+    if !is_real_dir(&basalt_dir) || !is_real_dir(&dir) {
+        return Ok(out); // no plugins folder yet, or symlinked
+    }
     let Ok(entries) = fs::read_dir(&dir) else {
         return Ok(out); // no plugins folder yet
     };
@@ -2181,9 +2365,12 @@ pub fn list_plugins(root: &Path) -> Result<Vec<PluginInfo>, String> {
         let Ok(m) = serde_json::from_str::<serde_json::Value>(&manifest_raw) else {
             continue;
         };
-        // Skip an implausibly large main.js rather than reading it into memory.
+        // Skip symlinked or implausibly large main.js rather than reading it into memory.
         let main = pdir.join("main.js");
-        if fs::metadata(&main).map(|md| md.len() > MAX_PLUGIN_BYTES).unwrap_or(true) {
+        if fs::symlink_metadata(&main)
+            .map(|md| md.file_type().is_symlink() || !md.file_type().is_file() || md.len() > MAX_PLUGIN_BYTES)
+            .unwrap_or(true)
+        {
             continue;
         }
         let Ok(code) = fs::read_to_string(&main) else {
@@ -3017,5 +3204,106 @@ mod tests {
         if let Some(n) = notes.first() {
             ensure_in_vault(&root, &n.path).expect("existing note failed containment");
         }
+    }
+
+    #[test]
+    fn wrap_plugin_module_wraps_cjs_and_trailing_comment() {
+        let wrapped = wrap_plugin_module("my-plugin", "module.exports = { ok: true }; // comment");
+        assert!(wrapped.starts_with(
+            "const module = { exports: {} };\n\
+             const exports = module.exports;\n\
+             const require = (n) => globalThis.__basaltRequire(\"my-plugin\", n);\n"
+        ));
+        assert!(wrapped.contains("module.exports = { ok: true }; // comment\nexport default module.exports;\n"));
+    }
+
+    #[test]
+    fn parse_plugin_path_validates_segments_and_hash() {
+        let hash = sha256_hex(b"hello");
+        let valid = format!("/demo/{hash}.js");
+        assert_eq!(parse_plugin_path(&valid), Some(("demo", hash.as_str())));
+
+        assert_eq!(parse_plugin_path(&format!("demo/{hash}.js")), None);
+        assert_eq!(parse_plugin_path(&format!("/../{hash}.js")), None);
+        assert_eq!(parse_plugin_path(&format!("/%2e%2e/{hash}.js")), None);
+        assert_eq!(parse_plugin_path(&format!("/.hidden/{hash}.js")), None);
+        assert_eq!(parse_plugin_path(&format!("/demo/sub/{hash}.js")), None);
+        assert_eq!(parse_plugin_path(&format!("/demo/{hash}.mjs")), None);
+        assert_eq!(parse_plugin_path(&format!("/demo/{}", hash.to_uppercase() + ".js")), None);
+        assert_eq!(parse_plugin_path("/demo/abcd.js"), None);
+    }
+
+    #[test]
+    fn serve_plugin_module_checks_approval_hash_traversal_and_symlinks() {
+        let root = scratch_vault("serve-plugin");
+        let pdir = root.join(".basalt/plugins/demo");
+        fs::create_dir_all(&pdir).unwrap();
+        let code = "const { Plugin } = require(\"basalt\");\nmodule.exports = class extends Plugin {};";
+        fs::write(pdir.join("manifest.json"), r#"{"name":"Demo"}"#).unwrap();
+        fs::write(pdir.join("main.js"), code).unwrap();
+        let hash = sha256_hex(code.as_bytes());
+        let wrong_hash = sha256_hex(b"different");
+
+        let mut approved = ApprovedPlugins::default();
+        // Disabled/unapproved plugin fails.
+        assert!(serve_plugin_module(&root, &approved, "demo", &hash).is_err());
+
+        approved.approve("demo".into(), hash.clone()).unwrap();
+        let served = serve_plugin_module(&root, &approved, "demo", &hash).unwrap();
+        assert_eq!(served, wrap_plugin_module("demo", code));
+
+        // Wrong hash fails.
+        assert!(serve_plugin_module(&root, &approved, "demo", &wrong_hash).is_err());
+        // Traversal id fails.
+        assert!(serve_plugin_module(&root, &approved, "../demo", &hash).is_err());
+
+        // On-disk modification after approval fails even though hash was approved earlier.
+        fs::write(pdir.join("main.js"), "module.exports = { tampered: true };").unwrap();
+        assert!(serve_plugin_module(&root, &approved, "demo", &hash).is_err());
+        fs::write(pdir.join("main.js"), code).unwrap();
+
+        // Revoking disables serving.
+        approved.revoke("demo");
+        assert!(serve_plugin_module(&root, &approved, "demo", &hash).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = root.parent().unwrap().join(format!("outside-plugin-{}.js", std::process::id()));
+            fs::write(&outside, code).unwrap();
+
+            // Symlinked main.js is rejected by both serve_plugin_module and list_plugins.
+            let sym_dir = root.join(".basalt/plugins/symfile");
+            fs::create_dir_all(&sym_dir).unwrap();
+            fs::write(sym_dir.join("manifest.json"), r#"{"name":"SymFile"}"#).unwrap();
+            symlink(&outside, sym_dir.join("main.js")).unwrap();
+            let mut sym_approved = ApprovedPlugins::default();
+            sym_approved.approve("symfile".into(), hash.clone()).unwrap();
+            assert!(serve_plugin_module(&root, &sym_approved, "symfile", &hash).is_err());
+            let listed_ids: Vec<String> = list_plugins(&root).unwrap().into_iter().map(|p| p.id).collect();
+            assert_eq!(listed_ids, vec!["demo".to_string()]);
+
+            // Symlinked plugin directory is rejected.
+            let outside_dir = root.parent().unwrap().join(format!("outside-pdir-{}", std::process::id()));
+            fs::create_dir_all(&outside_dir).unwrap();
+            fs::write(outside_dir.join("main.js"), code).unwrap();
+            symlink(&outside_dir, root.join(".basalt/plugins/symdir")).unwrap();
+            sym_approved.approve("symdir".into(), hash.clone()).unwrap();
+            assert!(serve_plugin_module(&root, &sym_approved, "symdir", &hash).is_err());
+
+            // Symlinked .basalt/plugins directory is rejected.
+            let real_plugins = root.join(".basalt/plugins");
+            let moved_plugins = root.join(".basalt/plugins-real");
+            fs::rename(&real_plugins, &moved_plugins).unwrap();
+            symlink(&moved_plugins, &real_plugins).unwrap();
+            sym_approved.approve("demo".into(), hash.clone()).unwrap();
+            assert!(serve_plugin_module(&root, &sym_approved, "demo", &hash).is_err());
+            assert!(list_plugins(&root).unwrap().is_empty());
+
+            let _ = fs::remove_file(&outside);
+            let _ = fs::remove_dir_all(&outside_dir);
+        }
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }
