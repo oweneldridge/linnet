@@ -115,4 +115,17 @@ describe("comments", () => {
     expect(text.split("\n")).toEqual(["a", "", "c", "d  e", "f"]);
     expect(map).toEqual([0, 1, 4, 5, 6]);
   });
+
+  it("handles large paragraphs with unclosed multi-backtick spans and 1 MB frontmatter notes linearly", () => {
+    const t0 = performance.now();
+    const unclosedParagraph = "``unclosed " + "`a ```b ".repeat(15_000) + "%%shown%% end";
+    const pSpans = commentRanges(unclosedParagraph);
+    expect(pSpans.map(([f, t]) => unclosedParagraph.slice(f, t))).toEqual(["%%shown%%"]);
+
+    const largeWithFm = "---\nk: %%fm%%\n---\n" + "plain line\n".repeat(90_000) + "\na %%c%% b";
+    const spans = commentRanges(largeWithFm);
+    expect(spans).toHaveLength(1);
+    expect(largeWithFm.slice(spans[0][0], spans[0][1])).toBe("%%c%%");
+    expect(performance.now() - t0).toBeLessThan(250);
+  });
 });

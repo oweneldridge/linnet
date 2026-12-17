@@ -87,3 +87,24 @@ describe("HTML blocks after edits next to them", () => {
     expect(field).toEqual(scan);
   });
 });
+
+describe("comments incremental updates on large notes", () => {
+  it("avoids full-document scans on plain prose edits and preserves comment spans", () => {
+    const body = "%%c%%\n\n" + "plain prose word\n".repeat(50_000) + "\na %%end%% b";
+    let state = EditorState.create({
+      doc: body,
+      extensions: [comments],
+    });
+    const t0 = performance.now();
+    const at = body.indexOf("plain prose word") + 500;
+    for (let i = 0; i < 20; i++) {
+      state = state.update({ changes: { from: at + i, insert: "z" } }).state;
+    }
+    expect(performance.now() - t0).toBeLessThan(250);
+    const spans: number[][] = [];
+    state.field(comments).deco.between(0, state.doc.length, (f, t) => {
+      spans.push([f, t]);
+    });
+    expect(spans).toEqual(commentRanges(state.doc.toString()));
+  });
+});
