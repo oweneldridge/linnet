@@ -369,3 +369,82 @@ test.describe("a note that's a column in two stacked panes", () => {
   });
   }
 });
+
+test.describe("tall note in a stacked column", () => {
+  test.use({
+    vaultFiles: {
+      "Tall.md": `# Tall\n\n${Array.from({ length: 1000 }, (_, i) => `Line ${i + 1} - stacked column virtualization check`).join("\n")}\n`,
+      "Other.md": "# Other\n\nshort\n",
+    },
+  });
+
+  test("bounds editor height to the column viewport and virtualizes scrolling", async ({ page, vault }) => {
+    await openApp(page, vault);
+    await openNote(page, "Tall");
+    await openNote(page, "Other");
+    await page.locator(".tab-stack").first().click();
+    const col = page.locator(".stacked-col").filter({ has: page.locator(".stacked-col-head", { hasText: "Tall" }) });
+    await expect(col.locator(".cm-content")).toBeVisible();
+
+    const metrics = await col.evaluate((el) => {
+      const body = el.querySelector(".stacked-col-body");
+      const host = el.querySelector(".editor-host");
+      const editor = el.querySelector(".cm-editor");
+      const scroller = el.querySelector(".cm-scroller");
+      if (!body || !host || !editor || !scroller) throw new Error("missing stacked editor elements");
+      return {
+        bodyH: body.clientHeight,
+        hostH: host.clientHeight,
+        editorH: editor.clientHeight,
+        scrollerH: scroller.clientHeight,
+        scrollerScrollH: scroller.scrollHeight,
+        lineCount: el.querySelectorAll(".cm-line").length,
+      };
+    });
+    expect(metrics.bodyH).toBeGreaterThan(200);
+    expect(Math.abs(metrics.hostH - metrics.bodyH)).toBeLessThanOrEqual(2);
+    expect(Math.abs(metrics.editorH - metrics.bodyH)).toBeLessThanOrEqual(2);
+    expect(Math.abs(metrics.scrollerH - metrics.bodyH)).toBeLessThanOrEqual(2);
+    expect(metrics.scrollerScrollH).toBeGreaterThan(metrics.scrollerH * 5);
+    expect(metrics.lineCount).toBeLessThan(250);
+
+    const scrolled = await col.evaluate(
+      (el) =>
+        new Promise<{ scrollerTop: number; bodyTop: number; visibleText: string }>((resolve) => {
+          const body = el.querySelector(".stacked-col-body")!;
+          const scroller = el.querySelector(".cm-scroller")!;
+          scroller.scrollTop = 4000;
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              const sRect = scroller.getBoundingClientRect();
+              const midY = (sRect.top + sRect.bottom) / 2;
+              const lines = [...el.querySelectorAll(".cm-line")];
+              const target =
+                lines.find((ln) => {
+                  const r = ln.getBoundingClientRect();
+                  return r.top >= sRect.top + 20 && r.bottom <= sRect.bottom - 20;
+                }) ??
+                lines.find((ln) => {
+                  const r = ln.getBoundingClientRect();
+                  return r.bottom >= midY && r.top <= midY;
+                }) ??
+                lines[0];
+              resolve({
+                scrollerTop: scroller.scrollTop,
+                bodyTop: body.scrollTop,
+                visibleText: target?.textContent ?? "",
+              });
+            });
+          });
+        }),
+    );
+    expect(scrolled.scrollerTop).toBeGreaterThan(3000);
+    expect(scrolled.bodyTop).toBe(0);
+    expect(scrolled.visibleText).toMatch(/^Line \d+ - stacked column virtualization check$/);
+
+    await col.locator(".cm-line", { hasText: scrolled.visibleText }).first().click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" EDITED");
+    await expect.poll(() => vault.read("Tall.md"), { timeout: 5000 }).toContain(`${scrolled.visibleText} EDITED`);
+  });
+});
