@@ -1172,3 +1172,35 @@ test("cards support keyboard menu, resize, connect, color, and named toolbar but
   );
   expect(unnamed).toEqual([]);
 });
+
+test("Delete and Backspace outside the canvas never delete selected cards", async ({ page }) => {
+  await openCanvas(page, "Board", [
+    { id: "a", type: "text", text: "Keep Me", x: 0, y: 0, width: 160, height: 60 },
+    { id: "b", type: "text", text: "Sibling", x: 240, y: 0, width: 160, height: 60 },
+  ]);
+  const cards = page.locator(".canvas-node");
+  await expect(cards).toHaveCount(2);
+  await cards.first().click();
+
+  // Focusing another control outside .canvas-view (e.g., Vault switcher or file tree row)
+  // and pressing Delete or Backspace must leave selected canvas cards intact.
+  await page.locator(".tree-row.file", { hasText: "Welcome" }).first().focus();
+  await page.keyboard.press("Backspace");
+  await expect(cards).toHaveCount(2);
+
+  await page.keyboard.press("ControlOrMeta+p");
+  await page.locator(".palette-input").first().fill("Switch vault");
+  await page.keyboard.press("Enter");
+  const vaultList = page.locator(".vault-list");
+  await expect(vaultList).toBeVisible();
+  await vaultList.focus();
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Escape");
+  await expect(cards).toHaveCount(2);
+
+  // Focusing the canvas itself and pressing Delete still removes the selected card.
+  await page.locator(".canvas-view").focus();
+  await page.keyboard.press("Delete");
+  await expect(cards).toHaveCount(1);
+});

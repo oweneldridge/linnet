@@ -339,6 +339,7 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
               .filter((n) => n.x < x1 && n.x + n.width > x0 && n.y < y1 && n.y + n.height > y0)
               .map((n) => n.id);
             setSelected(new Set(hit));
+            if (hit.length > 0) vp.focus({ preventScroll: true });
             setBand(null);
             vp.releasePointerCapture?.(ev.pointerId);
           },
@@ -601,13 +602,15 @@ export function CanvasView({ doc, onOpenFile, onOpenUrl, resolveImage, onChange,
     },
   });
 
-  // Delete the selection with Delete/Backspace (when not editing text).
+  // Delete the selection with Delete/Backspace (only when focus is inside this canvas).
   useEffect(() => {
     if (!editable) return;
     const onKey = (e: KeyboardEvent) => {
-      if (selectedRef.current.size === 0 || editingId) return;
+      if (e.defaultPrevented || selectedRef.current.size === 0 || editingId) return;
       if (e.key !== "Delete" && e.key !== "Backspace") return;
-      const target = e.target as HTMLElement;
+      const target = e.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (!viewport.current?.contains(target)) return;
       if (target.isContentEditable || target.tagName === "TEXTAREA" || target.tagName === "INPUT") return;
       e.preventDefault();
       deleteSelection();
