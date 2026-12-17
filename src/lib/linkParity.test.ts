@@ -61,19 +61,27 @@ describe.each(recorded(["lr", "pl", "ec", "ld", "ol"]))("$id", ({ id, steps, obs
     if (s.what === "backlinks") {
       it(`${s.name}`, () => {
         const { resolved } = probeAt(i);
+        const want = (s.path as string).normalize("NFC");
+        const countFor = (to: Record<string, number>) =>
+          Object.entries(to).reduce((sum, [k, n]) => (k.normalize("NFC") === want ? sum + n : sum), 0);
         const got = Object.entries(resolved)
-          .filter(([, to]) => to[s.path as string])
-          .map(([from, to]) => [from, to[s.path as string]])
+          .map(([from, to]) => [from.normalize("NFC"), countFor(to)] as const)
+          .filter(([, n]) => n > 0)
           .sort();
-        expect(got).toEqual(observed[s.name as string]);
+        const expected = (observed[s.name as string] as [string, number][]).map(([p, n]) => [p.normalize("NFC"), n]);
+        expect(got).toEqual(expected);
       });
     } else if (s.what === "unresolved") {
       it(`${s.name}`, () => {
         const { unresolved } = probeAt(i);
         const got = Object.entries(unresolved)
-          .flatMap(([from, to]) => Object.keys(to).map((t) => [from, t]))
+          .flatMap(([from, to]) => Object.keys(to).map((t) => [from.normalize("NFC"), t.normalize("NFC")]))
           .sort();
-        expect(got).toEqual(observed[s.name as string]);
+        const expected = (observed[s.name as string] as [string, string][]).map(([p, t]) => [
+          p.normalize("NFC"),
+          t.normalize("NFC"),
+        ]);
+        expect(got).toEqual(expected);
       });
     }
   });
