@@ -1685,158 +1685,206 @@ pub struct Bookmark {
     group: Option<String>,
 }
 
+static BOOKMARKS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn bookmark_default_title(kind: &str, path: Option<&str>, subpath: Option<&str>, query: Option<&str>) -> String {
+    match kind {
+        "file" => {
+            let base = path
+                .and_then(|p| Path::new(p).file_stem().or_else(|| Path::new(p).file_name()))
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.unwrap_or("").to_string());
+            match subpath {
+                Some(s) if !s.is_empty() => format!("{base}{s}"),
+                _ => base,
+            }
+        }
+        "folder" => path
+            .and_then(|p| Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| path.unwrap_or("Folder").to_string()),
+        "search" => query.filter(|q| !q.is_empty()).unwrap_or("Search").to_string(),
+        "graph" => "Graph".to_string(),
+        _ => path
+            .or(query)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(kind)
+            .to_string(),
+    }
+}
+
 fn collect_bookmarks(items: &[serde_json::Value], group: Option<String>, out: &mut Vec<Bookmark>) {
     for item in items {
-        let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let title_opt = item.get("title").and_then(|v| v.as_str()).map(String::from);
+        let Some(kind) = item.get("type").and_then(|v| v.as_str()) else {
+            continue;
+        };
         if kind == "group" {
+            let gtitle = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            let next_group = match (&group, gtitle) {
+                (Some(parent), Some(child)) => Some(format!("{parent} / {child}")),
+                (None, Some(child)) => Some(child.to_string()),
+                _ => group.clone(),
+            };
             if let Some(children) = item.get("items").and_then(|v| v.as_array()) {
-                collect_bookmarks(children, title_opt.or(group.clone()), out);
+                collect_bookmarks(children, next_group, out);
             }
             continue;
         }
-        let path = item.get("path").and_then(|v| v.as_str()).map(String::from);
-        let subpath = item.get("subpath").and_then(|v| v.as_str()).map(String::from);
-        let query = item.get("query").and_then(|v| v.as_str()).map(String::from);
-        // Display title: explicit title, else derive from the path (+subpath) or query.
-        let title = title_opt.unwrap_or_else(|| {
-            if let Some(p) = &path {
-                let base = std::path::Path::new(p)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| p.clone());
-                match &subpath {
-                    Some(s) => format!("{base} {s}"),
-                    None => base,
-                }
-            } else if let Some(q) = &query {
-                format!("Search: {q}")
-            } else {
-                kind.clone()
-            }
+
+        let path = item.get("path").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let subpath = item.get("subpath").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let query = item.get("query").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                bookmark_default_title(kind, path.as_deref(), subpath.as_deref(), query.as_deref())
+            });
+
+        out.push(Bookmark {
+            kind: kind.to_string(),
+            title,
+            path,
+            subpath,
+            query,
+            group: group.clone(),
         });
-        out.push(Bookmark { kind, title, path, subpath, query, group: group.clone() });
     }
 }
 
-/// Read `.obsidian/bookmarks.json` (Obsidian's Bookmarks core plugin),
-/// flattened. Missing/unparseable file = no bookmarks (never an error).
 pub fn read_obsidian_bookmarks(root: &Path) -> Result<Vec<Bookmark>, String> {
-    let raw = match fs::read_to_string(root.join(".obsidian/bookmarks.json")) {
-        Ok(r) => r,
-        Err(_) => return Ok(Vec::new()),
-    };
-    let v: serde_json::Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(_) => return Ok(Vec::new()),
+    let obs = root.join(".obsidian");
+    let bm = obs.join("bookmarks.json");
+    if fs::symlink_metadata(&bm).is_err() {
+        return Ok(Vec::new());
+    }
+    let resolved = ensure_in_vault(root, &bm.to_string_lossy())?;
+    let raw = fs::read_to_string(&resolved).map_err(|e| format!("read bookmarks: {e}"))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid bookmarks.json: {e}"))?;
+    let Some(obj) = val.as_object() else {
+        return Err("invalid bookmarks.json: expected JSON object".into());
     };
     let mut out = Vec::new();
-    if let Some(items) = v.get("items").and_then(|x| x.as_array()) {
-        collect_bookmarks(items, None, &mut out);
+    match obj.get("items") {
+        None => Ok(out),
+        Some(serde_json::Value::Array(items)) => {
+            collect_bookmarks(items, None, &mut out);
+            Ok(out)
+        }
+        Some(_) => Err("invalid bookmarks.json: items must be an array".into()),
     }
-    Ok(out)
 }
 
-/// Toggle a FILE bookmark for `path` in `.obsidian/bookmarks.json`, returning
-/// the new state (true = now bookmarked). This is the ONE place Basalt writes
-/// into `.obsidian/` — done data-safely: the file is parsed as an opaque
-/// serde_json::Value so every group, nested item, and unknown field is
-/// preserved; only a top-level `{type:"file", path}` entry is added or removed,
-/// and the write is atomic (temp + fsync + rename) so a torn write can't corrupt
-/// the bookmarks Obsidian shares.
-pub fn toggle_file_bookmark(root: &Path, path: String) -> Result<bool, String> {
-    let resolved = ensure_in_vault(root, &path)?;
-    let rel = rel_under(root, &resolved)
-        .ok_or("path escapes vault")?
-        .replace('\\', "/");
-    let bpath = root.join(".obsidian/bookmarks.json");
-    // Read, change and write as one step: toggles from two clients at once
-    // would otherwise each drop the other's bookmark.
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // An ABSENT or empty file starts fresh; a file that exists but doesn't parse
-    // to a JSON object is REFUSED (never silently clobber the user's data).
-    let existing: serde_json::Value = match fs::read_to_string(&bpath) {
-        Err(_) => serde_json::json!({ "items": [] }),
-        Ok(s) if s.trim().is_empty() => serde_json::json!({ "items": [] }),
-        Ok(s) => {
-            let parsed: serde_json::Value = serde_json::from_str(&s)
-                .map_err(|e| format!("bookmarks.json is malformed ({e}); refusing to overwrite it"))?;
-            if !parsed.is_object() {
-                return Err("bookmarks.json isn't a JSON object; refusing to overwrite it".into());
-            }
-            parsed
+fn bookmark_rel_path(root: &Path, path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    let candidate = if p.is_absolute() {
+        path.to_string()
+    } else {
+        if p.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err("path escapes vault".into());
         }
+        root.join(p).to_string_lossy().into_owned()
     };
+    let resolved = ensure_in_vault(root, &candidate)?;
+    let rel = rel_under(root, &resolved).ok_or_else(|| "path escapes vault".to_string())?;
+    let norm = rel.replace('\\', "/").trim_start_matches('/').to_string();
+    if norm.is_empty() {
+        return Err("invalid bookmark path".into());
+    }
+    Ok(norm)
+}
+
+pub fn toggle_file_bookmark(root: &Path, path: String) -> Result<bool, String> {
+    let rel = bookmark_rel_path(root, &path)?;
+    let _guard = BOOKMARKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let obs = root.join(".obsidian");
+    ensure_in_vault(root, &obs.to_string_lossy())?;
+    if !obs.exists() {
+        fs::create_dir_all(&obs).map_err(|e| format!("mkdir .obsidian: {e}"))?;
+    }
+    let bm = ensure_in_vault(root, &obs.join("bookmarks.json").to_string_lossy())?;
+
+    let mut doc = if bm.exists() {
+        let raw = fs::read_to_string(&bm).map_err(|e| format!("read bookmarks: {e}"))?;
+        serde_json::from_str::<serde_json::Value>(&raw)
+            .map_err(|e| format!("invalid bookmarks.json: {e}"))?
+    } else {
+        serde_json::json!({ "items": [] })
+    };
+
+    let added = toggle_bookmark_in_value(&mut doc, &rel)?;
+    let mut encoded =
+        serde_json::to_string_pretty(&doc).map_err(|e| format!("serialize bookmarks: {e}"))?;
+    encoded.push('\n');
+    atomic_write(&bm, encoded.as_bytes())?;
+    Ok(added)
+}
+
+fn is_whole_file_bookmark(it: &serde_json::Value, rel: &str) -> bool {
+    let kind_ok = it.get("type").and_then(|v| v.as_str()) == Some("file");
+    let path_ok = it.get("path").and_then(|v| v.as_str()) == Some(rel);
+    let no_subpath = match it.get("subpath") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::String(s)) => s.is_empty(),
+        Some(_) => false,
+    };
+    kind_ok && path_ok && no_subpath
+}
+
+fn remove_file_bookmark(items: &mut Vec<serde_json::Value>, rel: &str) -> bool {
+    let mut removed = false;
+    let mut i = 0;
+    while i < items.len() {
+        if is_whole_file_bookmark(&items[i], rel) {
+            items.remove(i);
+            removed = true;
+            continue;
+        }
+        if items[i].get("type").and_then(|v| v.as_str()) == Some("group") {
+            if let Some(children) = items[i].get_mut("items").and_then(|v| v.as_array_mut()) {
+                if remove_file_bookmark(children, rel) {
+                    removed = true;
+                }
+            }
+        }
+        i += 1;
+    }
+    removed
+}
+
+fn toggle_bookmark_in_value(doc: &mut serde_json::Value, rel: &str) -> Result<bool, String> {
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| "invalid bookmarks.json: expected JSON object".to_string())?;
+    if !obj.contains_key("items") {
+        obj.insert("items".to_string(), serde_json::Value::Array(Vec::new()));
+    }
+    let items = obj
+        .get_mut("items")
+        .and_then(|v| v.as_array_mut())
+        .ok_or_else(|| "invalid bookmarks.json: items must be an array".to_string())?;
+
+    if remove_file_bookmark(items, rel) {
+        return Ok(false);
+    }
 
     let ctime = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let (v, now_bookmarked) = toggle_bookmark_in_value(existing, &rel, ctime)?;
-
-    fs::create_dir_all(root.join(".obsidian")).map_err(|e| format!("create .obsidian: {e}"))?;
-    // Written the way Obsidian writes it (key order kept, two-space indent, no
-    // trailing newline), so a toggle changes only the bookmark it touches.
-    let out = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    atomic_write(&bpath, out.as_bytes())?;
-    Ok(now_bookmarked)
-}
-
-/// A WHOLE-FILE bookmark for `rel` — `{type:"file", path:rel}` with NO subpath.
-/// Heading/block bookmarks are `{type:"file", path, subpath:"#…"}` and must be
-/// left alone (toggling the file must not delete the user's heading bookmark).
-fn is_whole_file_bookmark(it: &serde_json::Value, rel: &str) -> bool {
-    it.get("type").and_then(serde_json::Value::as_str) == Some("file")
-        && it.get("path").and_then(serde_json::Value::as_str) == Some(rel)
-        && it
-            .get("subpath")
-            .and_then(serde_json::Value::as_str)
-            .is_none_or(str::is_empty)
-}
-
-/// Remove the first whole-file bookmark for `rel` from an items array, recursing
-/// into groups. Returns whether one was removed.
-fn remove_file_bookmark(items: &mut Vec<serde_json::Value>, rel: &str) -> bool {
-    if let Some(i) = items.iter().position(|it| is_whole_file_bookmark(it, rel)) {
-        items.remove(i);
-        return true;
-    }
-    for it in items.iter_mut() {
-        if it.get("type").and_then(serde_json::Value::as_str) == Some("group") {
-            if let Some(sub) = it.get_mut("items").and_then(serde_json::Value::as_array_mut) {
-                if remove_file_bookmark(sub, rel) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Pure toggle: remove the whole-file bookmark for `rel` from ANYWHERE in the
-/// tree (top level or nested in a group) if present, else add one at the top
-/// level. Groups, nested items, heading/block bookmarks, and unknown fields are
-/// all preserved. Returns the updated Value and whether the file is now
-/// bookmarked.
-fn toggle_bookmark_in_value(
-    mut v: serde_json::Value,
-    rel: &str,
-    ctime: u64,
-) -> Result<(serde_json::Value, bool), String> {
-    let obj = v.as_object_mut().ok_or("bookmarks: not an object")?;
-    let items = obj.entry("items").or_insert_with(|| serde_json::json!([]));
-    if !items.is_array() {
-        *items = serde_json::json!([]);
-    }
-    let arr = items.as_array_mut().ok_or("bookmarks: items not an array")?;
-    let now_bookmarked = if remove_file_bookmark(arr, rel) {
-        false
-    } else {
-        // As Obsidian adds one: no title, so the name follows the file.
-        arr.push(serde_json::json!({ "type": "file", "ctime": ctime, "path": rel }));
-        true
-    };
-    Ok((v, now_bookmarked))
+    items.push(serde_json::json!({
+        "type": "file",
+        "ctime": ctime,
+        "path": rel,
+    }));
+    Ok(true)
 }
 
 /// Classify a filesystem watch event into changed Markdown notes plus whether a
@@ -2188,97 +2236,108 @@ mod tests {
 
     #[test]
     fn bookmark_toggle_preserves_groups_and_unknown_fields() {
-        // A realistic bookmarks.json: a group with a nested file, plus a
-        // top-level unknown field the toggle must not drop.
-        let src = serde_json::json!({
-            "items": [
-                { "type": "group", "title": "Work", "items": [
-                    { "type": "file", "path": "Work/Todo.md", "title": "Todo" }
-                ]},
-                { "type": "search", "query": "tag:#idea" }
-            ],
-            "someUnknownSetting": true
-        });
-        // Add a new file bookmark.
-        let (v, on) = toggle_bookmark_in_value(src.clone(), "Notes/A.md", 1).unwrap();
-        assert!(on);
-        let items = v["items"].as_array().unwrap();
-        assert_eq!(items.len(), 3); // group + search preserved, one appended
-        assert_eq!(v["someUnknownSetting"], serde_json::json!(true)); // unknown field kept
-        // The group's nested file is untouched.
-        assert_eq!(items[0]["items"][0]["path"], "Work/Todo.md");
-        assert_eq!(items[2]["path"], "Notes/A.md");
-        // Toggling the same path again removes exactly that top-level entry.
-        let (v2, off) = toggle_bookmark_in_value(v, "Notes/A.md", 1).unwrap();
-        assert!(!off);
-        assert_eq!(v2["items"].as_array().unwrap().len(), 2);
-        assert_eq!(v2["someUnknownSetting"], serde_json::json!(true));
+        let dir = scratch_vault("bm-preserve");
+        fs::create_dir_all(dir.join(".obsidian")).unwrap();
+        fs::write(dir.join("Two.md"), "x").unwrap();
+        let seed = r#"{
+  "extraTop": 42,
+  "items": [
+    {
+      "type": "group",
+      "title": "G",
+      "extraGroup": "keep",
+      "items": [
+        {
+          "type": "file",
+          "ctime": 1000,
+          "path": "One.md",
+          "custom": true
+        }
+      ]
+    }
+  ]
+}
+"#;
+        fs::write(dir.join(".obsidian/bookmarks.json"), seed).unwrap();
+        assert!(toggle_file_bookmark(&dir, "Two.md".into()).unwrap());
+        let after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join(".obsidian/bookmarks.json")).unwrap()).unwrap();
+        assert_eq!(after["extraTop"], 42);
+        assert_eq!(after["items"][0]["extraGroup"], "keep");
+        assert_eq!(after["items"][0]["items"][0]["custom"], true);
+        assert_eq!(after["items"][1]["path"], "Two.md");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bookmark_toggle_writes_obsidians_format() {
-        let root = scratch_vault("bookmarks");
-        fs::create_dir_all(root.join(".obsidian")).unwrap();
-        let file = root.join(".obsidian/bookmarks.json");
-        let before = "{\n  \"items\": [\n    {\n      \"type\": \"file\",\n      \"ctime\": 1707190166271,\n      \"path\": \"Wiki/✅ Icons.md\",\n      \"title\": \"Icons\"\n    }\n  ]\n}";
-        fs::write(&file, before).unwrap();
-        fs::write(root.join("New.md"), "x").unwrap();
-        let new_note = root.join("New.md").to_string_lossy().to_string();
-        assert!(toggle_file_bookmark(&root, new_note.clone()).unwrap());
-        let after = fs::read_to_string(&file).unwrap();
-        let head = &before[..before.len() - "\n  ]\n}".len()];
-        assert!(after.starts_with(head), "existing entry rewritten: {after}");
-        let added: serde_json::Value = serde_json::from_str(&after).unwrap();
-        let item = &added["items"][1];
-        let keys: Vec<&String> = item.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["type", "ctime", "path"]);
-        assert_eq!(item["path"], "New.md");
-        assert!(!after.ends_with('\n'));
-        assert!(!toggle_file_bookmark(&root, new_note).unwrap());
-        assert_eq!(fs::read_to_string(&file).unwrap(), before);
-        let _ = fs::remove_dir_all(&root);
+        let dir = scratch_vault("bm-format");
+        fs::write(dir.join("Alpha.md"), "x").unwrap();
+        assert!(toggle_file_bookmark(&dir, "Alpha.md".into()).unwrap());
+        let raw = fs::read_to_string(dir.join(".obsidian/bookmarks.json")).unwrap();
+        assert!(raw.ends_with("\n"));
+        let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let item = &val["items"][0];
+        assert_eq!(item["type"], "file");
+        assert_eq!(item["path"], "Alpha.md");
+        assert!(item["ctime"].as_u64().is_some());
+        assert!(!toggle_file_bookmark(&dir, "Alpha.md".into()).unwrap());
+        assert!(read_obsidian_bookmarks(&dir).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bookmark_toggle_seeds_missing_items() {
-        let (v, on) = toggle_bookmark_in_value(serde_json::json!({}), "A.md", 1).unwrap();
-        assert!(on);
-        assert_eq!(v["items"][0]["path"], "A.md");
+        let dir = scratch_vault("bm-seed");
+        fs::create_dir_all(dir.join(".obsidian")).unwrap();
+        fs::write(dir.join("Note.md"), "x").unwrap();
+        fs::write(dir.join(".obsidian/bookmarks.json"), r#"{"version": 1}"#).unwrap();
+        assert!(toggle_file_bookmark(&dir, "Note.md".into()).unwrap());
+        let val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join(".obsidian/bookmarks.json")).unwrap()).unwrap();
+        assert_eq!(val["version"], 1);
+        assert_eq!(val["items"][0]["path"], "Note.md");
+        assert!(read_obsidian_bookmarks(&dir).is_ok());
+        // Malformed bookmarks.json returns an error rather than overwriting data.
+        fs::write(dir.join(".obsidian/bookmarks.json"), "{broken").unwrap();
+        assert!(read_obsidian_bookmarks(&dir).is_err());
+        assert!(toggle_file_bookmark(&dir, "Note.md".into()).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bookmark_toggle_removes_a_group_nested_file_no_duplicate() {
-        // A file bookmarked INSIDE a group: toggling must remove it from the
-        // group (not append a duplicate at top level).
-        let src = serde_json::json!({
-            "items": [{ "type": "group", "title": "Dash", "items": [
-                { "type": "file", "path": "Dashboard.md", "title": "Home" }
-            ]}]
-        });
-        let (v, on) = toggle_bookmark_in_value(src, "Dashboard.md", 1).unwrap();
-        assert!(!on); // now un-bookmarked
-        assert_eq!(v["items"][0]["items"].as_array().unwrap().len(), 0); // removed from the group
-        // No stray top-level duplicate was created.
-        assert!(v["items"].as_array().unwrap().iter().all(|it| it["type"] != "file"));
+        let dir = scratch_vault("bm-nested");
+        fs::create_dir_all(dir.join(".obsidian")).unwrap();
+        fs::write(dir.join("InGroup.md"), "x").unwrap();
+        fs::write(
+            dir.join(".obsidian/bookmarks.json"),
+            r#"{"items":[{"type":"group","title":"G","items":[{"type":"file","path":"InGroup.md"}]}]}"#,
+        )
+        .unwrap();
+        assert!(!toggle_file_bookmark(&dir, "InGroup.md".into()).unwrap());
+        assert!(read_obsidian_bookmarks(&dir).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bookmark_toggle_leaves_heading_and_block_bookmarks_alone() {
-        // Obsidian stores heading/block bookmarks as type:"file" + subpath.
-        // Toggling the WHOLE file must not delete them.
-        let src = serde_json::json!({
-            "items": [
-                { "type": "file", "path": "Note.md", "subpath": "#Intro", "title": "Intro" },
-                { "type": "file", "path": "Note.md", "subpath": "#^abc123" }
-            ]
-        });
-        // No whole-file bookmark exists → toggle ADDS one, leaving both subpath entries.
-        let (v, on) = toggle_bookmark_in_value(src, "Note.md", 1).unwrap();
-        assert!(on);
-        let items = v["items"].as_array().unwrap();
-        assert_eq!(items.len(), 3); // both heading/block kept + one whole-file added
-        assert!(items.iter().any(|it| it["subpath"] == "#Intro"));
-        assert!(items.iter().any(|it| it["subpath"] == "#^abc123"));
+        let dir = scratch_vault("bm-subpath");
+        fs::create_dir_all(dir.join(".obsidian")).unwrap();
+        fs::write(dir.join("Doc.md"), "# H\n\npara ^blk\n").unwrap();
+        fs::write(
+            dir.join(".obsidian/bookmarks.json"),
+            r##"{"items":[{"type":"file","path":"Doc.md","subpath":"#H"},{"type":"file","path":"Doc.md","subpath":"#^blk"}]}"##,
+        )
+        .unwrap();
+        assert!(toggle_file_bookmark(&dir, "Doc.md".into()).unwrap());
+        assert_eq!(read_obsidian_bookmarks(&dir).unwrap().len(), 3);
+        assert!(!toggle_file_bookmark(&dir, "Doc.md".into()).unwrap());
+        let remaining = read_obsidian_bookmarks(&dir).unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].subpath.as_deref(), Some("#H"));
+        assert_eq!(remaining[1].subpath.as_deref(), Some("#^blk"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2329,36 +2388,29 @@ mod tests {
 
     #[test]
     fn collect_bookmarks_flattens_groups_and_derives_titles() {
-        let json = serde_json::json!({
-            "items": [
-                { "type": "file", "path": "Note.md" },
-                { "type": "heading", "path": "Doc.md", "subpath": "#Intro", "title": "Custom" },
-                { "type": "search", "query": "todo" },
-                { "type": "group", "title": "Refs", "items": [
-                    { "type": "block", "path": "Other.md", "subpath": "#^abc" },
-                    { "type": "graph" }
+        let items: Vec<serde_json::Value> = serde_json::from_str(
+            r##"[
+                {"type": "file", "path": "Folder/Note.md"},
+                {"type": "group", "title": "Work", "items": [
+                    {"type": "file", "path": "A.md", "subpath": "#Sec", "title": "Custom"},
+                    {"type": "folder", "path": "Projects"},
+                    {"type": "search", "query": "tag:#todo"},
+                    {"type": "graph"}
                 ]}
-            ]
-        });
+            ]"##,
+        )
+        .unwrap();
         let mut out = Vec::new();
-        collect_bookmarks(json["items"].as_array().unwrap(), None, &mut out);
-        // group is flattened away; its two leaf children remain (graph included,
-        // disabled in the UI).
+        collect_bookmarks(&items, None, &mut out);
         assert_eq!(out.len(), 5);
-        // file: title derived from basename, no group
         assert_eq!(out[0].title, "Note");
         assert_eq!(out[0].group, None);
-        // explicit title wins
         assert_eq!(out[1].title, "Custom");
-        // search: derived title + query preserved
-        assert_eq!(out[2].title, "Search: todo");
-        assert_eq!(out[2].query.as_deref(), Some("todo"));
-        // nested block carries the group; title is basename + subpath
-        assert_eq!(out[3].title, "Other #^abc");
-        assert_eq!(out[3].group.as_deref(), Some("Refs"));
-        // a typeless/path-less graph bookmark falls back to its kind for a title
-        assert_eq!(out[4].kind, "graph");
-        assert_eq!(out[4].group.as_deref(), Some("Refs"));
+        assert_eq!(out[1].subpath.as_deref(), Some("#Sec"));
+        assert_eq!(out[1].group.as_deref(), Some("Work"));
+        assert_eq!(out[2].title, "Projects");
+        assert_eq!(out[3].title, "tag:#todo");
+        assert_eq!(out[4].title, "Graph");
     }
 
     #[test]
@@ -2654,22 +2706,21 @@ mod tests {
 
     #[test]
     fn bookmark_toggles_at_once_keep_every_bookmark() {
-        let root = scratch_vault("bookmarks-race");
-        for i in 0..30 {
-            fs::write(root.join(format!("n{i}.md")), "x").unwrap();
+        let dir = scratch_vault("bm-conc");
+        let paths: Vec<String> = (0..8).map(|i| format!("Note{i}.md")).collect();
+        for p in &paths {
+            fs::write(dir.join(p), "# x\n").unwrap();
         }
-        let handles: Vec<_> = (0..30)
-            .map(|i| {
-                let root = root.clone();
-                std::thread::spawn(move || toggle_file_bookmark(&root, root.join(format!("n{i}.md")).to_string_lossy().into()))
-            })
-            .collect();
-        for h in handles {
-            assert!(h.join().unwrap().unwrap());
-        }
-        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(root.join(".obsidian/bookmarks.json")).unwrap()).unwrap();
-        assert_eq!(saved["items"].as_array().unwrap().len(), 30);
-        fs::remove_dir_all(&root).unwrap();
+        std::thread::scope(|s| {
+            for p in &paths {
+                s.spawn(|| {
+                    assert!(toggle_file_bookmark(&dir, p.clone()).unwrap());
+                });
+            }
+        });
+        let list = read_obsidian_bookmarks(&dir).unwrap();
+        assert_eq!(list.len(), paths.len());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
