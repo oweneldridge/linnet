@@ -98,6 +98,37 @@ describe("toggleBold and toggleItalic", () => {
     const s = run(createState("- item 1\n- item 2", [{ from: 2, to: 17 }]), toggleBold);
     expect(s.doc.toString()).toBe("- **item 1**\n- **item 2**");
   });
+
+  it("deduplicates multiple cursors inside the same word or formatted node", () => {
+    const b = run(createState("one", [{ from: 1 }, { from: 2 }]), toggleBold);
+    expect(b.doc.toString()).toBe("**one**");
+    expect(b.selection.ranges.map((r) => r.from)).toEqual([3, 4]);
+
+    const unwrapped = run(b, toggleBold);
+    expect(unwrapped.doc.toString()).toBe("one");
+    expect(unwrapped.selection.ranges.map((r) => r.from)).toEqual([1, 2]);
+
+    const i = run(createState("one", [{ from: 0 }, { from: 3 }]), toggleItalic);
+    expect(i.doc.toString()).toBe("*one*");
+    expect(i.selection.ranges.map((r) => r.from)).toEqual([1, 4]);
+  });
+
+  it("preserves existing __ and _ delimiters when extending or merging formatted spans", () => {
+    const extBoldRight = run(createState("some __bold text__ on the line", [{ from: 12, to: 30 }]), toggleBold);
+    expect(extBoldRight.doc.toString()).toBe("some __bold text on the line__");
+
+    const extBoldLeft = run(createState("some __bold text__ on the line", [{ from: 0, to: 12 }]), toggleBold);
+    expect(extBoldLeft.doc.toString()).toBe("__some bold text__ on the line");
+
+    const extItalicRight = run(createState("some _italic text_ on the line", [{ from: 13, to: 30 }]), toggleItalic);
+    expect(extItalicRight.doc.toString()).toBe("some _italic text on the line_");
+
+    const extItalicLeft = run(createState("some _italic text_ on the line", [{ from: 0, to: 13 }]), toggleItalic);
+    expect(extItalicLeft.doc.toString()).toBe("_some italic text_ on the line");
+
+    const merged = run(createState("**one** and __two__", [{ from: 4, to: 16 }]), toggleBold);
+    expect(merged.doc.toString()).toBe("**one and two**");
+  });
 });
 
 describe("Mod-k insertLink", () => {

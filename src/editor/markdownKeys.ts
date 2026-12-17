@@ -74,12 +74,24 @@ function wrapMultiLine(state: EditorState, from: number, to: number, marker: str
   return changes;
 }
 
-function toggleRange(state: EditorState, range: SelectionRange, marker: string, typeName: EmphasisKind): { changes: ChangeSpec[]; range: SelectionRange } {
+function toggleRange(
+  state: EditorState,
+  range: SelectionRange,
+  marker: string,
+  typeName: EmphasisKind,
+  seenWords: Set<string>,
+  seenNodes: Set<string>,
+): { changes: ChangeSpec[]; range: SelectionRange } {
   if (range.empty) {
     const pos = range.from;
     const node = findEnclosing(state, pos, -1, typeName) ?? findEnclosing(state, pos, 1, typeName);
     const pair = node ? markerPair(node) : null;
     if (node && pair && pos > node.from && pos < node.to) {
+      const nodeKey = `${node.from}:${node.to}`;
+      if (seenNodes.has(nodeKey)) {
+        return { changes: [], range: EditorSelection.cursor(pos) };
+      }
+      seenNodes.add(nodeKey);
       const changes: ChangeSpec[] = [
         { from: pair.openFrom, to: pair.openTo, insert: "" },
         { from: pair.closeFrom, to: pair.closeTo, insert: "" },
@@ -94,6 +106,11 @@ function toggleRange(state: EditorState, range: SelectionRange, marker: string, 
     }
     const word = wordAt(state, pos);
     if (word) {
+      const wordKey = `${word.from}:${word.to}`;
+      if (seenWords.has(wordKey)) {
+        return { changes: [], range: EditorSelection.cursor(pos, pos <= word.from ? 1 : -1) };
+      }
+      seenWords.add(wordKey);
       return {
         changes: [
           { from: word.from, insert: marker },
@@ -119,6 +136,11 @@ function toggleRange(state: EditorState, range: SelectionRange, marker: string, 
   const full = enclosingForRange(state, from, to, typeName);
   const fullPair = full ? markerPair(full) : null;
   if (full && fullPair) {
+    const nodeKey = `${full.from}:${full.to}`;
+    if (seenNodes.has(nodeKey)) {
+      return { changes: [], range: EditorSelection.range(from, to) };
+    }
+    seenNodes.add(nodeKey);
     const innerLen = fullPair.closeFrom - fullPair.openTo;
     const openLen = fullPair.openTo - fullPair.openFrom;
     const newFrom = Math.max(full.from, from - openLen);
@@ -140,33 +162,41 @@ function toggleRange(state: EditorState, range: SelectionRange, marker: string, 
   if (leftNode && leftPair && rightNode && rightPair && leftNode !== rightNode) {
     const removedBefore = leftPair.closeTo - leftPair.closeFrom;
     const removedOpen = rightPair.openTo - rightPair.openFrom;
+    const leftMark = state.sliceDoc(leftPair.openFrom, leftPair.openTo);
+    const rightClose = state.sliceDoc(rightPair.closeFrom, rightPair.closeTo);
+    const changes: ChangeSpec[] = [
+      { from: leftPair.closeFrom, to: leftPair.closeTo, insert: "" },
+      { from: rightPair.openFrom, to: rightPair.openTo, insert: "" },
+    ];
+    if (rightClose !== leftMark) {
+      changes.push({ from: rightPair.closeFrom, to: rightPair.closeTo, insert: leftMark });
+    }
     return {
-      changes: [
-        { from: leftPair.closeFrom, to: leftPair.closeTo, insert: "" },
-        { from: rightPair.openFrom, to: rightPair.openTo, insert: "" },
-      ],
+      changes,
       range: EditorSelection.range(from, Math.max(from, to - removedBefore - removedOpen)),
     };
   }
 
   if (leftNode && leftPair && from >= leftPair.openTo && from <= leftPair.closeFrom && to > leftNode.to) {
     const removed = leftPair.closeTo - leftPair.closeFrom;
+    const openMarker = state.sliceDoc(leftPair.openFrom, leftPair.openTo);
     return {
       changes: [
         { from: leftPair.closeFrom, to: leftPair.closeTo, insert: "" },
-        { from: to, insert: marker },
+        { from: to, insert: openMarker },
       ],
       range: EditorSelection.range(from, to - removed),
     };
   }
 
   if (rightNode && rightPair && from < rightNode.from && to >= rightPair.openTo && to <= rightPair.closeFrom) {
+    const openMarker = state.sliceDoc(rightPair.openFrom, rightPair.openTo);
     return {
       changes: [
-        { from, insert: marker },
+        { from, insert: openMarker },
         { from: rightPair.openFrom, to: rightPair.openTo, insert: "" },
       ],
-      range: EditorSelection.range(from + marker.length, to),
+      range: EditorSelection.range(from + openMarker.length, to),
     };
   }
 
@@ -191,7 +221,9 @@ function toggleRange(state: EditorState, range: SelectionRange, marker: string, 
 
 function toggleWrap(marker: string, typeName: EmphasisKind): StateCommand {
   return ({ state, dispatch }) => {
-    const spec = state.changeByRange((range) => toggleRange(state, range, marker, typeName));
+    const seenWords = new Set<string>();
+    const seenNodes = new Set<string>();
+    const spec = state.changeByRange((range) => toggleRange(state, range, marker, typeName, seenWords, seenNodes));
     dispatch(state.update(spec, { scrollIntoView: true, userEvent: "input" }));
     return true;
   };
