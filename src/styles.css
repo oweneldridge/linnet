@@ -662,9 +662,12 @@ button.primary:hover {
 .reading-view li.md-task { list-style: none; margin-left: -1.2em; }
 .reading-view li.md-task input { margin-right: 6px; }
 .reading-view blockquote {
-  border-left: 3px solid var(--border);
-  margin: 0.6em 0;
-  padding: 0 0 0 12px;
+  border-left: var(--blockquote-border-thickness, 3px) solid var(--blockquote-border-color, var(--border));
+  background-color: var(--blockquote-background-color, transparent);
+  padding: 2px 14px;
+  margin: 0.7em 0;
+  color: var(--blockquote-color, var(--text-muted));
+  font-style: var(--blockquote-font-style, normal);
 }
 .reading-view hr { border: none; border-top: 1px solid var(--border); margin: 1.2em 0; }
 .md-code-inline {

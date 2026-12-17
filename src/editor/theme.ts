@@ -106,9 +106,12 @@ const themeSpec = {
     // Blockquotes + callouts: the bar on the text's left edge, the text
     // indented after it, as in Reading view (not out in the left gutter).
     ".cm-blockquote": {
-      borderLeft: "3px solid var(--border)",
+      borderLeft: "var(--blockquote-border-thickness, 3px) solid var(--blockquote-border-color, var(--border))",
+      backgroundColor: "var(--blockquote-background-color, transparent)",
       marginLeft: "48px",
       paddingLeft: "12px",
+      color: "var(--blockquote-color, var(--text-muted))",
+      fontStyle: "var(--blockquote-font-style, normal)",
     },
     ".cm-callout": {
       borderLeft: "3px solid var(--cg)",
@@ -123,9 +126,11 @@ const themeSpec = {
     ".cm-callout-title": { fontWeight: "700", color: "var(--cg)" },
     // A quote or callout inside one: its own bar (and tint) inside the parent's.
     ".cm-quote-inner": {
-      paddingLeft: "27px",
-      backgroundImage:
-        "linear-gradient(to right, transparent 12px, var(--cg2, var(--border)) 12px, var(--cg2, var(--border)) 15px, var(--cg2bg, transparent) 15px)",
+      borderLeft: "var(--blockquote-border-thickness, 3px) solid var(--blockquote-border-color, var(--border))",
+      backgroundColor: "var(--blockquote-background-color, transparent)",
+      paddingLeft: "10px",
+      color: "var(--blockquote-color, var(--text-muted))",
+      fontStyle: "var(--blockquote-font-style, normal)",
     },
     ".cm-callout-inner-title": { fontWeight: "700", color: "var(--cg2)" },
     // Images + embeds
@@ -208,7 +213,7 @@ const themeSpec = {
     // A coloured left border would slant up into the gap; an inset shadow
     // stays inside the padding box with the background.
     ".cm-after-properties.cm-callout": { borderLeft: "none", paddingLeft: "15px", boxShadow: "inset 3px 0 var(--cg)" },
-    ".cm-after-properties.cm-blockquote": { borderLeft: "none", paddingLeft: "15px", boxShadow: "inset 3px 0 var(--border)" },
+    ".cm-after-properties.cm-blockquote": { borderLeft: "none", paddingLeft: "15px", boxShadow: "inset var(--blockquote-border-thickness, 3px) 0 var(--blockquote-border-color, var(--border))" },
     // The gap shrinks the inner corners by its height; give it back.
     ".cm-after-properties.cm-code-first": { borderRadius: "6px 6px 0 0 / 24px 24px 0 0" },
     ".cm-properties": {
