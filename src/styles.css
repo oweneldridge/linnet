@@ -2303,7 +2303,7 @@ button.primary:hover {
 .cm-math { cursor: default; }
 
 /* ------- Footnotes ------- */
-.footnote-ref { font-size: 0.75em; line-height: 0; }
+.footnote-ref { font-size: 0.75em; line-height: 0; vertical-align: super; }
 .footnote-ref a { text-decoration: none; padding: 0 1px; }
 .footnotes { margin-top: 24px; font-size: 0.9em; color: var(--text-muted); }
 .footnotes hr { border: none; border-top: 1px solid var(--border); margin: 0 0 8px; }
@@ -2438,16 +2438,16 @@ button.primary:hover {
 
 /* ------- Footnote references (Live Preview) ------- */
 .cm-footnote-ref {
-  color: var(--accent);
+  vertical-align: super;
   font-size: 0.75em;
-  cursor: default;
-  padding: 0 1px;
+  line-height: 0;
+  color: var(--link);
 }
 .cm-footnote-inline {
-  color: var(--text-muted);
-  font-size: 0.75em;
   vertical-align: super;
+  font-size: 0.75em;
   line-height: 0;
+  color: var(--text-muted);
 }
 
 /* ------- Tab drag & drop ------- */

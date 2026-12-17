@@ -146,17 +146,27 @@ const ObsidianSyntax: MarkdownConfig = {
       before: "Link",
       parse(cx, next, pos) {
         if (next !== 91 || cx.char(pos + 1) !== 94) return -1;
-        const m = /^\[\^([^\]\s]+)\]/.exec(cx.slice(pos, cx.end));
-        return m ? cx.addElement(cx.elt("FootnoteRef", pos, pos + m[0].length)) : -1;
+        let i = pos + 2;
+        while (i < cx.end) {
+          const ch = cx.char(i);
+          if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 91) return -1;
+          if (ch === 93) {
+            if (i === pos + 2) return -1;
+            return cx.addElement(cx.elt("FootnoteRef", pos, i + 1));
+          }
+          i++;
+        }
+        return -1;
       },
     },
     {
       name: "InlineFootnote",
-      before: "Emphasis",
+      before: "Link",
       parse(cx, next, pos) {
         if (next !== 94 || cx.char(pos + 1) !== 91) return -1;
-        const end = closeOf(cx, pos + 2, "]");
-        return end < 0 ? -1 : cx.addElement(cx.elt("InlineFootnote", pos, end + 1));
+        const end = matchInlineFootnoteEnd(cx.text, pos - cx.offset);
+        if (end < 0) return -1;
+        return cx.addElement(cx.elt("InlineFootnote", pos, cx.offset + end));
       },
     },
     {
@@ -223,6 +233,7 @@ const ObsidianSyntax: MarkdownConfig = {
 };
 
 const mdParser = baseParser.configure([...SafeGFM, ObsidianTasks, ObsidianTables, ObsidianSyntax, LinearParsers]);
+const noLinkRefParser = mdParser.configure({ remove: ["LinkReference"] });
 // The same blocks with no inline parse, for scans that only need blocks: most
 // of a parse's time goes on inline content.
 const blockParser = mdParser.configure({
@@ -239,12 +250,14 @@ blockParser.parseInline = () => [];
 
 interface FnEntry {
   num: number;
+  count: number;
   content: string;
 }
 interface Ctx {
   defs: Map<string, string>; // footnote definitions
   refs: Map<string, FnEntry>;
   order: string[];
+  active: Set<string>;
   inlineSeq: number;
   lines: boolean; // mark blocks with their source line (data-line)
   callouts: number; // callouts the block being rendered sits in
@@ -270,6 +283,7 @@ const newCtx = (defs = new Map<string, string>(), lines = false): Ctx => ({
   defs,
   refs: new Map(),
   order: [],
+  active: new Set(),
   inlineSeq: 0,
   lines,
   callouts: 0,
@@ -295,37 +309,103 @@ function mathPlaceholder(tex: string, display: boolean): string {
   }" data-tex="${escapeHtml(tex)}"></${tag}>`;
 }
 
-function footnoteRef(ctx: Ctx, id: string): string {
-  let e = ctx.refs.get(id);
-  if (!e) {
-    if (!ctx.defs.has(id)) return escapeHtml(`[^${id}]`);
-    e = { num: ctx.order.length + 1, content: ctx.defs.get(id) ?? "" };
-    ctx.refs.set(id, e);
-    ctx.order.push(id);
+let cachedBracketText = "";
+let cachedBracketClose: Map<number, number> | null = null;
+
+function matchInlineFootnoteEnd(text: string, openOffset: number): number {
+  let depth = 1;
+  let i = openOffset + 2;
+  let steps = 0;
+  while (i < text.length) {
+    const ch = text.charCodeAt(i);
+    if (ch === 10 || ch === 13) return -1;
+    if (ch === 92 && i + 1 < text.length) {
+      i += 2;
+      steps++;
+      continue;
+    }
+    if (ch === 91) depth++;
+    else if (ch === 93) {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    i++;
+    if (++steps > 512) break;
   }
-  const eid = escapeHtml(id);
-  return `<sup class="footnote-ref" id="fnref-${eid}"><a href="#fn-${eid}">${e.num}</a></sup>`;
+  if (i >= text.length) return -1;
+  if (cachedBracketText !== text) {
+    cachedBracketText = text;
+    cachedBracketClose = new Map();
+    const stack: number[] = [];
+    for (let k = 0; k < text.length; k++) {
+      const c = text.charCodeAt(k);
+      if (c === 10 || c === 13) {
+        stack.length = 0;
+      } else if (c === 92 && k + 1 < text.length) {
+        const nxt = text.charCodeAt(k + 1);
+        if (nxt === 10 || nxt === 13) stack.length = 0;
+        k++;
+      } else if (c === 91) {
+        stack.push(k);
+      } else if (c === 93) {
+        const open = stack.pop();
+        if (open !== undefined) cachedBracketClose.set(open, k + 1);
+      }
+    }
+  }
+  return cachedBracketClose!.get(openOffset + 1) ?? -1;
+}
+
+function footnoteEntry(ctx: Ctx, key: string, content: string): { num: number; occ: number } {
+  let entry = ctx.refs.get(key);
+  if (!entry) {
+    entry = { num: ctx.order.length + 1, count: 0, content };
+    ctx.refs.set(key, entry);
+    ctx.order.push(key);
+  }
+  entry.count += 1;
+  return { num: entry.num, occ: entry.count };
+}
+
+function footnoteRef(ctx: Ctx, id: string): string {
+  const key = id.toLowerCase();
+  const content = ctx.defs.get(key);
+  if (content === undefined || ctx.active.has(key)) return `<sup class="footnote-ref">${escapeHtml(id)}</sup>`;
+  const { num, occ } = footnoteEntry(ctx, key, content);
+  const label = occ === 1 ? `${num}` : `${num}-${occ - 1}`;
+  const refId = occ === 1 ? `fnref-${num}` : `fnref-${num}-${occ - 1}`;
+  return `<sup class="footnote-ref"><a href="#fn-${num}" id="${refId}">[${label}]</a></sup>`;
 }
 
 function inlineFootnote(ctx: Ctx, text: string): string {
-  const id = `inline-${(ctx.inlineSeq += 1)}`;
-  const num = ctx.order.length + 1;
-  ctx.refs.set(id, { num, content: text });
-  ctx.order.push(id);
-  return `<sup class="footnote-ref" id="fnref-${id}"><a href="#fn-${id}">${num}</a></sup>`;
+  const key = `__inline_${++ctx.inlineSeq}`;
+  const { num } = footnoteEntry(ctx, key, text);
+  return `<sup class="footnote-ref"><a href="#fn-${num}" id="fnref-${num}">[${num}]</a></sup>`;
 }
 
 function emitFootnotes(ctx: Ctx): string {
-  if (ctx.order.length === 0) return "";
-  const ids = [...ctx.order]; // snapshot: rendering content may add more
-  const items = ids
-    .map((id) => {
-      const e = ctx.refs.get(id)!;
-      const eid = escapeHtml(id);
-      return `<li id="fn-${eid}">${inlineOf(e.content || "", ctx)} <a class="footnote-backref" href="#fnref-${eid}">↩</a></li>`;
-    })
-    .join("");
-  return `<section class="footnotes"><hr /><ol>${items}</ol></section>`;
+  if (!ctx.order.length) return "";
+  const items: string[] = [];
+  for (let i = 0; i < ctx.order.length; i++) {
+    const key = ctx.order[i];
+    const entry = ctx.refs.get(key)!;
+    ctx.active.add(key);
+    let body = "";
+    try {
+      body = entry.content
+        .split(/\n{2,}/)
+        .map((p) => inlineOf(p, ctx))
+        .join(" ");
+    } finally {
+      ctx.active.delete(key);
+    }
+    const backs = Array.from({ length: entry.count }, (_, idx) => {
+      const href = idx === 0 ? `#fnref-${entry.num}` : `#fnref-${entry.num}-${idx}`;
+      return `<a class="footnote-backref" href="${href}">↩︎</a>`;
+    }).join(" ");
+    items.push(`<li id="fn-${entry.num}">${body} ${backs}</li>`);
+  }
+  return `\n<section class="footnotes"><hr><ol>${items.join("")}</ol></section>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -836,6 +916,15 @@ class Blocks {
         return tail ? `<div class="raw-html" data-basalt-html="${escapeHtml(tail)}"></div>` : "";
       }
       case "LinkReference":
+        if (isCaretLinkRef(this.doc.src, n)) {
+          if (this.ctx.seen) return "";
+          const raw = this.src(n);
+          const d = makeDoc(raw, undefined);
+          d.links = this.doc.links;
+          const para = noLinkRefParser.parse(raw).topNode.getChild("Paragraph");
+          const html = para ? inlineNode(d, this.ctx, para) : escapeHtml(raw);
+          return tight ? html : `<p>${html}</p>`;
+        }
         if (this.ctx.seen) for (let l = lineOf(this.doc, n.from), last = lineOf(this.doc, n.to - 1); l <= last; l++) this.ctx.seen.lines.add(this.doc.map[l] ?? l);
         return "";
       case "QuoteMark":
@@ -1079,6 +1168,11 @@ class Blocks {
   }
 }
 
+function isCaretLinkRef(src: string, n: SyntaxNode): boolean {
+  const label = n.getChild("LinkLabel");
+  return !!label && src.slice(label.from, label.to).startsWith("[^");
+}
+
 /** Collect link reference definitions (`[label]: url`). */
 function collectLinks(doc: Doc, top: SyntaxNode) {
   // In document order, the first definition of a label winning, without
@@ -1092,6 +1186,7 @@ function collectLinks(doc: Doc, top: SyntaxNode) {
   childrenOf(top);
   for (let c = todo.pop(); c; c = todo.pop()) {
     if (c.name === "LinkReference") {
+      if (isCaretLinkRef(doc.src, c)) continue;
       const label = c.getChild("LinkLabel");
       const url = c.getChild("URL");
       if (label && url) {
@@ -1571,31 +1666,103 @@ export function stripBlockIds(md: string): string {
     .join("\n");
 }
 
+function stripQuotePrefix(line: string): string {
+  let i = 0;
+  while (i < line.length) {
+    let s = i;
+    let sp = 0;
+    while (s < line.length && line[s] === " " && sp < 3) {
+      s++;
+      sp++;
+    }
+    if (s < line.length && line[s] === ">") {
+      i = s + 1;
+      if (i < line.length && (line[i] === " " || line[i] === "\t")) i++;
+    } else {
+      break;
+    }
+  }
+  return line.slice(i);
+}
+
 /** Pull footnote definitions (`[^id]: text` + indented continuations, in prose)
  * out of the doc, blanking their lines so line numbers hold. */
 function extractFootnoteDefs(md: string): { text: string; defs: Map<string, string> } {
   if (!md.includes("[^")) return { text: md, defs: new Map() };
-  const raw = md.split("\n");
-  const mask = proseMask(raw);
+  const lines = md.split("\n");
   const defs = new Map<string, string>();
-  const body: string[] = [];
-  const DEF = /^\[\^([^\]\s]+)\]:\s?(.*)$/;
-  for (let i = 0; i < raw.length; i++) {
-    const dm = mask[i] ? DEF.exec(raw[i]) : null;
-    if (!dm) {
-      body.push(raw[i]);
+  const out = [...lines];
+  const DEF_HEAD = /^[ \t]*\[\^([^\]\s]+)\]:[ \t]*(.*)$/;
+  const FENCE = /^[ \t]*(`{3,}|~{3,})/;
+
+  let fence: { ch: string; len: number } | null = null;
+  let inPara = false;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const body = stripQuotePrefix(line);
+    if (fence) {
+      out[i] = line;
+      const trimmed = body.replace(/^[ \t]*/, "");
+      if (trimmed.startsWith(fence.ch.repeat(fence.len)) && trimmed.slice(fence.len).trim() === "") {
+        fence = null;
+      }
+      i++;
       continue;
     }
-    let content = dm[2];
-    while (i + 1 < raw.length && raw[i + 1].trim() !== "" && /^(\s{2,}|\t)/.test(raw[i + 1])) {
-      content += "\n" + raw[i + 1].trim();
+    const fm = FENCE.exec(body);
+    if (fm && !(fm[1][0] === "`" && body.slice(fm[0].length).includes("`"))) {
+      fence = { ch: fm[1][0], len: fm[1].length };
+      inPara = false;
       i++;
-      body.push("");
+      continue;
     }
-    defs.set(dm[1], content.trim());
-    body.push("");
+    if (!body.trim()) {
+      inPara = false;
+      i++;
+      continue;
+    }
+    const m = !inPara ? DEF_HEAD.exec(body) : null;
+    if (!m) {
+      inPara = true;
+      i++;
+      continue;
+    }
+    const id = m[1].toLowerCase();
+    const parts: string[] = [m[2].trim()];
+    out[i] = "";
+    i++;
+    while (i < lines.length) {
+      const next = lines[i];
+      if (!next.trim()) {
+        // A blank line followed by an indented line continues the definition (fn-07).
+        let j = i + 1;
+        while (j < lines.length && !lines[j].trim()) j++;
+        if (j < lines.length && /^[ \t]+\S/.test(lines[j]) && !DEF_HEAD.test(stripQuotePrefix(lines[j]))) {
+          for (let k = i; k < j; k++) out[k] = "";
+          parts.push("");
+          i = j;
+          continue;
+        }
+        break;
+      }
+      const nextBody = stripQuotePrefix(next);
+      if (DEF_HEAD.test(nextBody)) break;
+      parts.push(nextBody.trim());
+      out[i] = "";
+      i++;
+    }
+    const joined = parts
+      .join("\n")
+      .split(/\n{2,}/)
+      .map((p) => p.replace(/\n/g, " ").trim())
+      .filter(Boolean)
+      .join("\n\n");
+    if (!defs.has(id)) defs.set(id, joined);
+    inPara = false;
   }
-  return { text: body.join("\n"), defs };
+  return { text: out.join("\n"), defs };
 }
 
 /** Flip the checkbox on 0-based source `line` (from a reading-view task

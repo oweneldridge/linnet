@@ -252,34 +252,30 @@ describe("math placeholders", () => {
 
 describe("footnotes", () => {
   it("numbers references by first appearance and emits a footnotes section", () => {
-    const out = renderMarkdown("First[^a] then second[^b].\n\n[^a]: Note A.\n[^b]: Note B.");
-    // ref markers numbered 1, 2 in order
-    expect(out).toMatch(/footnote-ref"[^>]*id="fnref-a"><a href="#fn-a">1</);
-    expect(out).toMatch(/footnote-ref"[^>]*id="fnref-b"><a href="#fn-b">2</);
-    // a footnotes section with the definitions + backrefs
-    expect(out).toContain('<section class="footnotes">');
-    expect(out).toContain('id="fn-a"');
-    expect(out).toContain("Note A.");
-    expect(out).toContain('class="footnote-backref"');
-    // the definition lines are not rendered as body paragraphs
-    expect(out).not.toContain("<p>[^a]: Note A.");
+    const out = renderMarkdown("First[^b] then second[^a].\n\n[^a]: Note A.\n[^b]: Note B.");
+    expect(out).toMatch(/footnote-ref"><a href="#fn-1" id="fnref-1">\[1\]<\/a>/);
+    expect(out).toMatch(/footnote-ref"><a href="#fn-2" id="fnref-2">\[2\]<\/a>/);
+    expect(out.indexOf("Note B.")).toBeLessThan(out.indexOf("Note A."));
+    expect(out).toContain("<li id=\"fn-1\">Note B. <a class=\"footnote-backref\" href=\"#fnref-1\">↩︎</a></li>");
   });
 
   it("supports inline footnotes ^[text]", () => {
-    const out = renderMarkdown("Claim^[the evidence].");
-    expect(out).toContain("footnote-ref");
-    expect(out).toContain("the evidence");
-    expect(out).toContain('<section class="footnotes">');
+    const out = renderMarkdown("Before^[inline note] after.");
+    expect(out).toContain("[1]");
+    expect(out).toContain("inline note");
+    expect(out).toContain("class=\"footnotes\"");
   });
 
   it("reuses the number for a footnote referenced twice", () => {
     const out = renderMarkdown("a[^x] b[^x]\n\n[^x]: once");
-    expect((out.match(/>1<\/a>/g) ?? []).length).toBe(2); // both refs show 1
-    expect((out.match(/<li id="fn-x"/g) ?? []).length).toBe(1); // one definition
+    expect(out).toContain("id=\"fnref-1\">[1]</a>");
+    expect(out).toContain("id=\"fnref-1-1\">[1-1]</a>");
+    expect((out.match(/<li id="fn-1"/g) ?? []).length).toBe(1);
+    expect((out.match(/class="footnote-backref"/g) ?? []).length).toBe(2);
   });
 
   it("emits nothing when there are no footnotes", () => {
-    expect(renderMarkdown("plain text")).not.toContain("footnotes");
+    expect(renderMarkdown("Just text.")).not.toContain("footnotes");
   });
 });
 
@@ -447,7 +443,9 @@ describe("CommonMark and Obsidian fidelity (Reading view hunt)", () => {
   it("keeps footnotes after a blockquote or a callout", () => {
     const html = renderMarkdown("one[^a]\n\n> quote\n\n> [!note]\n> in callout[^c]\n\ntwo[^b]\n\n[^a]: A\n[^b]: B\n[^c]: C");
     expect(html.match(/class="footnote-ref"/g)).toHaveLength(3);
-    for (const t of ["A", "B", "C"]) expect(html).toMatch(new RegExp(`<li id="fn-[abc]">${t} <a`));
+    expect(html).toContain("<li id=\"fn-1\">A <a class=\"footnote-backref\" href=\"#fnref-1\">↩︎</a></li>");
+    expect(html).toContain("<li id=\"fn-2\">C <a class=\"footnote-backref\" href=\"#fnref-2\">↩︎</a></li>");
+    expect(html).toContain("<li id=\"fn-3\">B <a class=\"footnote-backref\" href=\"#fnref-3\">↩︎</a></li>");
   });
 
   it("labels same-note heading links", () => {
