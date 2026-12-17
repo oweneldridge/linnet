@@ -62,8 +62,6 @@ jobs:
           targets: ${{ matrix.rust-target }}
 
       - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
 
       - name: Install frontend dependencies
         run: npm ci
@@ -82,7 +80,7 @@ jobs:
         with:
           # A draft release so you can review installers + write notes before publishing.
           tagName: ${{ github.ref_name }}
-          releaseName: "Basalt ${{ github.ref_name }}"
+          releaseName: "Linnet ${{ github.ref_name }}"
           releaseBody: "See CHANGELOG.md for details."
           releaseDraft: true
           prerelease: false

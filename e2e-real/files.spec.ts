@@ -70,7 +70,7 @@ const board = {
 
 test.describe("canvas", () => {
   test.use({ vaultFiles: { "Board.canvas": JSON.stringify(board, null, "\t") } });
-  test("an edit keeps node types, fields and keys Basalt doesn't model", async ({ page, vault }) => {
+  test("an edit keeps node types, fields and keys Linnet doesn't model", async ({ page, vault }) => {
     await openApp(page, vault);
     await page.locator(".tree-row.file", { hasText: "Board" }).first().click();
     await expect(page.locator(".canvas-node").first()).toBeVisible();

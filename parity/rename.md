@@ -3,7 +3,7 @@
 - Run `npm run parity:prepare`. It prints a folder like `~/parity-vaults/2026-10-12T...`
   holding three vaults under `obsidian/`, one per link setting.
 - Do the four steps below in Obsidian, in each of the three vaults. About 15 minutes.
-- Quit Obsidian, then run `PARITY_RUN=<folder> npm run parity:basalt` and
+- Quit Obsidian, then run `PARITY_RUN=<folder> npm run parity:linnet` and
   `npm run parity:diff -- <folder>`.
 - Only use Obsidian as you normally would. Don't open its developer tools.
 

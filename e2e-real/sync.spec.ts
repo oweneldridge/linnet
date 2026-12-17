@@ -15,10 +15,10 @@ test("typing autosaves to disk", async ({ page, vault }) => {
 test("an external edit reloads a clean editor", async ({ page, vault }) => {
   await openApp(page, vault);
   await openNote(page, "Ideas");
-  vault.write("Ideas.md", "# Ideas\n\nRewritten outside Basalt.\n");
-  await expect(editor(page)).toContainText("Rewritten outside Basalt.");
+  vault.write("Ideas.md", "# Ideas\n\nRewritten outside Linnet.\n");
+  await expect(editor(page)).toContainText("Rewritten outside Linnet.");
   await settle(page);
-  expect(vault.read("Ideas.md")).toBe("# Ideas\n\nRewritten outside Basalt.\n");
+  expect(vault.read("Ideas.md")).toBe("# Ideas\n\nRewritten outside Linnet.\n");
 });
 
 test("an external edit while dirty never silently drops either side", async ({ page, vault }) => {
@@ -209,7 +209,7 @@ test("the event stream recovers after a reconnect is answered with a 502", async
 });
 
 test("after Reload clears a refused save, the next edit saves normally", async ({ page, vault }) => {
-  // No event stream: the only way Basalt learns of the external edit is the
+  // No event stream: the only way Linnet learns of the external edit is the
   // core refusing the save, which is the path whose baseline Reload must fix.
   await page.route("**/api/events", (route) => route.abort());
   await openApp(page, vault);

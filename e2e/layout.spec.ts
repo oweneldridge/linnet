@@ -44,9 +44,9 @@ test("opening a note shows an editor + tab, and a pane can split", async ({ page
 test("a linked pane follows notes opened in another pane", async ({ page }) => {
   // Clean workspace so we start from a single pane.
   await page.evaluate(() => {
-    const v = localStorage.getItem("basalt.lastVault");
+    const v = localStorage.getItem("linnet.lastVault");
     localStorage.clear();
-    if (v) localStorage.setItem("basalt.lastVault", v);
+    if (v) localStorage.setItem("linnet.lastVault", v);
   });
   await page.reload();
   await page.locator(".tree-row.file", { hasText: "Welcome" }).click();

@@ -7,11 +7,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Real-IO end-to-end tests: each test gets a fresh copy of e2e-real/vault in a
-// temp dir and its own basalt-server process serving the production dist/, so
+// temp dir and its own linnet-server process serving the production dist/, so
 // the real Rust core, watcher and disk writes are in the loop.
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const SERVER = join(ROOT, "target/debug/basalt-server");
+const SERVER = join(ROOT, "target/debug/linnet-server");
 const TEMPLATE = join(ROOT, "e2e-real/vault");
 
 export interface Vault {
@@ -56,15 +56,15 @@ async function waitUp(url: string, auth: string | null) {
     }
     await new Promise((r) => setTimeout(r, 50));
   }
-  throw new Error(`basalt-server did not come up at ${url}`);
+  throw new Error(`linnet-server did not come up at ${url}`);
 }
 
 export const test = base.extend<VaultOptions & { vault: Vault }>({
   vaultFiles: [{}, { option: true }],
   auth: [null, { option: true }],
   vault: async ({ vaultFiles, auth }, use) => {
-    if (!existsSync(SERVER)) throw new Error("build the server first: cargo build -p basalt-server");
-    const dir = mkdtempSync(join(tmpdir(), "basalt-e2e-"));
+    if (!existsSync(SERVER)) throw new Error("build the server first: cargo build -p linnet-server");
+    const dir = mkdtempSync(join(tmpdir(), "linnet-e2e-"));
     cpSync(TEMPLATE, dir, { recursive: true });
     for (const [rel, content] of Object.entries(vaultFiles)) {
       mkdirSync(dirname(join(dir, rel)), { recursive: true });
@@ -76,13 +76,15 @@ export const test = base.extend<VaultOptions & { vault: Vault }>({
     let log = "";
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      BASALT_PORT: String(port),
-      BASALT_HOST: "127.0.0.1",
-      BASALT_WEB_DIR: join(ROOT, "dist"),
+      LINNET_PORT: String(port),
+      LINNET_HOST: "127.0.0.1",
+      LINNET_WEB_DIR: join(ROOT, "dist"),
     };
+    delete env.LINNET_AUTH;
+    delete env.LINNET_VAULT;
     delete env.BASALT_AUTH;
     delete env.BASALT_VAULT;
-    if (auth) env.BASALT_AUTH = auth;
+    if (auth) env.LINNET_AUTH = auth;
 
     const start = async () => {
       proc = spawn(SERVER, ["--vault", dir], { env, stdio: ["ignore", "pipe", "pipe"] });

@@ -130,7 +130,7 @@ test.describe("a vault that opens its daily note, with no template file", () => 
   });
 });
 
-test.describe("a vault that opens its daily note, in a format Basalt can't write", () => {
+test.describe("a vault that opens its daily note, in a format Linnet can't write", () => {
   test.use({
     vaultFiles: {
       ".obsidian/app.json": JSON.stringify({ openBehavior: "daily" }),
@@ -184,8 +184,8 @@ test.describe("a vault that opens its daily note, with Templater Lite to fill it
       ".obsidian/daily-notes.json": JSON.stringify({ folder: "Daily", template: "Templates/Daily" }),
       ".obsidian/plugins/templater-obsidian/data.json": JSON.stringify({ trigger_on_file_creation: true }),
       "Templates/Daily.md": "title: <% tp.file.title %>\n",
-      ".basalt/plugins/templater-lite/main.js": readFileSync(join(templater, "main.js"), "utf8"),
-      ".basalt/plugins/templater-lite/manifest.json": readFileSync(join(templater, "manifest.json"), "utf8"),
+      ".linnet/plugins/templater-lite/main.js": readFileSync(join(templater, "main.js"), "utf8"),
+      ".linnet/plugins/templater-lite/manifest.json": readFileSync(join(templater, "manifest.json"), "utf8"),
     },
   });
 
@@ -208,8 +208,8 @@ test.describe("a vault that opens its daily note from a Templater template, with
       ".obsidian/daily-notes.json": JSON.stringify({ folder: "Daily", template: "Templates/Daily" }),
       ".obsidian/plugins/templater-obsidian/data.json": JSON.stringify({ trigger_on_file_creation: false }),
       "Templates/Daily.md": "title: <% tp.file.title %>\n",
-      ".basalt/plugins/templater-lite/main.js": readFileSync(join(templater, "main.js"), "utf8"),
-      ".basalt/plugins/templater-lite/manifest.json": readFileSync(join(templater, "manifest.json"), "utf8"),
+      ".linnet/plugins/templater-lite/main.js": readFileSync(join(templater, "main.js"), "utf8"),
+      ".linnet/plugins/templater-lite/manifest.json": readFileSync(join(templater, "manifest.json"), "utf8"),
     },
   });
 
@@ -232,8 +232,8 @@ test.describe("a vault that opens its daily note from a Templater template, with
       ".obsidian/plugins/templater-obsidian/data.json": JSON.stringify({ trigger_on_file_creation: true }),
       "Templates/Daily.md": "title: <% tp.file.title %>\n",
       // A copy that loads but never listens for new notes.
-      ".basalt/plugins/templater-lite/main.js": 'const { Plugin } = require("basalt"); module.exports = class extends Plugin {};',
-      ".basalt/plugins/templater-lite/manifest.json": JSON.stringify({ id: "templater-lite", name: "Templater Lite", version: "0.0.1" }),
+      ".linnet/plugins/templater-lite/main.js": 'const { Plugin } = require("linnet"); module.exports = class extends Plugin {};',
+      ".linnet/plugins/templater-lite/manifest.json": JSON.stringify({ id: "templater-lite", name: "Templater Lite", version: "0.0.1" }),
     },
   });
 
@@ -257,11 +257,11 @@ test.describe("a vault that opens its daily note from a Templater template, with
       "Templates/Daily.md": "title: <% tp.file.title %>\n",
       "Other.md": "elsewhere\n",
       // Loads in three seconds, so the daily note waits for it.
-      ".basalt/plugins/slow/main.js":
-        'const { Plugin } = require("basalt"); module.exports = class extends Plugin { async onload() { await new Promise((r) => setTimeout(r, 3000)); } };',
-      ".basalt/plugins/slow/manifest.json": JSON.stringify({ id: "slow", name: "Slow", version: "0.0.1" }),
-      ".basalt/plugins/templater-lite/main.js": readFileSync(join(templater, "main.js"), "utf8"),
-      ".basalt/plugins/templater-lite/manifest.json": readFileSync(join(templater, "manifest.json"), "utf8"),
+      ".linnet/plugins/slow/main.js":
+        'const { Plugin } = require("linnet"); module.exports = class extends Plugin { async onload() { await new Promise((r) => setTimeout(r, 3000)); } };',
+      ".linnet/plugins/slow/manifest.json": JSON.stringify({ id: "slow", name: "Slow", version: "0.0.1" }),
+      ".linnet/plugins/templater-lite/main.js": readFileSync(join(templater, "main.js"), "utf8"),
+      ".linnet/plugins/templater-lite/manifest.json": readFileSync(join(templater, "manifest.json"), "utf8"),
     },
   });
 
@@ -279,16 +279,16 @@ test.describe("a vault that opens its daily note from a Templater template, with
 });
 
 const slowPlugin = (ms: number, id: string, name: string) => ({
-  [`.basalt/plugins/${id}/main.js`]: `const { Plugin } = require("basalt"); module.exports = class extends Plugin { async onload() { await new Promise((r) => setTimeout(r, ${ms})); } };`,
-  [`.basalt/plugins/${id}/manifest.json`]: JSON.stringify({ id, name, version: "0.0.1" }),
+  [`.linnet/plugins/${id}/main.js`]: `const { Plugin } = require("linnet"); module.exports = class extends Plugin { async onload() { await new Promise((r) => setTimeout(r, ${ms})); } };`,
+  [`.linnet/plugins/${id}/manifest.json`]: JSON.stringify({ id, name, version: "0.0.1" }),
 });
 const templaterDaily = {
   ".obsidian/app.json": JSON.stringify({ openBehavior: "daily" }),
   ".obsidian/daily-notes.json": JSON.stringify({ folder: "Daily", template: "Templates/Daily" }),
   ".obsidian/plugins/templater-obsidian/data.json": JSON.stringify({ trigger_on_file_creation: true }),
   "Templates/Daily.md": "title: <% tp.file.title %>\n",
-  ".basalt/plugins/templater-lite/main.js": readFileSync(join(templater, "main.js"), "utf8"),
-  ".basalt/plugins/templater-lite/manifest.json": readFileSync(join(templater, "manifest.json"), "utf8"),
+  ".linnet/plugins/templater-lite/main.js": readFileSync(join(templater, "main.js"), "utf8"),
+  ".linnet/plugins/templater-lite/manifest.json": readFileSync(join(templater, "manifest.json"), "utf8"),
 };
 
 test.describe("a vault that opens its daily note from a Templater template, while it waits", () => {
@@ -337,8 +337,8 @@ test.describe("a vault that opens its daily note from a Templater template, behi
   test.use({
     vaultFiles: {
       ...templaterDaily,
-      ".basalt/plugins/aa-hang/main.js": 'const { Plugin } = require("basalt"); module.exports = class extends Plugin { onload() { return new Promise(() => {}); } };',
-      ".basalt/plugins/aa-hang/manifest.json": JSON.stringify({ id: "aa-hang", name: "Aa Hang", version: "0.0.1" }),
+      ".linnet/plugins/aa-hang/main.js": 'const { Plugin } = require("linnet"); module.exports = class extends Plugin { onload() { return new Promise(() => {}); } };',
+      ".linnet/plugins/aa-hang/manifest.json": JSON.stringify({ id: "aa-hang", name: "Aa Hang", version: "0.0.1" }),
     },
   });
 
@@ -359,9 +359,9 @@ test.describe("a vault that opens its daily note from a Templater template, behi
   });
 });
 
-/** Another basalt-server over a temp vault of its own. */
+/** Another linnet-server over a temp vault of its own. */
 async function otherVault(files: Record<string, string>) {
-  const dir = mkdtempSync(join(tmpdir(), "basalt-e2e-other-"));
+  const dir = mkdtempSync(join(tmpdir(), "linnet-e2e-other-"));
   for (const [rel, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     writeFileSync(join(dir, rel), content);
@@ -375,10 +375,12 @@ async function otherVault(files: Record<string, string>) {
     });
   });
   const url = `http://127.0.0.1:${port}`;
-  const env: NodeJS.ProcessEnv = { ...process.env, BASALT_PORT: String(port), BASALT_HOST: "127.0.0.1", BASALT_WEB_DIR: join(ROOT, "dist") };
+  const env: NodeJS.ProcessEnv = { ...process.env, LINNET_PORT: String(port), LINNET_HOST: "127.0.0.1", LINNET_WEB_DIR: join(ROOT, "dist") };
+  delete env.LINNET_AUTH;
+  delete env.LINNET_VAULT;
   delete env.BASALT_AUTH;
   delete env.BASALT_VAULT;
-  const proc = spawn(join(ROOT, "target/debug/basalt-server"), ["--vault", dir], { env, stdio: "ignore" });
+  const proc = spawn(join(ROOT, "target/debug/linnet-server"), ["--vault", dir], { env, stdio: "ignore" });
   let root = "";
   for (let i = 0; i < 100 && !root; i++) {
     root = await fetch(`${url}/api/vault-root`)
@@ -426,9 +428,9 @@ test.describe("a vault that opens its daily note from a Templater template, swit
       await openApp(next, vault);
       await settle(next, 1500);
       await next.evaluate((root) => {
-        const list = JSON.parse(localStorage.getItem("basalt.recentVaults") ?? "[]");
+        const list = JSON.parse(localStorage.getItem("linnet.recentVaults") ?? "[]");
         list.push({ path: root, name: "B", ts: Date.now() });
-        localStorage.setItem("basalt.recentVaults", JSON.stringify(list));
+        localStorage.setItem("linnet.recentVaults", JSON.stringify(list));
       }, other.root);
       await next.keyboard.press("ControlOrMeta+p");
       await next.locator(".palette-input").first().fill("Switch vault");
@@ -456,7 +458,7 @@ test.describe("a vault that opens its daily note, switched away from while it lo
       let switching!: () => void;
       const switched = new Promise<void>((r) => (switching = r));
       let held = false;
-      await page.addInitScript((root) => localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: root, name: "B", ts: Date.now() }])), other.root);
+      await page.addInitScript((root) => localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: root, name: "B", ts: Date.now() }])), other.root);
       // The first vault's notes arrive only once the switch has begun, and the
       // switch itself takes a while, so the first vault finishes loading mid-switch.
       await page.route("**/api/invoke", async (route) => {
@@ -500,9 +502,9 @@ test.describe("a vault that opens its daily note from a Templater template, with
   test("still opens it", async ({ page, vault }) => {
     test.setTimeout(60000);
     await page.context().addInitScript(() => {
-      const list = JSON.parse(localStorage.getItem("basalt.recentVaults") ?? "[]");
+      const list = JSON.parse(localStorage.getItem("linnet.recentVaults") ?? "[]");
       if (!list.some((r: { path: string }) => r.path === "/nonexistent/gone")) list.push({ path: "/nonexistent/gone", name: "Gone", ts: 1 });
-      localStorage.setItem("basalt.recentVaults", JSON.stringify(list));
+      localStorage.setItem("linnet.recentVaults", JSON.stringify(list));
     });
     await openApp(page, vault);
     await enable(page, "Templater Lite");
@@ -533,7 +535,7 @@ test.describe("a vault that opens its daily note from a Templater template, with
   test("says it didn't load, not that it was waiting", async ({ page, vault }) => {
     await openApp(page, vault);
     await enable(page, "Templater Lite");
-    rmSync(vault.path(".basalt/plugins/templater-lite"), { recursive: true, force: true });
+    rmSync(vault.path(".linnet/plugins/templater-lite"), { recursive: true, force: true });
     const next = await page.context().newPage();
     await openApp(next, vault);
     await expect(next.locator(".notice", { hasText: "daily note" })).toContainText("Templater Lite didn't load");
@@ -551,7 +553,7 @@ test.describe("a vault that opens its daily note, with a switch that fails while
 
   test("still opens its daily note", async ({ page, vault }) => {
     test.setTimeout(60000);
-    await page.addInitScript(() => localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: "/nonexistent/gone", name: "Gone", ts: Date.now() }])));
+    await page.addInitScript(() => localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: "/nonexistent/gone", name: "Gone", ts: Date.now() }])));
     let switching!: () => void;
     const switched = new Promise<void>((r) => (switching = r));
     let held = false;
@@ -593,7 +595,7 @@ test.describe("a vault that opens its daily note, switched away from twice, the 
       let backend = vault.url;
       let switching = false;
       let reads = 0; // vault reads once the switches start
-      await page.addInitScript(([rb, rc]) => localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: rb, name: "B", ts: Date.now() }, { path: rc, name: "C", ts: Date.now() - 1 }])), [b.root, c.root]);
+      await page.addInitScript(([rb, rc]) => localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: rb, name: "B", ts: Date.now() }, { path: rc, name: "C", ts: Date.now() - 1 }])), [b.root, c.root]);
       await page.route("**/api/invoke", async (route) => {
         const body = JSON.parse(route.request().postData() ?? "{}");
         if (body.cmd === "read_vault" && switching) reads++;
@@ -654,7 +656,7 @@ test.describe("a vault switched away from three times, the first slow, the other
       await page.addInitScript(
         ([ra]) =>
           localStorage.setItem(
-            "basalt.recentVaults",
+            "linnet.recentVaults",
             JSON.stringify([
               { path: ra, name: "A", ts: Date.now() },
               { path: "/nonexistent/bgone", name: "Bgone", ts: Date.now() - 1 },
@@ -699,7 +701,7 @@ test.describe("a vault that opens its daily note, with a switch that fails while
 
   test("still opens its daily note", async ({ page, vault }) => {
     test.setTimeout(60000);
-    await page.addInitScript(() => localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: "/nonexistent/gone", name: "Gone", ts: Date.now() }])));
+    await page.addInitScript(() => localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: "/nonexistent/gone", name: "Gone", ts: Date.now() }])));
     let switching!: () => void;
     const switched = new Promise<void>((r) => (switching = r));
     let held = false;
@@ -907,25 +909,25 @@ test.describe("a vault that opens its daily note, in a window opened for one not
 });
 
 test.describe("a vault that opens its daily note from Templater, behind a slow plugin", () => {
-  const BAD = "/nonexistent/basalt-e2e-daily-B";
+  const BAD = "/nonexistent/linnet-e2e-daily-B";
   test.use({
     vaultFiles: {
       ".obsidian/app.json": JSON.stringify({ openBehavior: "daily" }),
       ".obsidian/daily-notes.json": JSON.stringify({ folder: "Daily", template: "Templates/Daily" }),
       ".obsidian/plugins/templater-obsidian/data.json": JSON.stringify({ trigger_on_file_creation: true }),
       "Templates/Daily.md": "title: <% tp.file.title %>\n",
-      ".basalt/plugins/templater-lite/main.js": readFileSync(join(templater, "main.js"), "utf8"),
-      ".basalt/plugins/templater-lite/manifest.json": readFileSync(join(templater, "manifest.json"), "utf8"),
-      ".basalt/plugins/aa-slow/main.js": 'const { Plugin } = require("basalt"); module.exports = class extends Plugin { onload() { return new Promise((r) => setTimeout(r, 4000)); } };',
-      ".basalt/plugins/aa-slow/manifest.json": JSON.stringify({ id: "aa-slow", name: "Aa Slow", version: "0.0.1" }),
+      ".linnet/plugins/templater-lite/main.js": readFileSync(join(templater, "main.js"), "utf8"),
+      ".linnet/plugins/templater-lite/manifest.json": readFileSync(join(templater, "manifest.json"), "utf8"),
+      ".linnet/plugins/aa-slow/main.js": 'const { Plugin } = require("linnet"); module.exports = class extends Plugin { onload() { return new Promise((r) => setTimeout(r, 4000)); } };',
+      ".linnet/plugins/aa-slow/manifest.json": JSON.stringify({ id: "aa-slow", name: "Aa Slow", version: "0.0.1" }),
     },
   });
 
   test("still waits for Templater Lite when a switch that fails stops the plugins loading", async ({ page, vault }) => {
     test.setTimeout(90000);
     await page.addInitScript((b) => {
-      const list = JSON.parse(localStorage.getItem("basalt.recentVaults") ?? "[]");
-      if (!list.some((v: { path: string }) => v.path === b)) localStorage.setItem("basalt.recentVaults", JSON.stringify([...list, { path: b, name: "B", ts: 0 }]));
+      const list = JSON.parse(localStorage.getItem("linnet.recentVaults") ?? "[]");
+      if (!list.some((v: { path: string }) => v.path === b)) localStorage.setItem("linnet.recentVaults", JSON.stringify([...list, { path: b, name: "B", ts: 0 }]));
     }, BAD);
     await page.route("**/api/invoke", async (route) => {
       const body = JSON.parse(route.request().postData() ?? "{}");

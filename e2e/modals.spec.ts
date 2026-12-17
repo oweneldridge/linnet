@@ -186,7 +186,7 @@ test("pane resizers are separators that move with the arrow keys", async ({ page
 test("the window title names the open note", async ({ page }) => {
   await page.goto("/app-harness.html");
   await page.locator(".tree-row.file", { hasText: "Ideas" }).click();
-  await expect(page).toHaveTitle("Ideas · Basalt");
+  await expect(page).toHaveTitle("Ideas · Linnet");
 });
 
 test("landmarks are named: the editor area and both side panels", async ({ page }) => {
@@ -278,7 +278,7 @@ test("focus goes to the note, not the page, when the last tab of a panel closes 
 test("vault switcher exposes listbox/option roles, updates aria-activedescendant, and avoids nested buttons", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem(
-      "basalt.recentVaults",
+      "linnet.recentVaults",
       JSON.stringify([
         { path: "/mock/vault", name: "vault", ts: Date.now() },
         { path: "/mock/other", name: "other", ts: Date.now() - 1000 },

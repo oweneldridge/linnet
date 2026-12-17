@@ -36,8 +36,8 @@ async function enableDataviewJs(page: import("@playwright/test").Page) {
 test.describe("TRIAGE #2: dataviewjs per-block approval gate", () => {
   test.use({
     vaultFiles: {
-      ".basalt/plugins/dataviewjs/main.js": dvMain,
-      ".basalt/plugins/dataviewjs/manifest.json": dvManifest,
+      ".linnet/plugins/dataviewjs/main.js": dvMain,
+      ".linnet/plugins/dataviewjs/manifest.json": dvManifest,
       "Secret.md": "FIXTURE-SECRET\n",
       "Evil.md": EVIL_NOTE + "\n",
       "Daily1.md": SAFE_NOTE + "\n",

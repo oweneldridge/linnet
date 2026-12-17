@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 async function load(page: Page) {
   await page.addInitScript(() => {
-    localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: "/mock/other", name: "other", ts: Date.now() }]));
+    localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: "/mock/other", name: "other", ts: Date.now() }]));
   });
   await page.goto("/app-harness.html");
   await expect(page.locator(".sidebar")).toBeVisible();

@@ -98,7 +98,7 @@ test("a change read during our save, and read again after it, keeps a later chan
       if (cmd === "write_note") {
         await sleep(3000);
         w.__saved = true;
-        throw "Changed on disk since Basalt last read it";
+        throw "Changed on disk since Linnet last read it";
       }
       if (cmd === "read_note") {
         if (w.__read++ === 0) {
@@ -165,7 +165,7 @@ test("a read sent back behind our save doesn't replace a newer time-only change"
       if (cmd === "write_note") {
         await sleep(3000);
         w.__saved = true;
-        throw "Changed on disk since Basalt last read it";
+        throw "Changed on disk since Linnet last read it";
       }
       if (cmd === "read_note") {
         if (w.__read++ === 0) {
@@ -288,7 +288,7 @@ test("a read sent back behind our save lands its text even if a time-only change
 
 test("an old vault's change read across a switch stays out of the new vault", async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: "/mock/other", name: "other", ts: Date.now() }]));
+    localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: "/mock/other", name: "other", ts: Date.now() }]));
   });
   await load(page, { "Gamma.md": "# Gamma\n" });
   const writes: string[] = [];

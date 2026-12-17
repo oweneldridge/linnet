@@ -30,7 +30,7 @@ function run(argv) {
   if (views.length !== 1) return JSON.stringify({ error: `${views.length} Reading views on screen` });
   const runs = [];
   const walk = (el) => {
-    // The note's name above the text isn't the note, and Basalt has no such line.
+    // The note's name above the text isn't the note, and Linnet has no such line.
     if (classes(el).some((c) => c === "inline-title" || c === "metadata-container")) return;
     let role = "";
     try {

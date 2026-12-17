@@ -37,7 +37,7 @@ function newRun(opts, cases) {
 function writeReport(run, results) {
   writeFileSync(join(run, "report.json"), JSON.stringify(results, null, 2));
   const lines = [`# Parity ${results.mode}, ${results.at}`, ""];
-  if (results.mode === "check") lines.splice(1, 0, "", "In diffs, `-` is Obsidian's golden and `+` is Basalt.");
+  if (results.mode === "check") lines.splice(1, 0, "", "In diffs, `-` is Obsidian's golden and `+` is Linnet.");
   const count = (s) => results.cases.filter((r) => r.status === s).length;
   const partly = results.cases.filter((r) => r.partly).length;
   const summary = `${count("same")} same, ${count("differs")} differ, ${count("skipped")} skipped, ${count("stale")} stale, ${count("error")} errors, ${count("recorded")} recorded${partly ? `; ${partly} of those compared only in part` : ""}`;
@@ -48,7 +48,7 @@ function writeReport(run, results) {
       lines.push(`- ${d.path}: ${d.kind}`);
       if (d.kind === "content") lines.push("", "```diff", ...unified(d.want, d.got), "```", "");
     }
-    for (const d of r.observations ?? []) lines.push(`- observe ${d.name}: Obsidian ${JSON.stringify(d.want)}, Basalt ${JSON.stringify(d.got)}`);
+    for (const d of r.observations ?? []) lines.push(`- observe ${d.name}: Obsidian ${JSON.stringify(d.want)}, Linnet ${JSON.stringify(d.got)}`);
     lines.push("");
   }
   writeFileSync(join(run, "report.md"), lines.join("\n"));
@@ -133,32 +133,32 @@ async function check(opts) {
       continue;
     }
     goldens.set(c.id, g);
-    prepareVault(c, assertSafeVault(join(run, "basalt", c.id), { root: opts.runs }));
+    prepareVault(c, assertSafeVault(join(run, "linnet", c.id), { root: opts.runs }));
     plan.push(c.id);
   }
   writeFileSync(join(run, "plan.json"), JSON.stringify(plan));
   if (plan.length) {
-    if (opts.build && (sh("npx", ["vite", "build"]) || sh("cargo", ["build", "-q", "-p", "basalt-server"]))) throw new Error("build failed");
+    if (opts.build && (sh("npx", ["vite", "build"]) || sh("cargo", ["build", "-q", "-p", "linnet-server"]))) throw new Error("build failed");
     sh("npx", ["playwright", "test", "-c", "parity/harness/playwright.config.ts"], { PARITY_RUN: run });
   }
   for (const c of cases.filter((c) => goldens.has(c.id))) {
-    const outFile = join(run, "basalt-out", `${c.id}.json`);
+    const outFile = join(run, "linnet-out", `${c.id}.json`);
     if (!existsSync(outFile)) {
-      results.cases.push({ id: c.id, status: "error", reason: "Basalt's driver failed; see the Playwright output" });
+      results.cases.push({ id: c.id, status: "error", reason: "Linnet's driver failed; see the Playwright output" });
       continue;
     }
     const out = JSON.parse(readFileSync(outFile, "utf8"));
     if (out.skipped) {
-      results.cases.push({ id: c.id, status: "skipped", reason: `Basalt's driver: ${out.skipped}` });
+      results.cases.push({ id: c.id, status: "skipped", reason: `Linnet's driver: ${out.skipped}` });
       continue;
     }
     const g = goldens.get(c.id);
-    const files = compareTrees(g.vault, join(run, "basalt", c.id), c.compare);
+    const files = compareTrees(g.vault, join(run, "linnet", c.id), c.compare);
     const unread = out.unread ?? {};
     const reasons = Object.values(unread).join("; ");
     const onlyReads = c.steps.every((s) => ["observe", "wait"].includes(s.do));
     if (reasons && onlyReads && Object.keys(g.observations).every((n) => n in unread)) {
-      results.cases.push({ id: c.id, status: "skipped", reason: `Basalt's driver: ${reasons}` });
+      results.cases.push({ id: c.id, status: "skipped", reason: `Linnet's driver: ${reasons}` });
       continue;
     }
     const obs = compareObservations(g.observations, out.observations, c.compare.observations, unread);

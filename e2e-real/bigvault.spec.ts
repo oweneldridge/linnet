@@ -5,8 +5,8 @@ import { test, expect } from "@playwright/test";
 import { ROOT } from "./fixture";
 
 // Opt-in smoke test against a large vault COPY (never point this at a live
-// vault): BASALT_E2E_BIG_VAULT=/path/to/copy npm run test:e2e:real
-const BIG = process.env.BASALT_E2E_BIG_VAULT;
+// vault): LINNET_E2E_BIG_VAULT=/path/to/copy npm run test:e2e:real
+const BIG = process.env.LINNET_E2E_BIG_VAULT || process.env.BASALT_E2E_BIG_VAULT;
 
 function mtimes(dir: string, out = new Map<string, number>()) {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -17,15 +17,16 @@ function mtimes(dir: string, out = new Map<string, number>()) {
   return out;
 }
 
-test.skip(!BIG, "set BASALT_E2E_BIG_VAULT to a vault copy");
+test.skip(!BIG, "set LINNET_E2E_BIG_VAULT to a vault copy");
 test.setTimeout(180_000);
 
 test("a large vault opens, browses and stays untouched", async ({ page }) => {
   const before = mtimes(BIG!);
   const port = 8790 + Math.floor(Math.random() * 100);
-  const env: NodeJS.ProcessEnv = { ...process.env, BASALT_PORT: String(port), BASALT_HOST: "127.0.0.1", BASALT_WEB_DIR: join(ROOT, "dist") };
+  const env: NodeJS.ProcessEnv = { ...process.env, LINNET_PORT: String(port), LINNET_HOST: "127.0.0.1", LINNET_WEB_DIR: join(ROOT, "dist") };
+  delete env.LINNET_AUTH;
   delete env.BASALT_AUTH;
-  const proc = spawn(join(ROOT, "target/debug/basalt-server"), ["--vault", BIG!], { env, stdio: "ignore" });
+  const proc = spawn(join(ROOT, "target/debug/linnet-server"), ["--vault", BIG!], { env, stdio: "ignore" });
   try {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -50,7 +51,7 @@ test("a large vault opens, browses and stays untouched", async ({ page }) => {
     expect(errors, errors.join("\n")).toEqual([]);
     const after = mtimes(BIG!);
     const changed = [...after].filter(([p, m]) => before.has(p) && before.get(p) !== m).map(([p]) => p);
-    const removed = [...before.keys()].filter((p) => !after.has(p) && !p.includes(".basalt-tmp-"));
+    const removed = [...before.keys()].filter((p) => !after.has(p) && !p.includes(".linnet-tmp-") && !p.includes(".basalt-tmp-"));
     // A vault set to open its daily note may make today's, and nothing else.
     const d = new Date();
     const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}.md`;

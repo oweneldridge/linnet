@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 const applied = (page: import("@playwright/test").Page) =>
-  page.evaluate(() => [...document.querySelectorAll("style[data-basalt-snippet]")].map((s) => (s as HTMLElement).dataset.basaltSnippet).sort());
+  page.evaluate(() => [...document.querySelectorAll("style[data-linnet-snippet]")].map((s) => (s as HTMLElement).dataset.linnetSnippet).sort());
 
 test("Obsidian's snippets follow Obsidian's enabled list until switched here", async ({ page }) => {
   await page.goto("/app-harness.html");

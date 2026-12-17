@@ -321,7 +321,7 @@ test("arrow keys in a row carry what was in the group when they began, as a drag
   await expect.poll(xy).toEqual({ grp: [220, 0], c1: [420, 70], ghost: 440 });
 });
 
-test("a node Basalt can't show, inside a moved group, moves with it and keeps its fields", async ({ page }) => {
+test("a node Linnet can't show, inside a moved group, moves with it and keeps its fields", async ({ page }) => {
   const odd = { id: "p", type: "future-thing", x: 30, y: 150, width: 50, height: 50, shape: { kind: "star" }, z: 1 };
   await openCanvas(page, "Odd", [
     { id: "g", type: "group", label: "G", x: 0, y: 0, width: 400, height: 300 },

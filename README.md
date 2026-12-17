@@ -1,21 +1,21 @@
-# Basalt
+# Linnet
 
 **An open-source, local-first Markdown knowledge base that reads and writes the same vaults as Obsidian.**
 
-[![CI](https://github.com/oweneldridge/basalt/actions/workflows/ci.yml/badge.svg)](https://github.com/oweneldridge/basalt/actions/workflows/ci.yml)
+[![CI](https://github.com/oweneldridge/linnet/actions/workflows/ci.yml/badge.svg)](https://github.com/oweneldridge/linnet/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](./LICENSE)
 ![Platforms: macOS · Windows · Linux](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey.svg)
 
-Basalt reads and writes the *same plain-Markdown vault* you already use in Obsidian: a folder of `.md` files with `[[wikilinks]]`, YAML frontmatter, and an untouched `.obsidian/` config. You can run Basalt and Obsidian over the same vault and switch between them freely — your notes are just files.
+Linnet reads and writes the *same plain-Markdown vault* you already use in Obsidian: a folder of `.md` files with `[[wikilinks]]`, YAML frontmatter, and an untouched `.obsidian/` config. You can run Linnet and Obsidian over the same vault and switch between them freely — your notes are just files.
 
 > **Status:** broad core-app parity, alpha. Live Preview editing, backlinks + unlinked mentions, graph view, search, tabs/splits, Canvas + Bases, transclusion, math, Dataview-style queries, templates, and a plugin API — all over the same vault as Obsidian, live. See the [changelog](./CHANGELOG.md) and [roadmap](#roadmap).
 
 ## Why this exists
 
-Obsidian is excellent, free, and stores your data in open plain text. But it is **closed-source**, and any closed product can change its terms, get acquired, add telemetry, or decay — "[enshittification](https://en.wikipedia.org/wiki/Enshittification)." Basalt is an insurance policy against that day:
+Obsidian is excellent, free, and stores your data in open plain text. But it is **closed-source**, and any closed product can change its terms, get acquired, add telemetry, or decay — "[enshittification](https://en.wikipedia.org/wiki/Enshittification)." Linnet is an insurance policy against that day:
 
 - **AGPL-3.0 licensed.** Every fork and every hosted version must stay open source, forever. No one — not a future maintainer, not an acquirer — can take it proprietary. That legal guarantee *is* the point.
-- **Your vault is the source of truth.** Plain Markdown + YAML + open [JSON Canvas](https://jsoncanvas.org). Zero lock-in: if Basalt itself ever goes bad, you walk away with the same files.
+- **Your vault is the source of truth.** Plain Markdown + YAML + open [JSON Canvas](https://jsoncanvas.org). Zero lock-in: if Linnet itself ever goes bad, you walk away with the same files.
 - **Designed to be continued by someone else.** Small, documented, conventional stack (see [ARCHITECTURE.md](./ARCHITECTURE.md)). The real protection against abandonment is a codebase a stranger can pick up.
 
 ## What it is (and isn't)
@@ -33,7 +33,7 @@ Obsidian is excellent, free, and stores your data in open plain text. But it is 
 
 ## Install
 
-Download the installer for your platform from the [latest release](https://github.com/oweneldridge/basalt/releases/latest):
+Download the installer for your platform from the [latest release](https://github.com/oweneldridge/linnet/releases/latest):
 
 - **macOS** — `.dmg` (Apple Silicon or Intel).
 - **Windows** — `.msi` or `.exe` (NSIS) installer.
@@ -41,15 +41,15 @@ Download the installer for your platform from the [latest release](https://githu
 
 Builds are currently **unsigned**, so the OS may warn on first launch:
 
-- macOS: right-click the app → **Open** (once), or `xattr -dr com.apple.quarantine /Applications/Basalt.app`.
+- macOS: right-click the app → **Open** (once), or `xattr -dr com.apple.quarantine /Applications/Linnet.app`.
 - Windows: **More info → Run anyway** on the SmartScreen prompt.
 
 ## Web version
 
-The same app also runs in a browser, served by `basalt-server` from a vault on
+The same app also runs in a browser, served by `linnet-server` from a vault on
 your own machine or server. It uses the same engine as the desktop app, with
 HTTP Basic auth, and ships as a Docker image. It's meant for a private network
-such as a tailnet: see [basalt-server/DEPLOY.md](./basalt-server/DEPLOY.md).
+such as a tailnet: see [linnet-server/DEPLOY.md](./linnet-server/DEPLOY.md).
 
 ## Develop
 
@@ -61,7 +61,7 @@ npm run tauri dev      # launch the desktop app (first Rust build takes a few mi
 npm run typecheck      # tsc --noEmit
 npm test               # vitest unit tests
 npm run test:e2e       # end-to-end tests against a mock backend
-npm run test:e2e:real  # end-to-end tests against basalt-server and a temp vault
+npm run test:e2e:real  # end-to-end tests against linnet-server and a temp vault
 npm run build          # typecheck + build the frontend
 npm run tauri build    # produce a distributable bundle in src-tauri/target/release/bundle/
 ```
@@ -79,10 +79,10 @@ Review the draft release's installers and notes, then publish it. Signing is opt
 
 ## Roadmap
 
-Basalt is built in phases so each phase is independently useful — see [ROADMAP.md](./ROADMAP.md) for the full phase table and the [CHANGELOG](./CHANGELOG.md) for what's shipped. The Obsidian core-app parity backlog is complete; out of scope by design are Obsidian Sync/Publish, the mobile app, and running Obsidian's own community plugins.
+Linnet is built in phases so each phase is independently useful — see [ROADMAP.md](./ROADMAP.md) for the full phase table and the [CHANGELOG](./CHANGELOG.md) for what's shipped. The Obsidian core-app parity backlog is complete; out of scope by design are Obsidian Sync/Publish, the mobile app, and running Obsidian's own community plugins.
 
 ## License
 
 [AGPL-3.0-or-later](./LICENSE). Copyright © 2026 Owen Eldridge and contributors.
 
-"Obsidian" is a trademark of Dynalist Inc.; Basalt is an independent project and is not affiliated with or endorsed by Obsidian. "Vault-compatible with Obsidian" describes file-format compatibility only.
+"Obsidian" is a trademark of Dynalist Inc.; Linnet is an independent project and is not affiliated with or endorsed by Obsidian. "Vault-compatible with Obsidian" describes file-format compatibility only.

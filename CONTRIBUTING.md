@@ -1,6 +1,6 @@
-# Contributing to Basalt
+# Contributing to Linnet
 
-Basalt's resilience strategy is a codebase a stranger can pick up. Contributions that keep it **small, conventional, and well-documented** are worth more than clever ones. Please read [ARCHITECTURE.md](./ARCHITECTURE.md) first.
+Linnet's resilience strategy is a codebase a stranger can pick up. Contributions that keep it **small, conventional, and well-documented** are worth more than clever ones. Please read [ARCHITECTURE.md](./ARCHITECTURE.md) first.
 
 ## Ground rules
 
@@ -30,8 +30,8 @@ TypeScript runs in `strict` mode with `noUnusedLocals`/`noUnusedParameters`; `np
 
 ## The plugin stance
 
-Basalt will **not** chase compatibility with Obsidian's private plugin runtime — that's an unwinnable maintenance war (see [ARCHITECTURE.md → The plugin question](./ARCHITECTURE.md#the-plugin-question)). We build our own small, stable, documented TypeScript plugin API instead. PRs toward Obsidian-plugin emulation will be declined; PRs toward the first-party API are very welcome.
+Linnet will **not** chase compatibility with Obsidian's private plugin runtime — that's an unwinnable maintenance war (see [ARCHITECTURE.md → The plugin question](./ARCHITECTURE.md#the-plugin-question)). We build our own small, stable, documented TypeScript plugin API instead. PRs toward Obsidian-plugin emulation will be declined; PRs toward the first-party API are very welcome.
 
 ## Licensing of contributions
 
-Basalt is **AGPL-3.0-or-later**. By contributing you agree your contribution is licensed under the same terms (inbound = outbound). This is deliberate: it's what guarantees Basalt — and every future fork — stays open source.
+Linnet is **AGPL-3.0-or-later**. By contributing you agree your contribution is licensed under the same terms (inbound = outbound). This is deliberate: it's what guarantees Linnet — and every future fork — stays open source.

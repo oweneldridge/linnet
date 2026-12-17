@@ -81,10 +81,10 @@ test.describe("the web app's security headers", () => {
 test.describe("hash-checked plugin module serving", () => {
   test.use({
     vaultFiles: {
-      ".basalt/plugins/pomodoro/main.js": pomodoroMain,
-      ".basalt/plugins/pomodoro/manifest.json": pomodoroManifest,
+      ".linnet/plugins/pomodoro/main.js": pomodoroMain,
+      ".linnet/plugins/pomodoro/manifest.json": pomodoroManifest,
       "SymlinkTarget.js": pomodoroMain,
-      ".basalt/plugins/sym/manifest.json": JSON.stringify({ id: "sym", name: "Sym", version: "1.0.0" }),
+      ".linnet/plugins/sym/manifest.json": JSON.stringify({ id: "sym", name: "Sym", version: "1.0.0" }),
     },
   });
 
@@ -179,7 +179,7 @@ test.describe("hash-checked plugin module serving", () => {
     await expect.poll(async () => (await fetch(vault.url + modulePath)).status).toBe(404);
 
     // A symlinked main.js is refused (404) even if approved with the exact hash.
-    symlinkSync(vault.path("SymlinkTarget.js"), vault.path(".basalt/plugins/sym/main.js"));
+    symlinkSync(vault.path("SymlinkTarget.js"), vault.path(".linnet/plugins/sym/main.js"));
     const approveRes = await fetch(`${vault.url}/api/invoke`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -187,5 +187,42 @@ test.describe("hash-checked plugin module serving", () => {
     });
     expect(approveRes.status).toBe(200);
     expect((await fetch(`${vault.url}/api/plugin/sym/${pomodoroHash}.js`)).status).toBe(404);
+  });
+});
+
+test.describe("legacy .basalt plugin compatibility", () => {
+  const legacyMain = [
+    'const { Plugin } = require("basalt");',
+    "module.exports = class extends Plugin {",
+    "  onload() {",
+    '    const item = this.addStatusBarItem();',
+    '    item.textContent = "LEGACY-COMPAT";',
+    "  }",
+    "};",
+  ].join("\n");
+  const legacyHash = createHash("sha256").update(legacyMain, "utf8").digest("hex");
+
+  test.use({
+    vaultFiles: {
+      ".basalt/plugins/legacy-plug/main.js": legacyMain,
+      ".basalt/plugins/legacy-plug/manifest.json": JSON.stringify({
+        id: "legacy-plug",
+        name: "Legacy Compat",
+        version: "1.0.0",
+        author: "Linnet",
+      }),
+    },
+  });
+
+  test("discovers, approves, serves, and runs a .basalt/plugins plugin calling require('basalt')", async ({ page, vault }) => {
+    await openApp(page, vault);
+    await page.keyboard.press("ControlOrMeta+p");
+    await page.locator(".palette-input").first().fill("Open settings");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".settings")).toBeVisible();
+    const moduleReq = page.waitForResponse((r) => r.url().includes(`/api/plugin/legacy-plug/${legacyHash}.js`) && r.status() === 200);
+    await page.locator(".plugin-row", { hasText: "Legacy Compat" }).locator('input[type="checkbox"]').check();
+    await moduleReq;
+    await expect(page.locator(".status-bar .plugin-status-item")).toContainText("LEGACY-COMPAT");
   });
 });

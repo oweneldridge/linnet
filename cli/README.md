@@ -1,6 +1,6 @@
-# basalt CLI
+# linnet CLI
 
-Command-line access to a Basalt/Obsidian vault. It reads and writes the vault's
+Command-line access to a Linnet/Obsidian vault. It reads and writes the vault's
 Markdown files directly — **no running app required** — so it works headless
 (e.g. in scripts, editors, and automation).
 
@@ -9,9 +9,9 @@ Markdown files directly — **no running app required** — so it works headless
 The CLI is a dependency-free Node script (Node 18+). From a clone:
 
 ```sh
-npm link            # exposes `basalt` on your PATH (uses the "bin" entry)
+npm link            # exposes `linnet` on your PATH (uses the "bin" entry)
 # or run it directly:
-node cli/basalt.mjs --help
+node cli/linnet.mjs --help
 ```
 
 ## Vault resolution
@@ -19,19 +19,19 @@ node cli/basalt.mjs --help
 Each command needs a vault. It's found, in order:
 
 1. `--vault <path>`
-2. `$BASALT_VAULT`
-3. walking up from the current directory for a `.obsidian` or `.basalt` folder
+2. `$LINNET_VAULT` (or legacy `$BASALT_VAULT`)
+3. walking up from the current directory for a `.obsidian`, `.linnet`, or `.basalt` folder
 
 ## Commands
 
 ```sh
-basalt ls [--json]                 # list every note (relative paths)
-basalt cat <note>                  # print a note (resolve by path, basename, or substring)
-basalt path <note>                 # print a note's absolute path
-basalt search <query> [--regex] [--limit N] [--json]
-basalt new <title> [--folder F] [--content STR] [--force] [--open]
-basalt open <note>                 # hand a basalt:// URI to the OS opener
-basalt info [--json]               # vault path + note count
+linnet ls [--json]                 # list every note (relative paths)
+linnet cat <note>                  # print a note (resolve by path, basename, or substring)
+linnet path <note>                 # print a note's absolute path
+linnet search <query> [--regex] [--limit N] [--json]
+linnet new <title> [--folder F] [--content STR] [--force] [--open]
+linnet open <note>                 # hand a linnet:// URI to the OS opener
+linnet info [--json]               # vault path + note count
 ```
 
 ### Notes
@@ -40,17 +40,18 @@ basalt info [--json]               # vault path + note count
   as a case-insensitive `RegExp`; otherwise it's a case-insensitive substring.
 - `new` refuses to overwrite an existing note unless `--force`, sanitizes
   filesystem-hostile characters, and rejects path traversal (`..`).
-- `open` emits `basalt://open?vault=…&note=…` to the OS. Basalt registers the
-  `basalt://` scheme, so a running app focuses and navigates to the note (and if
-  it isn't running, launching it opens the link). Requires the bundled app —
-  custom-scheme registration doesn't apply to `tauri dev`.
+- `open` emits `linnet://open?vault=…&note=…` to the OS. Linnet registers the
+  `linnet://` scheme (and legacy `basalt://`), so a running app focuses and
+  navigates to the note (and if it isn't running, launching it opens the link).
+  Requires the bundled app — custom-scheme registration doesn't apply to
+  `tauri dev`.
 
 ## Examples
 
 ```sh
-export BASALT_VAULT=~/vaults/notes
-basalt search "TODO" --limit 50
-basalt cat 2026-07-12                     # today's daily note
-basalt new "Meeting notes" --folder Journal --open
-basalt ls --json | jq length
+export LINNET_VAULT=~/vaults/notes
+linnet search "TODO" --limit 50
+linnet cat 2026-07-12                     # today's daily note
+linnet new "Meeting notes" --folder Journal --open
+linnet ls --json | jq length
 ```

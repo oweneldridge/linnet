@@ -159,7 +159,7 @@ test("trees compare by name and bytes, leaving app state out", () => {
   const a = tmp();
   const b = tmp();
   put(a, { "A.md": "same", "B.md": "one", "Gone.md": "x", ".obsidian/app.json": "{}", ".trash/T.md": "t" });
-  put(b, { "A.md": "same", "B.md": "two", "New.md": "y", ".obsidian/app.json": '{"x":1}', ".basalt/s.json": "{}" });
+  put(b, { "A.md": "same", "B.md": "two", "New.md": "y", ".obsidian/app.json": '{"x":1}', ".linnet/s.json": "{}", ".basalt/legacy.json": "{}" });
   const r = compareTrees(a, b, cmp());
   assert.equal(r.same, false);
   assert.deepEqual(r.diffs.map((d) => [d.path, d.kind]), [["B.md", "content"], ["Gone.md", "missing"], ["New.md", "extra"]]);

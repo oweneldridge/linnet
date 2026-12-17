@@ -138,7 +138,7 @@ test.describe("a note changed twice outside the app", () => {
   });
 });
 
-// Basalt's own writes give a note its new stats at once, as a save does.
+// Linnet's own writes give a note its new stats at once, as a save does.
 const RECENT = "views:\n  - type: list\n    name: Recent\n    filters: 'file.mtime.year > 2024'\n";
 // Any rescan would bring the stats from disk; keep it out of the way.
 async function noRescan(page: import("@playwright/test").Page) {
@@ -151,7 +151,7 @@ async function noRescan(page: import("@playwright/test").Page) {
   return state;
 }
 
-test.describe("a note Basalt rewrites", () => {
+test.describe("a note Linnet rewrites", () => {
   test.use({ vaultFiles: { "Recent.base": RECENT, "Target.md": "# Target\n", "Src.md": "see Target here\n", "Old.md": "# Old\n", "Linker.md": "see [[Old]]\n" } });
 
   test("has its new time once a mention in it is linked", async ({ page, vault }) => {

@@ -8,7 +8,7 @@ import { test, expect, openApp, openNote, ROOT } from "./fixture";
 
 // A second vault on its own server, for a switch the test can hold.
 async function otherVault(files: Record<string, string>) {
-  const dir = mkdtempSync(join(tmpdir(), "basalt-e2e-other-"));
+  const dir = mkdtempSync(join(tmpdir(), "linnet-e2e-other-"));
   for (const [rel, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     writeFileSync(join(dir, rel), content);
@@ -22,10 +22,12 @@ async function otherVault(files: Record<string, string>) {
     });
   });
   const url = `http://127.0.0.1:${port}`;
-  const env: NodeJS.ProcessEnv = { ...process.env, BASALT_PORT: String(port), BASALT_HOST: "127.0.0.1", BASALT_WEB_DIR: join(ROOT, "dist") };
+  const env: NodeJS.ProcessEnv = { ...process.env, LINNET_PORT: String(port), LINNET_HOST: "127.0.0.1", LINNET_WEB_DIR: join(ROOT, "dist") };
+  delete env.LINNET_AUTH;
+  delete env.LINNET_VAULT;
   delete env.BASALT_AUTH;
   delete env.BASALT_VAULT;
-  const proc = spawn(join(ROOT, "target/debug/basalt-server"), ["--vault", dir], { env, stdio: "ignore" });
+  const proc = spawn(join(ROOT, "target/debug/linnet-server"), ["--vault", dir], { env, stdio: "ignore" });
   let root = "";
   for (let i = 0; i < 100 && !root; i++) {
     root = await fetch(`${url}/api/vault-root`).then(async (r) => (r.ok ? ((await r.json()) as { root: string }).root : "")).catch(() => "");
@@ -43,7 +45,7 @@ async function otherVault(files: Record<string, string>) {
   };
 }
 
-const BAD = "/nonexistent/basalt-e2e-vault-B";
+const BAD = "/nonexistent/linnet-e2e-vault-B";
 
 // Models the desktop core: its commands run one at a time, and opening the
 // other vault takes `delay`; after it, every command goes to that vault.
@@ -68,7 +70,7 @@ async function holdSwitch(
   await page.addInitScript(
     ([r, b]) =>
       localStorage.setItem(
-        "basalt.recentVaults",
+        "linnet.recentVaults",
         JSON.stringify([
           { path: r, name: "A", ts: Date.now() },
           { path: b, name: "B", ts: Date.now() - 1000 },
@@ -239,7 +241,7 @@ test.describe("hotkeys during a slow switch", () => {
       test.setTimeout(90000);
       const a = await otherVault({ "Welcome A.md": "a\n" });
       try {
-        await page.addInitScript((b) => localStorage.setItem("basalt-hotkeys", JSON.stringify(b)), bindings);
+        await page.addInitScript((b) => localStorage.setItem("linnet-hotkeys", JSON.stringify(b)), bindings);
         const sent = await holdSwitch(page, vault.url, a, 3000);
         await openApp(page, vault);
         await page.waitForTimeout(800);
@@ -324,9 +326,9 @@ test.describe("the ribbon during a slow switch", () => {
 });
 
 const dailyNow = {
-  ".basalt/plugins/daily-now/main.js":
-    'const { Plugin } = require("basalt"); module.exports = class extends Plugin { onload() { globalThis.__daily = () => this.app.dailyNotes.open(new Date()); } };',
-  ".basalt/plugins/daily-now/manifest.json": JSON.stringify({ id: "daily-now", name: "Daily Now", version: "0.0.1" }),
+  ".linnet/plugins/daily-now/main.js":
+    'const { Plugin } = require("linnet"); module.exports = class extends Plugin { onload() { globalThis.__daily = () => this.app.dailyNotes.open(new Date()); } };',
+  ".linnet/plugins/daily-now/manifest.json": JSON.stringify({ id: "daily-now", name: "Daily Now", version: "0.0.1" }),
 };
 
 async function enablePlugin(page: Page, name: string, ready: string) {
@@ -370,12 +372,12 @@ test.describe("the new vault's plugin asking for a daily note as it loads, durin
     const a = await otherVault({
       "Welcome A.md": "a\n",
       ".obsidian/daily-notes.json": JSON.stringify({ folder: "ADaily" }),
-      ".basalt/plugins/daily-load/main.js":
-        'const { Plugin } = require("basalt"); module.exports = class extends Plugin { onload() { if (globalThis.__asked) return; globalThis.__asked = 1; this.app.dailyNotes.open(new Date()).then(() => (globalThis.__made = 1)); } };',
-      ".basalt/plugins/daily-load/manifest.json": JSON.stringify({ id: "daily-load", name: "Daily Load", version: "0.0.1" }),
+      ".linnet/plugins/daily-load/main.js":
+        'const { Plugin } = require("linnet"); module.exports = class extends Plugin { onload() { if (globalThis.__asked) return; globalThis.__asked = 1; this.app.dailyNotes.open(new Date()).then(() => (globalThis.__made = 1)); } };',
+      ".linnet/plugins/daily-load/manifest.json": JSON.stringify({ id: "daily-load", name: "Daily Load", version: "0.0.1" }),
     });
     try {
-      await page.addInitScript((r) => localStorage.setItem(`basalt.plugins.enabled.${r}`, JSON.stringify(["daily-load"])), a.root);
+      await page.addInitScript((r) => localStorage.setItem(`linnet.plugins.enabled.${r}`, JSON.stringify(["daily-load"])), a.root);
       const sent = await holdSwitch(page, vault.url, a, 1000, { read_vault: 3000 });
       await openApp(page, vault);
       await switchTo(page, a.root);
@@ -393,9 +395,9 @@ test.describe("the new vault's plugin asking for a daily note as it loads, durin
 });
 
 const maker = {
-  ".basalt/plugins/maker/main.js":
-    'const { Plugin } = require("basalt"); module.exports = class extends Plugin { onload() { globalThis.__make = () => this.app.vault.create("Plugin Made.md", "p"); globalThis.__folder = () => this.app.vault.createFolder("PluginFolder"); } async onunload() { await this.saveData({ from: "X" }); } };',
-  ".basalt/plugins/maker/manifest.json": JSON.stringify({ id: "maker", name: "Maker", version: "0.0.1" }),
+  ".linnet/plugins/maker/main.js":
+    'const { Plugin } = require("linnet"); module.exports = class extends Plugin { onload() { globalThis.__make = () => this.app.vault.create("Plugin Made.md", "p"); globalThis.__folder = () => this.app.vault.createFolder("PluginFolder"); } async onunload() { await this.saveData({ from: "X" }); } };',
+  ".linnet/plugins/maker/manifest.json": JSON.stringify({ id: "maker", name: "Maker", version: "0.0.1" }),
 };
 
 test.describe("the old vault's plugin during a switch", () => {
@@ -428,7 +430,7 @@ test.describe("the old vault's plugin during a switch", () => {
 
   test("saves what it saves as it stops to its own vault", async ({ page, vault }) => {
     test.setTimeout(90000);
-    const a = await otherVault({ "Welcome A.md": "a\n", ...maker, ".basalt/plugins/maker/data.json": '{"from":"A"}' });
+    const a = await otherVault({ "Welcome A.md": "a\n", ...maker, ".linnet/plugins/maker/data.json": '{"from":"A"}' });
     try {
       const sent = await holdSwitch(page, vault.url, a, 0);
       await openApp(page, vault);
@@ -436,9 +438,9 @@ test.describe("the old vault's plugin during a switch", () => {
       await switchTo(page, a.root);
       await expect(page.locator(".tree-row.file", { hasText: "Welcome A" })).toBeVisible({ timeout: 20000 });
       await page.waitForTimeout(1000);
-      expect(JSON.parse(vault.read(".basalt/plugins/maker/data.json"))).toEqual({ from: "X" });
+      expect(JSON.parse(vault.read(".linnet/plugins/maker/data.json"))).toEqual({ from: "X" });
       const { readFileSync } = await import("node:fs");
-      expect(JSON.parse(readFileSync(join(a.root, ".basalt/plugins/maker/data.json"), "utf8"))).toEqual({ from: "A" });
+      expect(JSON.parse(readFileSync(join(a.root, ".linnet/plugins/maker/data.json"), "utf8"))).toEqual({ from: "A" });
       expect(sent.filter((x) => x.startsWith("write_plugin_data"))).toEqual(["write_plugin_data@old"]);
     } finally {
       await a.stop();
@@ -447,9 +449,9 @@ test.describe("the old vault's plugin during a switch", () => {
 });
 
 const keyer = {
-  ".basalt/plugins/keyer/main.js":
-    'const { Plugin } = require("basalt"); module.exports = class extends Plugin { onload() { globalThis.__keyer = []; this.registerDomEvent(document, "keydown", (e) => { globalThis.__keyer.push("down:" + e.key); if (e.key === "F2") this.app.vault.create("F2 Made.md", "x"); }); this.registerDomEvent(window, "keyup", (e) => { globalThis.__keyer.push("up:" + e.key); if (e.key === "F4") this.app.vault.create("F4 Made.md", "x"); }); } };',
-  ".basalt/plugins/keyer/manifest.json": JSON.stringify({ id: "keyer", name: "Keyer", version: "0.0.1" }),
+  ".linnet/plugins/keyer/main.js":
+    'const { Plugin } = require("linnet"); module.exports = class extends Plugin { onload() { globalThis.__keyer = []; this.registerDomEvent(document, "keydown", (e) => { globalThis.__keyer.push("down:" + e.key); if (e.key === "F2") this.app.vault.create("F2 Made.md", "x"); }); this.registerDomEvent(window, "keyup", (e) => { globalThis.__keyer.push("up:" + e.key); if (e.key === "F4") this.app.vault.create("F4 Made.md", "x"); }); } };',
+  ".linnet/plugins/keyer/manifest.json": JSON.stringify({ id: "keyer", name: "Keyer", version: "0.0.1" }),
 };
 
 test.describe("the old vault's plugin's own key listeners during a slow switch", () => {
@@ -582,8 +584,8 @@ test.describe("typing just before a switch", () => {
 });
 
 const slowBye = {
-  ".basalt/plugins/slow/main.js": [
-    'const { Plugin } = require("basalt");',
+  ".linnet/plugins/slow/main.js": [
+    'const { Plugin } = require("linnet");',
     "module.exports = class extends Plugin {",
     "  onload() {",
     "    globalThis.__slowLoaded = 1;",
@@ -593,10 +595,10 @@ const slowBye = {
     "  async onunload() { this.unloading = true; await new Promise((r) => setTimeout(r, 2500)); }",
     "};",
   ].join("\n"),
-  ".basalt/plugins/slow/manifest.json": JSON.stringify({ id: "slow", name: "Slow Plugin", version: "0.0.1" }),
-  ".basalt/plugins/dn/main.js":
-    'const { Plugin } = require("basalt"); module.exports = class extends Plugin { onload() { globalThis.__dnLoaded = 1; } async onunload() { this.app.dailyNotes.open(new Date()).catch(() => {}); } };',
-  ".basalt/plugins/dn/manifest.json": JSON.stringify({ id: "dn", name: "DN Plugin", version: "0.0.1" }),
+  ".linnet/plugins/slow/manifest.json": JSON.stringify({ id: "slow", name: "Slow Plugin", version: "0.0.1" }),
+  ".linnet/plugins/dn/main.js":
+    'const { Plugin } = require("linnet"); module.exports = class extends Plugin { onload() { globalThis.__dnLoaded = 1; } async onunload() { this.app.dailyNotes.open(new Date()).catch(() => {}); } };',
+  ".linnet/plugins/dn/manifest.json": JSON.stringify({ id: "dn", name: "DN Plugin", version: "0.0.1" }),
 };
 
 test.describe("a plugin stopping as a switch starts", () => {
@@ -832,9 +834,9 @@ test.describe("a folder move a switch gives up on", () => {
 });
 
 const hearer = {
-  ".basalt/plugins/hearer/main.js":
-    'const { Plugin } = require("basalt"); module.exports = class extends Plugin { onload() { globalThis.__heard = []; this.registerEvent(this.app.vault.on("rename", (f, old) => globalThis.__heard.push(old + ">" + f.path))); this.registerEvent(this.app.vault.on("create", (f) => globalThis.__heard.push("+" + f.path))); } };',
-  ".basalt/plugins/hearer/manifest.json": JSON.stringify({ id: "hearer", name: "Hearer", version: "0.0.1" }),
+  ".linnet/plugins/hearer/main.js":
+    'const { Plugin } = require("linnet"); module.exports = class extends Plugin { onload() { globalThis.__heard = []; this.registerEvent(this.app.vault.on("rename", (f, old) => globalThis.__heard.push(old + ">" + f.path))); this.registerEvent(this.app.vault.on("create", (f) => globalThis.__heard.push("+" + f.path))); } };',
+  ".linnet/plugins/hearer/manifest.json": JSON.stringify({ id: "hearer", name: "Hearer", version: "0.0.1" }),
 };
 
 for (const [what, cmd, row, to] of [
@@ -849,7 +851,7 @@ for (const [what, cmd, row, to] of [
       const a = await otherVault({ "Welcome A.md": "a\n", "Solo.md": "theirs\n", "Hub.md": "see [[Solo]]\n", ...hearer });
       try {
         const sent = await holdSwitch(page, vault.url, a, 0);
-        await page.addInitScript((r) => localStorage.setItem(`basalt.plugins.enabled.${r}`, JSON.stringify(["hearer"])), a.root);
+        await page.addInitScript((r) => localStorage.setItem(`linnet.plugins.enabled.${r}`, JSON.stringify(["hearer"])), a.root);
         // Done in the old vault at once; its answer is slow to come back.
         await page.route("**/api/invoke", async (route) => {
           const body = JSON.parse(route.request().postData() ?? "{}");
@@ -1108,7 +1110,7 @@ for (const [what, cmd, act, shown] of [
       const a = await otherVault({ "Welcome A.md": "a\n", "Shared/Plan.md": "plan\n", ...hearer });
       try {
         await holdSwitch(page, vault.url, a, 0);
-        await page.addInitScript((r) => localStorage.setItem(`basalt.plugins.enabled.${r}`, JSON.stringify(["hearer"])), a.root);
+        await page.addInitScript((r) => localStorage.setItem(`linnet.plugins.enabled.${r}`, JSON.stringify(["hearer"])), a.root);
         page.on("dialog", (d) => void d.accept());
         let sent = false;
         // Done in the old vault at once; its answer is slow to come back.
@@ -1280,7 +1282,7 @@ test.describe("superseded vault switch during slow loadVault", () => {
       await page.addInitScript(
         ([rb, rc]) =>
           localStorage.setItem(
-            "basalt.recentVaults",
+            "linnet.recentVaults",
             JSON.stringify([
               { path: rb, name: "VaultB", ts: Date.now() },
               { path: rc, name: "VaultC", ts: Date.now() - 1000 },

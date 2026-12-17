@@ -16,8 +16,8 @@ async function slowSwitch(page: Page, ms = 4000) {
 
 async function load(page: Page, hotkeys: Record<string, string> = {}) {
   await page.addInitScript((h) => {
-    localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: "/mock/other", name: "other", ts: Date.now() }]));
-    localStorage.setItem("basalt-hotkeys", JSON.stringify(h));
+    localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: "/mock/other", name: "other", ts: Date.now() }]));
+    localStorage.setItem("linnet-hotkeys", JSON.stringify(h));
   }, hotkeys);
   await page.goto("/app-harness.html");
   await expect(page.locator(".sidebar")).toBeVisible();
@@ -70,7 +70,7 @@ async function pickVault(page: Page, root: string) {
 }
 
 test("a switch stops the old vault's plugins at once; the new one's wait until it's open", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("basalt.plugins.enabled./mock/other", JSON.stringify(["demo"])));
+  await page.addInitScript(() => localStorage.setItem("linnet.plugins.enabled./mock/other", JSON.stringify(["demo"])));
   await load(page);
   await page.keyboard.press("ControlOrMeta+p");
   await page.locator(".palette-input").first().fill("Open settings");
@@ -414,7 +414,7 @@ test("a link that starts a switch closes the quick switcher, which makes nothing
   await page.keyboard.press("ControlOrMeta+o");
   await expect(page.locator(".palette-input").first()).toBeFocused();
   await page.locator(".palette-input").first().fill("Made During Switch");
-  await page.evaluate(() => (window as unknown as { __mockEmit: (n: string, p: unknown) => void }).__mockEmit("deep-link-open", "basalt://open?vault=/mock/other"));
+  await page.evaluate(() => (window as unknown as { __mockEmit: (n: string, p: unknown) => void }).__mockEmit("deep-link-open", "linnet://open?vault=/mock/other"));
   await expect(page.locator("main.main")).toHaveAttribute("inert", "");
   await expect(page.locator(".palette-input")).toHaveCount(0);
   await expect(page.locator(".switch-status")).toBeFocused();
@@ -428,7 +428,7 @@ test("a link to the vault that's going opens its note once that vault is open ag
   await slowSwitch(page, 2500);
   const tabs = () => page.locator(".pane:not(.dock) .tab").allTextContents();
   const before = await tabs();
-  await page.evaluate(() => (window as unknown as { __mockEmit: (n: string, p: unknown) => void }).__mockEmit("deep-link-open", "basalt://open?vault=/mock/vault&note=Ideas.md"));
+  await page.evaluate(() => (window as unknown as { __mockEmit: (n: string, p: unknown) => void }).__mockEmit("deep-link-open", "linnet://open?vault=/mock/vault&note=Ideas.md"));
   await page.waitForTimeout(300);
   expect(await tabs()).toEqual(before);
   await opened(page);
@@ -542,7 +542,7 @@ for (const [late, canvas] of [
 test("a switch says what it's opening while an earlier one loads and a later one fails", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem(
-      "basalt.recentVaults",
+      "linnet.recentVaults",
       JSON.stringify([
         { path: "/mock/other", name: "other", ts: Date.now() },
         { path: "/mock/bad", name: "bad", ts: Date.now() - 1 },
@@ -575,14 +575,14 @@ test("a switch says what it's opening while an earlier one loads and a later one
 
 // A plugin of "other" asks to make a note as it loads, while the switch is still under way.
 async function makerAsksAsOtherOpens(page: Page) {
-  await page.addInitScript(() => localStorage.setItem("basalt.plugins.enabled./mock/other", JSON.stringify(["maker"])));
+  await page.addInitScript(() => localStorage.setItem("linnet.plugins.enabled./mock/other", JSON.stringify(["maker"])));
   await load(page);
   await otherOpens(page, 300, 2000);
   await page.evaluate(() => {
     const w = window as unknown as { __mockHook: (cmd: string, a: Record<string, unknown>) => unknown };
     const next = w.__mockHook;
     const code =
-      'const { Plugin } = require("basalt"); module.exports = class extends Plugin { onload() { if (globalThis.__made) return; globalThis.__made = 1; this.app.vault.create("Made On Load.md", "x"); } };';
+      'const { Plugin } = require("linnet"); module.exports = class extends Plugin { onload() { if (globalThis.__made) return; globalThis.__made = 1; this.app.vault.create("Made On Load.md", "x"); } };';
     w.__mockHook = (cmd, a) => {
       if (cmd === "list_plugins") return { result: [{ id: "maker", name: "Maker", version: "1", description: "", author: "", minAppVersion: "", data: null, code }] };
       if (cmd === "create_note") {
@@ -609,7 +609,7 @@ test("a plugin's change made as its vault opens waits for that, even through a s
 test("a plugin's change made as its vault opens is dropped if a second switch leaves that vault", async ({ page }) => {
   await makerAsksAsOtherOpens(page);
   await page.evaluate(() =>
-    localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: "/mock/other", name: "other", ts: Date.now() }, { path: "/mock/vault", name: "vault", ts: Date.now() - 1 }])),
+    localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: "/mock/other", name: "other", ts: Date.now() }, { path: "/mock/vault", name: "vault", ts: Date.now() - 1 }])),
   );
   await pickVault(page, "/mock/vault");
   await opened(page);
@@ -622,7 +622,7 @@ test("a startup daily note waits for the vault it's for, and isn't made in the n
   test.setTimeout(60000);
   await page.addInitScript(() => {
     localStorage.setItem(
-      "basalt.recentVaults",
+      "linnet.recentVaults",
       JSON.stringify([
         { path: "/mock/b", name: "b", ts: Date.now() },
         { path: "/mock/c", name: "c", ts: Date.now() - 1 },
@@ -752,7 +752,7 @@ test("focus on a ribbon button stays there when a link starts a switch", async (
     w.__mockHook = (cmd) => (cmd === "open_vault" ? new Promise((r) => setTimeout(r, 3000)) : undefined);
   });
   await page.getByRole("button", { name: /Toggle sidebar/ }).focus();
-  await page.evaluate(() => (window as unknown as { __mockEmit: (n: string, p: unknown) => void }).__mockEmit("deep-link-open", "basalt://open?vault=/mock/other"));
+  await page.evaluate(() => (window as unknown as { __mockEmit: (n: string, p: unknown) => void }).__mockEmit("deep-link-open", "linnet://open?vault=/mock/other"));
   await expect(page.locator(".switch-status")).toHaveText("Opening other…");
   await expect(page.getByRole("button", { name: /Toggle sidebar/ })).toBeFocused();
 });
@@ -764,8 +764,8 @@ test("a palette being typed in keeps focus when a link starts a second switch", 
   const input = page.locator(".palette-input").first();
   await expect(input).toBeFocused();
   await page.evaluate(() => {
-    localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: "/mock/third", name: "third", ts: Date.now() }]));
-    (window as unknown as { __mockEmit: (n: string, p: unknown) => void }).__mockEmit("deep-link-open", "basalt://open?vault=/mock/third");
+    localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: "/mock/third", name: "third", ts: Date.now() }]));
+    (window as unknown as { __mockEmit: (n: string, p: unknown) => void }).__mockEmit("deep-link-open", "linnet://open?vault=/mock/third");
   });
   await expect(page.locator(".switch-status")).toHaveText("Opening third…");
   await expect(input).toBeFocused();
@@ -825,8 +825,8 @@ for (const [how, answer] of [
 
 test("a load of plugins under way stops at a switch", async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.setItem("basalt.plugins.enabled./mock/vault", JSON.stringify(["slow", "second"]));
-    const plugin = (id: string, onload: string) => ({ id, name: id, version: "1", description: "", author: "", minAppVersion: "", data: null, code: `const { Plugin } = require("basalt"); module.exports = class extends Plugin { ${onload} };` });
+    localStorage.setItem("linnet.plugins.enabled./mock/vault", JSON.stringify(["slow", "second"]));
+    const plugin = (id: string, onload: string) => ({ id, name: id, version: "1", description: "", author: "", minAppVersion: "", data: null, code: `const { Plugin } = require("linnet"); module.exports = class extends Plugin { ${onload} };` });
     (window as unknown as { __mockHook: (cmd: string) => unknown }).__mockHook = (cmd) =>
       cmd === "list_plugins"
         ? { result: [plugin("slow", "async onload() { globalThis.__slow = 1; await new Promise((r) => setTimeout(r, 1500)); }"), plugin("second", "onload() { globalThis.__second = 1; }")] }
@@ -894,7 +894,7 @@ for (const [canvas, first] of [
   test(`a ${canvas ? "canvas " : ""}retry save begun while a switch fails clears Saving when it answers${first ? " first" : ""}`, async ({ page }) => {
     test.setTimeout(60000);
     await page.addInitScript(() => {
-      localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: "/mock/bad", name: "bad", ts: Date.now() }]));
+      localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: "/mock/bad", name: "bad", ts: Date.now() }]));
     });
     await page.goto("/app-harness.html");
     await expect(page.locator(".sidebar")).toBeVisible();
@@ -1041,7 +1041,7 @@ test("a folder move queued behind a slow note rename moves nothing once the swit
 
 async function loadWithBad(page: Page) {
   await page.addInitScript(() => {
-    localStorage.setItem("basalt.recentVaults", JSON.stringify(["other", "bad"].map((n, i) => ({ path: `/mock/${n}`, name: n, ts: Date.now() - i }))));
+    localStorage.setItem("linnet.recentVaults", JSON.stringify(["other", "bad"].map((n, i) => ({ path: `/mock/${n}`, name: n, ts: Date.now() - i }))));
   });
   await page.goto("/app-harness.html");
   await expect(page.locator(".sidebar")).toBeVisible();
@@ -1149,7 +1149,7 @@ test("Link all goes on through a switch that fails after it stopped waiting", as
   test.setTimeout(60000);
   await page.addInitScript(() => {
     (window as unknown as { __mockExtraFiles: Record<string, string> }).__mockExtraFiles = { "Src.md": "Ideas here\n" };
-    localStorage.setItem("basalt.recentVaults", JSON.stringify([{ path: "/mock/bad", name: "bad", ts: Date.now() }]));
+    localStorage.setItem("linnet.recentVaults", JSON.stringify([{ path: "/mock/bad", name: "bad", ts: Date.now() }]));
   });
   await page.goto("/app-harness.html");
   await expect(page.locator(".sidebar")).toBeVisible();

@@ -1,48 +1,33 @@
 # Where the name lives
 
-Basalt will be renamed (the name clashes with erikjuhani/basalt, an Obsidian
-TUI that also installs a `basalt` command through Homebrew). The new name isn't
-chosen yet. This lists every place the name appears, so the rename is one
-planned pass. Counted 2026-10-03: 745 mentions in 104 tracked files, most of
-them prose and comments.
+Basalt was renamed to **Linnet** (the old name clashed with `erikjuhani/basalt`,
+an Obsidian TUI that also installs a `basalt` command through Homebrew). This
+tracks what was migrated, aliased, or preserved across the rename on branch
+`rename-linnet`.
 
-## Breaks existing installs or vaults
+## Compatibility & migrations
 
-Each of these needs a migration, an alias, or to stay as it is.
+Each of these carries a migration, an alias, or stays unchanged:
 
-| What | Where | Why it matters | Plan |
-|---|---|---|---|
-| Bundle identifier `dev.basalt.desktop` | `src-tauri/tauri.conf.json` | The webview's storage is kept per app, so a new identifier starts empty: settings, hotkeys, recent vaults, workspaces, enabled plugins and their approved code hashes, snippet toggles, and version history (IndexedDB `basalt-snapshots`) | Keep the identifier, or copy the old app data on first launch. Check where Tauri keeps it on a built app first (not checked) |
-| `.basalt/` in every vault | `basalt-core` (plugins, snippets) | Installed plugins and snippets would vanish | Read both folders, or move `.basalt/` on open |
-| `.basalt-tmp-*` temp files | `atomic_write`, `sweep_temps` | A temp file left by a crash under the old prefix would never be cleaned up | Sweep both prefixes |
-| ` ```basalt-query ` blocks | `src/editor/query.ts`, `ReadingView.tsx`, `plugins.ts` | Query blocks in people's notes would stop rendering | Keep `basalt-query` as an alias |
-| `require("basalt")` | plugin host, all six plugins | Plugin copies in vaults would fail to load | Answer both module names |
-| `basalt://` deep links | `tauri.conf.json` `schemes`, `src/lib/deeplink.ts`, CLI | The CLI and anyone's saved links use it | Register both schemes for a release or two |
-| `basalt` CLI command | `package.json` `bin`, `cli/basalt.mjs` | People's scripts; also collides with the other project's Homebrew `basalt` | Rename, and say so in the changelog |
-| `BASALT_*` env vars | `basalt-server` (`BASALT_AUTH`, `BASALT_VAULT`, `BASALT_HOST`, `BASALT_PORT`, `BASALT_WEB_DIR`, `BASALT_ALLOWED_HOSTS`) | Existing `.env` files and compose files, including Spectre's | Read the new and old names; warn on the old |
-| Spectre deployment | `/opt/arrstack/basalt/basalt-server`, image `basalt-server-basalt-web`, container `basalt-web`, homelab-fleet docs | Renaming the compose project changes the image name compose looks for | Rename in one deploy, with the usual snapshot and rollback tag |
-| `WRITE_CONFLICT` text ("Changed on disk since Basalt last read it") | `basalt-core`, `src/lib/vault.ts` | The app matches this exact string from the server | Change both sides together (`vault.test.ts` checks they match) |
+| What | Where | Status |
+|---|---|---|
+| Bundle identifier `dev.basalt.desktop` → `md.linnet.app` | `src-tauri/tauri.conf.json`, `src-tauri/src/lib.rs` | Switched to `md.linnet.app`; first launch copies existing `dev.basalt.desktop` WebView storage if `md.linnet.app` data does not exist yet |
+| `.basalt/` → `.linnet/` in vaults | `linnet-core` (plugins, snippets, writes) | Reads `.linnet/` and falls back to `.basalt/` (`.linnet/` takes precedence on ID/name collision) |
+| `.basalt-tmp-*` → `.linnet-tmp-*` temp files | `atomic_write`, `sweep_temps` | Writes `.linnet-tmp-*`; sweeps both prefixes and accepts both in chunked attachment validation |
+| ```` ```basalt-query```` → ```` ```linnet-query```` | `src/editor/query.ts`, `ReadingView.tsx`, `plugins.ts` | Accepts both languages |
+| `require("basalt")` → `require("linnet")` | `src/lib/plugins.ts`, `linnet-core`, `plugins/*` | Bundled plugins use `require("linnet")`; host and module wrapper (`__linnetRequire` / `__basaltRequire`) answer both |
+| `basalt://` → `linnet://` deep links | `src-tauri/tauri.conf.json`, `src-tauri/src/lib.rs`, `src/lib/deeplink.ts`, `cli/core.mjs` | CLI emits `linnet://open`; app and parser handle both schemes |
+| `basalt` CLI → `linnet` CLI | `package.json` `bin`, `cli/linnet.mjs`, `cli/core.mjs` | Command renamed to `linnet`; `$LINNET_VAULT` falls back to `$BASALT_VAULT`; vault discovery checks `.obsidian`, `.linnet`, `.basalt` |
+| `BASALT_*` → `LINNET_*` env vars | `linnet-server` (`LINNET_AUTH`, `LINNET_VAULT`, `LINNET_HOST`, `LINNET_PORT`, `LINNET_WEB_DIR`, `LINNET_ALLOWED_HOSTS`) | Reads `LINNET_*` first and falls back to `BASALT_*` with a stderr deprecation notice |
+| Spectre deployment | `/opt/arrstack/basalt/basalt-server`, homelab-fleet docs | Separate host deploy; not part of this repo branch (compose service/container in `linnet-server/` renamed to `linnet-web`) |
+| `WRITE_CONFLICT` ("Changed on disk since Linnet last read it") | `linnet-core/src/lib.rs`, `src/lib/vault.ts` | Updated on both sides together; `vault.test.ts` checks they match |
+| Browser `localStorage` keys (`basalt.*` / `basalt-*` → `linnet.*` / `linnet-*`) | `src/lib/storage.ts`, `public/theme-init.js`, `src/` | Read-and-promote migration from legacy keys on first read |
+| IndexedDB snapshots DB (`basalt-snapshots`) | `src/lib/snapshots.ts` | Intentionally kept as `"basalt-snapshots"` so existing version history survives without an IDB migration |
 
-## Safe to rename (internal)
+## Internal & user-facing rename (completed)
 
-- Browser storage keys (`basalt.*`, `basalt-*`): can keep their names if the
-  identifier stays; renaming them would need a copy step for no visible gain.
-- Crates `basalt`, `basalt_lib`, `basalt-core`, `basalt-server`; the npm
-  package name; paths in the Dockerfile and CI.
-- DOM hooks: `data-basalt-img`, `data-basalt-html`, `basalt-mermaid-*` ids,
-  `basalt:` custom events.
-- Dev-only env vars: `BASALT_TEST_VAULT`, `BASALT_E2E_BIG_VAULT`.
-
-## User-facing text
-
-- `productName`, the window title and `document.title` ("Note · Basalt").
-- Settings and dialog text, error messages, the plugin settings tab.
-- README, CHANGELOG, PARITY, DEPLOY, DESIGN notes, the GitHub repo name and
-  `homepage` in `tauri.conf.json` (GitHub redirects the old repo URL).
-
-## Before the rename
-
-- Put the product name for user-facing text in one constant (TypeScript and
-  Rust) and use it everywhere, so the visible rename is one line.
-- Not built yet, so name it from that constant: the `basalt-plugin://` scheme
-  in DESIGN-plugin-loading.md.
+- Rust workspace crates renamed to `linnet-core`, `linnet-server`, and `linnet-desktop` (`linnet_lib` + binary `linnet`); npm package renamed to `"linnet-md"`.
+- Tauri plugin scheme & constants renamed to `linnet-plugin://` / `http://linnet-plugin.localhost` and `APP_NAME = "Linnet"` (`src/lib/appName.ts`, `linnet-core`).
+- DOM hooks renamed to `data-linnet-*`, `linnet-mermaid-*`, `linnet:` custom events, and `application/x-linnet-*` drag MIME types.
+- Dev/test env vars: `LINNET_E2E_BIG_VAULT` (with `BASALT_E2E_BIG_VAULT` fallback).
+- Desktop and web finch icons regenerated from `/Users/oweneldridge/projects/linnet-site/src/app/icon.svg`; docs, release workflow, and tests updated.
