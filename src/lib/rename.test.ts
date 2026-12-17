@@ -377,4 +377,12 @@ describe("property links, from recorded cases", () => {
     expect(yamlUnescape("it''s", "'")).toBe("it's");
     expect(yamlEscape("a'b", null)).toBe("a'b");
   });
+
+  it("rewrites extensionless Markdown links [x](Old%20Note) and preserves encoded #fragments (Bug #4)", () => {
+    const map = (raw: string) =>
+      targetPathPart(raw).toLowerCase() === "old note" ? "New Note" : null;
+    expect(rewriteLinks("[x](Old%20Note)", map)).toBe("[x](New%20Note.md)");
+    expect(rewriteLinks("[x](Old%20Note#My%20Sec)", map)).toBe("[x](New%20Note.md#My%20Sec)");
+    expect(rewriteLinks("[x](<Old Note>)", map)).toBe("[x](<New Note.md>)");
+  });
 });

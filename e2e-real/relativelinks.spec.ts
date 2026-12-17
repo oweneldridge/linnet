@@ -192,3 +192,28 @@ test.describe("a mention linked, nothing shadowing", () => {
     expect(vault.read("q/Src.md")).toBe("see [[Zed]] here\n");
   });
 });
+
+test.describe("renaming a note linked without .md (Bug #4)", () => {
+  test.use({
+    vaultFiles: {
+      "Old Note.md": "# My Sec\n\nTarget body\n",
+      "Src.md": "[x](Old%20Note) and [y](Old%20Note#My%20Sec)\n",
+    },
+  });
+
+  test("rewrites [x](Old%20Note) so clicking it opens the renamed note without creating a stray file", async ({
+    page,
+    vault,
+  }) => {
+    await openApp(page, vault);
+    await renameRow(page, null, "Old Note", "New Note");
+    await expect.poll(() => vault.exists("New Note.md")).toBe(true);
+    await expect.poll(() => vault.read("Src.md")).toBe("[x](New%20Note.md) and [y](New%20Note.md#My%20Sec)\n");
+
+    await openNote(page, "Src");
+    await page.locator('button[title^="Toggle Reading view"]').click();
+    await page.locator(".pane:not(.dock) .reading-view .md-link", { hasText: "x" }).click();
+    await expect(page.locator(".pane:not(.dock) .tab.active .tab-name").first()).toHaveText("New Note");
+    expect(vault.exists("Old Note.md")).toBe(false);
+  });
+});

@@ -32,11 +32,12 @@ export type LinkMapper = (raw: string, literal?: boolean) => string | null;
 
 /** A Markdown link with no file extension, which names a note. */
 function noteHref(href: string): { path: string; fragment: string } | null {
-  const target = internalLinkTarget(href);
-  if (!target) return null;
-  const hashAt = target.indexOf("#");
+  const hashAt = href.indexOf("#");
   if (hashAt === 0) return null;
-  return hashAt < 0 ? { path: target, fragment: "" } : { path: target.slice(0, hashAt), fragment: target.slice(hashAt) };
+  const rawPath = hashAt < 0 ? href : href.slice(0, hashAt);
+  const path = internalLinkTarget(rawPath);
+  if (!path) return null;
+  return { path, fragment: hashAt < 0 ? "" : href.slice(hashAt) };
 }
 
 /** Rewrite internal markdown-style links on a single (code-masked) line. */
@@ -175,69 +176,75 @@ export function rewriteLinks(content: string, mapTarget: LinkMapper): string | n
 }
 
 /**
- * The link text Obsidian would write for a renamed note: the bare name when
- * the basename is unique in the vault, else the folder-qualified path.
- * `newRel` is vault-relative without `.md`; `basenameTaken` is true when
- * another note (not the renamed one) shares the new basename.
+ * Vault link target for a renamed/moved note under Obsidian\x27s "shortest"
+ * rule: bare name when unique, vault-relative folder path when shadowed.
  */
 export function linkTargetFor(newRel: string, basenameTaken: boolean): string {
-  const base = newRel.split("/").pop() ?? newRel;
-  return basenameTaken ? newRel : base;
+  const clean = newRel.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\.md$/i, "");
+  if (basenameTaken) return clean;
+  const slash = clean.lastIndexOf("/");
+  return slash < 0 ? clean : clean.slice(slash + 1);
 }
 
 export type LinkFormat = "shortest" | "relative" | "absolute";
 
-/** A relative link from the note at `fromRel` (with .md) to `toRelNoExt`:
- * `../` to climb, and no `./` for its own folder or below, as Obsidian writes,
- * unless `reaches` says that bare path finds another file (a vault path wins). */
-export function relativeLinkTarget(fromRel: string, toRelNoExt: string, reaches?: (text: string) => boolean): string {
-  const fromParts = fromRel.split("/").slice(0, -1);
-  const toParts = toRelNoExt.split("/");
-  let common = 0;
-  while (
-    common < fromParts.length &&
-    common < toParts.length - 1 &&
-    fromParts[common] === toParts[common]
-  ) {
-    common++;
-  }
-  const ups = fromParts.length - common;
-  const rest = toParts.slice(common);
-  const text = [...Array(ups).fill(".."), ...rest].join("/");
-  return ups === 0 && reaches && !reaches(text) ? `./${text}` : text;
+function splitRelParts(rel: string): string[] {
+  return rel.replace(/\\/g, "/").replace(/^\/+/, "").split("/").filter(Boolean);
 }
 
-/** The link text to write for `toRelNoExt` under an Obsidian newLinkFormat.
- * `reaches` tells whether a link text written in `fromRel` finds the target. */
-export function linkTargetForFormat(
-  format: LinkFormat,
+/**
+ * Compute a relative link target from `fromRel` (note path with `.md`) to
+ * `toRelNoExt` (extension-stripped note path or attachment path). Matches
+ * Obsidian\x27s rule: uses bare subpath (`B`, `sub/Leaf`) in the same folder or
+ * deeper unless `reaches` reports that a root note shadows it, in which case
+ * `./` is prepended.
+ */
+export function relativeLinkTarget(
+  fromRel: string,
   toRelNoExt: string,
-  basenameTaken: boolean,
-  fromRel: string | null,
   reaches?: (text: string) => boolean,
 ): string {
-  if (format === "absolute") return toRelNoExt;
-  if (format === "relative" && fromRel) return relativeLinkTarget(fromRel, toRelNoExt, reaches);
-  return linkTargetFor(toRelNoExt, basenameTaken);
+  const fromParts = splitRelParts(fromRel);
+  const fromDir = fromParts.slice(0, -1);
+  const toParts = splitRelParts(toRelNoExt);
+
+  let common = 0;
+  while (common < fromDir.length && common < toParts.length - 1 && fromDir[common] === toParts[common]) {
+    common++;
+  }
+  const up = fromDir.length - common;
+  const down = toParts.slice(common);
+  const rel = [...Array<string>(up).fill(".."), ...down].join("/");
+  if (up === 0 && reaches && !reaches(rel)) {
+    return `./${rel}`;
+  }
+  return rel;
 }
 
-/** Context for a single-pass folder move's link rewrite. The resolvers answer
- * "what note does this link text point to" in the PRE- and POST-move vault
- * (both share the SAME content — only paths moved). The optional `att*` fields
- * mirror this for ATTACHMENTS (image/PDF/etc. targets), which the note index
- * doesn't cover — needed because a folder RENAME changes the folder segment, so
- * a folder-qualified `![[proj/pic.png]]` stops resolving once proj is renamed. */
+/** Format a target path according to Obsidian\x27s `newLinkFormat` setting. */
+export function linkTargetForFormat(
+  format: LinkFormat,
+  newRelNoExt: string,
+  basenameTaken: boolean,
+  fromRel?: string | null,
+  reaches?: (text: string) => boolean,
+): string {
+  const norm = newRelNoExt.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (format === "absolute") return norm;
+  if (format === "relative" && fromRel !== undefined && fromRel !== null) {
+    return relativeLinkTarget(fromRel, norm, reaches);
+  }
+  return linkTargetFor(norm, basenameTaken);
+}
+
+/** Context for a single-pass folder or attachment move link rewrite. */
 export interface FolderMoveCtx {
   resolvePre: (raw: string, fromPath: string) => string | null;
   resolvePost: (raw: string, fromPath: string) => string | null;
-  /** oldPath → newPath for every note the move relocated. */
   movedNewPathByOld: Map<string, string>;
-  /** The post-move note at a path (rel + name), or undefined. */
   noteAt: (path: string) => { rel: string; name: string } | undefined;
-  /** Whether another note (≠ exceptPath) shares `name` in the post-move vault. */
   nameTaken: (name: string, exceptPath: string) => boolean;
   format: LinkFormat;
-  // --- attachments (optional) ---
   resolveAttPre?: (raw: string, fromPath: string, literal?: boolean) => string | null;
   resolveAttPost?: (raw: string, fromPath: string, literal?: boolean) => string | null;
   movedAttNewPathByOld?: Map<string, string>;
@@ -245,64 +252,55 @@ export interface FolderMoveCtx {
   attNameTaken?: (name: string, exceptPath: string) => boolean;
 }
 
-/** Build the per-source link mapper for a folder move. It rewrites EXACTLY the
- * links whose resolution the move changed (the resolver decides — so relative /
- * absolute / bare / alias forms are handled uniformly; a link that still
- * resolves to its intended note, e.g. an intra-folder relative link or a bare
- * shortest link, is left untouched). `sourceOldPath`/`sourcePostPath` are the
- * source note's pre/post paths; `sourcePostRel` seeds the relative format. */
-/** A folder-qualified link names its target's real folders, not just a string
- * suffix of them: Obsidian's resolver lets `proj/x` reach `newproj/x`, but a
- * folder rename should still rewrite that link (Obsidian's updater does). */
-function namesFolders(raw: string, destRel: string, ext: string, literal = false): boolean {
-  const p = (literal ? raw.trim() : targetPathPart(raw)).replace(/\\/g, "/").normalize("NFC").toLowerCase();
-  if (!p.includes("/") || p.startsWith(".") || p.startsWith("/")) return true;
-  const want = p.endsWith(ext) ? p : p + ext;
-  const rel = destRel.normalize("NFC").toLowerCase();
-  return rel === want || rel.endsWith(`/${want}`);
-}
-
+/**
+ * Per-file link mapper for folder moves (specs/own-links-on-move.md, ol-02..11):
+ * leaves links alone whenever they still resolve to the same destination after
+ * the move, and rewrites only links whose target moved or resolution broke.
+ */
 export function folderMoveMapper(
   ctx: FolderMoveCtx,
-  sourceOldPath: string,
-  sourcePostPath: string,
-  sourcePostRel: string,
+  oldFromPath: string,
+  newFromPath: string,
+  newFromRel: string,
 ): LinkMapper {
   return (raw, literal = false) => {
-    const destOld = literal ? null : ctx.resolvePre(raw, sourceOldPath);
-    if (destOld) {
-      const destPost = ctx.movedNewPathByOld.get(destOld) ?? destOld;
-      const destRel = ctx.noteAt(destPost)?.rel ?? "";
-      const moved = ctx.movedNewPathByOld.has(destOld);
-      if (ctx.resolvePost(raw, sourcePostPath) === destPost && (!moved || namesFolders(raw, destRel, ".md"))) return null; // still resolves
-      const dest = ctx.noteAt(destPost);
-      if (!dest) return null;
-      return linkTargetForFormat(
-        ctx.format,
-        dest.rel.replace(/\.md$/i, ""),
-        ctx.nameTaken(dest.name, destPost),
-        sourcePostRel,
-        (text) => ctx.resolvePost(text, sourcePostPath) === destPost,
-      );
+    if (!literal) {
+      const preNote = ctx.resolvePre(raw, oldFromPath);
+      if (preNote !== null) {
+        const expected = ctx.movedNewPathByOld.get(preNote) ?? preNote;
+        const postNote = ctx.resolvePost(raw, newFromPath);
+        if (postNote === expected) return null;
+        const dest = ctx.noteAt(expected);
+        if (!dest) return null;
+        const destRelNoExt = dest.rel.replace(/\.md$/i, "");
+        const taken = ctx.nameTaken(dest.name, expected);
+        return linkTargetForFormat(
+          ctx.format,
+          destRelNoExt,
+          taken,
+          newFromRel,
+          (t) => ctx.resolvePost(t, newFromPath) === expected,
+        );
+      }
     }
-    // Not a note target — maybe an attachment (image/PDF/audio/video) that moved.
-    if (ctx.resolveAttPre && ctx.resolveAttPost && ctx.movedAttNewPathByOld && ctx.attAt && ctx.attNameTaken) {
-      const attOld = ctx.resolveAttPre(raw, sourceOldPath, literal);
-      if (!attOld) return null;
-      const attPost = ctx.movedAttNewPathByOld.get(attOld) ?? attOld;
-      const attRel = ctx.attAt(attPost)?.rel ?? "";
-      const attMoved = ctx.movedAttNewPathByOld.has(attOld);
-      if (
-        ctx.resolveAttPost(raw, sourcePostPath, literal) === attPost &&
-        (!attMoved || namesFolders(raw, attRel, "", literal))
-      )
-        return null; // still resolves
-      const att = ctx.attAt(attPost);
-      if (!att) return null;
-      // Attachments keep their extension — pass the full rel as the "toRel".
-      return linkTargetForFormat(ctx.format, att.rel, ctx.attNameTaken(att.name, attPost), sourcePostRel, (text) =>
-        ctx.resolveAttPost?.(text, sourcePostPath, literal) === attPost,
-      );
+
+    if (ctx.resolveAttPre && ctx.resolveAttPost && ctx.attAt) {
+      const preAtt = ctx.resolveAttPre(raw, oldFromPath, literal);
+      if (preAtt !== null) {
+        const expectedAtt = ctx.movedAttNewPathByOld?.get(preAtt) ?? preAtt;
+        const postAtt = ctx.resolveAttPost(raw, newFromPath, literal);
+        if (postAtt === expectedAtt) return null;
+        const att = ctx.attAt(expectedAtt);
+        if (!att) return null;
+        const taken = ctx.attNameTaken?.(att.name, expectedAtt) ?? true;
+        return linkTargetForFormat(
+          ctx.format,
+          att.rel,
+          taken,
+          newFromRel,
+          (t) => ctx.resolveAttPost!(t, newFromPath, literal) === expectedAtt,
+        );
+      }
     }
     return null;
   };

@@ -5254,30 +5254,54 @@ export default function App() {
         const selfAliases = new Set(preIndex.aliasesOf(oldPath).map((a) => normalizeName(a)));
         const atts = attachmentsRef.current;
         const ownMap: LinkMapper = (raw, literal = false) => {
-          const dest = literal ? null : preIndex.resolve(raw, oldPath);
-          if (dest === oldPath) {
-            // A self-link via an alias still resolves post-rename — leave it.
-            const last = normalizeName(targetPathPart(raw).split(/[/\\]/).pop() ?? "");
-            if (selfAliases.has(last) && last !== normalizeName(newBase) && last !== normalizeName(oldNote.name))
-              return null;
-            return linkTargetForFormat(fmt, newRelNoExt, taken, newRel, (t) => index.current.resolveFromRel(t, newRel) === newPath); // self-link
-          }
-          if (dest) {
-            // A link whose name is now this note's own may resolve to itself.
-            const last = normalizeName((targetPathPart(raw).split(/[/\\]/).pop() ?? "").replace(/\.md$/i, ""));
-            const shadowed = last === normalizeName(newBase);
-            if (!shadowed && preIndex.resolveFromRel(raw, newRel) === dest) return null;
-            const destNote = preNotes.find((n) => n.path === dest);
-            if (!destNote) return null;
-            const destTaken =
-              shadowed ||
-              preNotes.some((n) => n.path !== dest && normalizeName(n.name) === normalizeName(destNote.name));
-            return linkTargetForFormat(fmt, destNote.rel.replace(/\.md$/i, ""), destTaken, newRel, (t) => index.current.resolveFromRel(t, newRel) === dest);
+          if (!literal) {
+            const dest = preIndex.resolveFromRel(raw, oldNote.rel);
+            if (dest === oldPath) {
+              const last = normalizeName(targetPathPart(raw).split(/[/\\]/).pop() ?? "");
+              if (selfAliases.has(last) && last !== normalizeName(newBase) && last !== normalizeName(oldNote.name)) {
+                return null;
+              }
+              const staysValid =
+                oldNote.name === newBase && index.current.resolveFromRel(raw, newRel) === newPath;
+              if (staysValid) return null;
+              return linkTargetForFormat(
+                fmt,
+                newRelNoExt,
+                taken,
+                newRel,
+                (t) => index.current.resolveFromRel(t, newRel) === newPath,
+              );
+            }
+            if (dest !== null) {
+              const post = index.current.resolveFromRel(raw, newRel);
+              if (post === dest) return null;
+              const destNote = preNotes.find((n) => n.path === dest);
+              if (!destNote) return null;
+              const destKey = normalizeName(destNote.name);
+              const destTaken =
+                preNotes.some((n) => n.path !== dest && normalizeName(n.name) === destKey) ||
+                preIndex.allAliases().some((a) => a.rel !== destNote.rel && normalizeName(a.alias) === destKey);
+              return linkTargetForFormat(
+                fmt,
+                destNote.rel.replace(/\.md$/i, ""),
+                destTaken,
+                newRel,
+                (t) => index.current.resolveFromRel(t, newRel) === dest,
+              );
+            }
           }
           const att = resolveAttachment(atts, raw, oldNote.rel, literal);
-          if (!att || resolveAttachment(atts, raw, newRel, literal)?.path === att.path) return null;
+          if (!att) return null;
+          const postAtt = resolveAttachment(atts, raw, newRel, literal);
+          if (postAtt?.path === att.path) return null;
           const attTaken = atts.some((a) => a.path !== att.path && normalizeName(a.name) === normalizeName(att.name));
-          return linkTargetForFormat(fmt, att.rel, attTaken, newRel, (t) => resolveAttachment(atts, t, newRel, literal)?.path === att.path);
+          return linkTargetForFormat(
+            fmt,
+            att.rel,
+            attTaken,
+            newRel,
+            (t) => resolveAttachment(atts, t, newRel, literal)?.path === att.path,
+          );
         };
         // Fix the note's own links on disk, unless it's being typed into; either
         // way reconcileRewrites then makes sure the newest text, typed or
