@@ -196,4 +196,39 @@ describe("keepsEmphasis and linkUntilSettled", () => {
     });
     expect(longDoc).toBe("*[[Ideas]]".repeat(16) + "* x");
   });
+
+  it("masks shortcut reference links when defined and ignores undefined brackets", () => {
+    const doc = "See [Ideas] here.\n\n[Ideas]: https://example.com";
+    const masked = mentionLinesFor(doc, mentionRegex("Ideas"));
+    expect(masked[0]).not.toContain("Ideas");
+    expect(masked[2]).not.toContain("Ideas");
+
+    const folded = "See [  ideas  ] and ![Ideas] here.\n\n[Ideas]: https://example.com";
+    const foldedMasked = mentionLinesFor(folded, mentionRegex("Ideas"));
+    expect(foldedMasked[0]).not.toContain("ideas");
+    expect(foldedMasked[0]).not.toContain("Ideas");
+
+    const undefinedRef = "See [Ideas] without def here.";
+    const undefMasked = mentionLines(undefinedRef);
+    expect(linkifyMention(undefinedRef, "Ideas", "Ideas", undefMasked[0])).toBe("See [[[Ideas]]] without def here.");
+  });
+
+  it("masks inline comments, math, and HTML before unclosed wikilinks", () => {
+    expect(linkifyMention("%% [[ %% Target", "Target", "Target")).toBe("%% [[ %% [[Target]]");
+    expect(linkifyMention("<!-- [[ --> Target", "Target", "Target")).toBe("<!-- [[ --> [[Target]]");
+    expect(linkifyMention("<span>[[</span> Target", "Target", "Target")).toBe("<span>[[</span> [[Target]]");
+    expect(linkifyMention('<span title="[[">x</span> Target', "Target", "Target")).toBe(
+      '<span title="[[">x</span> [[Target]]',
+    );
+    expect(linkifyMention("$[[$ Target", "Target", "Target")).toBe("$[[$ [[Target]]");
+    expect(linkifyMention("See [[unclosed Target", "Target", "Target")).toBeNull();
+  });
+
+  it("guards Highlight ==...== and Strikethrough ~~...~~ boundaries in keepsEmphasis", () => {
+    expect(keepsEmphasis(["a==Target==b"], 0, 3, 9)).toBe(false);
+    expect(keepsEmphasis(["a~~Target~~b"], 0, 3, 9)).toBe(false);
+    expect(keepsEmphasis(["==Target=="], 0, 2, 8)).toBe(true);
+    expect(keepsEmphasis(["~~Target~~"], 0, 2, 8)).toBe(true);
+    expect(keepsEmphasis(["- item with snake_case and Target"], 0, 27, 33)).toBe(true);
+  });
 });

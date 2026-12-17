@@ -700,6 +700,7 @@ export class VaultIndex {
       const lines = note.content.split("\n");
       const masked = mentionLinesFor(note.content, any);
       for (let i = 0; i < lines.length; i++) {
+        if (!masked[i]) continue;
         mention.lastIndex = 0;
         for (let m; (m = mention.exec(masked[i])); ) {
           if (keepsEmphasis(lines, i, m.index, m.index + m[0].length)) out.push({ path: note.path, name: note.name, line: i + 1, snippet: lines[i].trim() });
