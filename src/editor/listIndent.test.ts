@@ -28,11 +28,9 @@ describe("Tab and Shift-Tab on a numbered item", () => {
     expect(run(indentListItem, "1. a\n2. b\n- bullet\n3. c", 2)).toBe("1. a\n\t1. b\n- bullet\n3. c");
     expect(run(indentListItem, "01. a\n02. b\n03. c", 2)).toBe("01. a\n\t1. b\n2. c");
   });
-  it("continue past HTML, table, and math lines, and stop at headings or rules (ln-25)", () => {
-    for (const between of ["<!-- note -->", "<div>", "| a | b |", "$$"]) {
-      expect(run(indentListItem, `1. a\n2. b\n${between}\n1. x\n2. y`, 2), between).toBe(`1. a\n\t1. b\n${between}\n2. x\n3. y`);
-    }
-    for (const between of ["# H", "---", "***"]) {
+  it("continues past table rows and stops at headings, rules, math, and HTML blocks (ln-25)", () => {
+    expect(run(indentListItem, "1. a\n2. b\n| a | b |\n1. x\n2. y", 2), "| a | b |").toBe("1. a\n\t1. b\n| a | b |\n2. x\n3. y");
+    for (const between of ["<!-- note -->", "<div>", "$$", "# H", "---", "***"]) {
       expect(run(indentListItem, `1. a\n2. b\n${between}\n1. x\n2. y`, 2), between).toBe(`1. a\n\t1. b\n${between}\n1. x\n2. y`);
     }
   });

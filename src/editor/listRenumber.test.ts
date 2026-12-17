@@ -2,21 +2,27 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { deleteCharBackward, deleteLine, history, insertNewlineAndIndent, undo } from "@codemirror/commands";
+import { deleteCharBackward, deleteLine, history, insertNewlineAndIndent, isolateHistory, undo } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
 import { markdown, commonmarkLanguage } from "@codemirror/lang-markdown";
-import { EditorSelection, EditorState, type StateCommand, type Transaction, type TransactionSpec } from "@codemirror/state";
+import { EditorSelection, EditorState, StateEffect, Transaction, type StateCommand, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { indentListItem, outdentListItem } from "./listIndent";
 import { continueListMarkup } from "./listContinue";
 import { renumberLists } from "./listRenumber";
+import { historyEditRanges } from "./setup";
 import { editorMarkdown } from "./markdownExt";
 
 type Step = { do: string; path?: string; at?: { line: number; ch: number }; text?: string; keys?: string };
 
 const BASALT_CHOICES = new Set([
   "ln-18 sp4.md", // Basalt unindents 4 spaces on Shift-Tab even when indentUnit is tab.
+  "ln-25 indented.md", // Basalt stops list renumbering across indented code blocks rather than merging lists across them.
+  "ln-25 div.md", // Basalt stops list renumbering at HTML blocks (<div>) rather than merging across them.
+  "ln-25 comment.md", // Basalt stops list renumbering at HTML comments (<!-- -->) rather than merging across them.
+  "ln-25 math.md", // Basalt stops list renumbering at math blocks ($$) rather than merging across them.
   "ln-29 fence.md", // Basalt does not continue or renumber list-like lines inside fenced code blocks.
+  "ln-29 indented.md", // Basalt does not continue or renumber list-like lines inside indented code blocks.
 ]);
 
 const open = (doc: string, line: number, ch: number) => {
@@ -155,6 +161,91 @@ describe("renumbering", () => {
     expect(replay("```\n1. a\n1. b\n```\n", [{ do: "key", keys: "Enter", at: { line: 1, ch: 4 } }])).toBe(
       "```\n1. a\n\n1. b\n```\n",
     );
+  });
+
+  it("stops before and skips inside indented code, math, HTML, and multi-line comment blocks", () => {
+    expect(enterAt("1. a\n\n    indented code\n\n1. b", 0)).toBe("1. a\n2. \n\n    indented code\n\n1. b");
+
+    const indentedCode = asView(open("x\n\n    1. a\n    1. b", 2, 8));
+    typeText(indentedCode, "z");
+    expect(indentedCode.state.doc.toString()).toBe("x\n\n    1. az\n    1. b");
+    press(indentedCode, "Enter");
+    expect(indentedCode.state.doc.toString()).toBe("x\n\n    1. az\n\t\n    1. b");
+
+    expect(enterAt("1. a\n$$\n1. x\n1. y\n$$", 0)).toBe("1. a\n2. \n$$\n1. x\n1. y\n$$");
+    const insideMath = asView(open("1. a\n$$\n1. x\n1. y\n$$", 2, 4));
+    typeText(insideMath, "z");
+    expect(insideMath.state.doc.toString()).toBe("1. a\n$$\n1. xz\n1. y\n$$");
+
+    expect(enterAt("1. a\n<div>\n1. x\n1. y\n</div>", 0)).toBe("1. a\n2. \n<div>\n1. x\n1. y\n</div>");
+    const insideHtml = asView(open("1. a\n<div>\n1. x\n1. y\n</div>", 2, 4));
+    typeText(insideHtml, "z");
+    expect(insideHtml.state.doc.toString()).toBe("1. a\n<div>\n1. xz\n1. y\n</div>");
+
+    expect(enterAt("1. a\n%%\n1. x\n1. y\n%%", 0)).toBe("1. a\n2. \n%%\n1. x\n1. y\n%%");
+    const insideComment = asView(open("1. a\n%%\n1. x\n1. y\n%%", 2, 4));
+    typeText(insideComment, "z");
+    expect(insideComment.state.doc.toString()).toBe("1. a\n%%\n1. xz\n1. y\n%%");
+  });
+
+  it("ignores IME composition and preserves transaction annotations, effects, userEvent, and undo grouping", () => {
+    const compose = open("1. a\n3. b", 0, 4).update({
+      changes: { from: 4, insert: "x" },
+      userEvent: "input.type.compose",
+    });
+    expect(compose.state.doc.toString()).toBe("1. ax\n3. b");
+
+    const tagEffect = StateEffect.define<string>();
+    const seen: { userEvent: string | undefined; time: number | undefined; isolated: unknown; effect: string | undefined }[] = [];
+    const spy = EditorState.transactionExtender.of((tr) => {
+      if (tr.docChanged) {
+        seen.push({
+          userEvent: tr.annotation(Transaction.userEvent),
+          time: tr.annotation(Transaction.time),
+          isolated: tr.annotation(isolateHistory),
+          effect: tr.effects.find((e) => e.is(tagEffect))?.value,
+        });
+      }
+      return null;
+    });
+
+    let state = EditorState.create({
+      doc: "1. a\n3. b",
+      extensions: [history(), historyEditRanges, indentUnit.of("\t"), renumberLists, spy],
+    });
+    const tr1 = state.update({
+      changes: { from: 4, insert: "x" },
+      userEvent: "input.type",
+      annotations: [Transaction.time.of(1000), isolateHistory.of("after")],
+      effects: tagEffect.of("kept"),
+    });
+    state = tr1.state;
+    expect(state.doc.toString()).toBe("1. ax\n2. b");
+    expect(seen.some((s) => s.userEvent === "input.type" && s.time === 1000 && s.isolated === "after" && s.effect === "kept")).toBe(true);
+
+    // Consecutive typed edits without isolation join into one history group and stay joined in historyEditRanges.
+    let typed = EditorState.create({
+      doc: "1. a\n3. b",
+      extensions: [history(), historyEditRanges, indentUnit.of("\t"), renumberLists],
+    });
+    typed = typed.update({
+      changes: { from: 4, insert: "x" },
+      userEvent: "input.type",
+      annotations: Transaction.time.of(1000),
+    }).state;
+    typed = typed.update({
+      changes: { from: 5, insert: "y" },
+      userEvent: "input.type",
+      annotations: Transaction.time.of(1050),
+    }).state;
+    expect(typed.doc.toString()).toBe("1. axy\n2. b");
+    expect(typed.field(historyEditRanges).last).toEqual([
+      { from: 4, to: 6 },
+      { from: 7, to: 8 },
+    ]);
+    let undone = typed;
+    undo({ state: typed, dispatch: (t) => (undone = t.state) });
+    expect(undone.doc.toString()).toBe("1. a\n3. b");
   });
 });
 

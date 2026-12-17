@@ -2,7 +2,7 @@
 // strips empty markers, and skips non-prose lines such as fenced code blocks.
 import { insertNewlineContinueMarkupCommand } from "@codemirror/lang-markdown";
 import { EditorSelection, type StateCommand } from "@codemirror/state";
-import { proseMask } from "../lib/markdown";
+import { isLineInNonListBlock } from "./listRenumber";
 
 const continueMarkup = insertNewlineContinueMarkupCommand({ nonTightLists: false });
 const LIST_LINE = /^((?: {0,3}>[ \t]?)*)([ \t]*)(?:(\d{1,9})([.)])|([-*+]))([ \t]+)(\[[ xX]\]([ \t]+|$))?/;
@@ -20,8 +20,7 @@ export const continueListMarkup: StateCommand = ({ state, dispatch }) => {
   const m = LIST_LINE.exec(line.text);
   if (!m) return continueMarkup({ state, dispatch });
 
-  const prose = proseMask(state.doc.toString().split("\n"));
-  if (!prose[line.number - 1]) return false;
+  if (isLineInNonListBlock(state.doc, line.number)) return false;
 
   const [full, quotes, indent, digits, delim, bullet, spaceAfterMark, taskPart] = m;
   const markEnd = line.from + full.length;
