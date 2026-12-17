@@ -8,7 +8,7 @@ const FENCE = /^((?: {0,3}>[ \t]?)*)[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}
 const CLOSE_FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
 const QUOTES = /^(?: {0,3}>[ \t]?)*/;
 const PARAGRAPH_BREAK = /\n[ \t>\r]*\n/;
-const BEFORE_BLOCK = /^[ \t>]*$/;
+const BEFORE_BLOCK = /^(?: {0,3}>[ \t]?)* {0,3}(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?$/;
 
 const lineEnd = (md: string, from: number) => {
   const n = md.indexOf("\n", from);
@@ -57,11 +57,11 @@ function closingBackticks(md: string, from: number, size: number): number {
 /** The end of the comment a %% at `at` opens, or -1 if it's only text. */
 function commentEnd(md: string, at: number, lineStart: number): number {
   const close = md.indexOf("%%", at + 2);
-  const next = md[at + 2];
-  if (BEFORE_BLOCK.test(md.slice(lineStart, at)) && (next === undefined || /\s/.test(next))) {
+  if (BEFORE_BLOCK.test(md.slice(lineStart, at))) {
     return close < 0 ? md.length : close + 2;
   }
-  if (close < 0 || PARAGRAPH_BREAK.test(md.slice(at, close))) return -1;
+  const eol = lineEnd(md, at);
+  if (close < 0 || close >= eol) return -1;
   return close + 2;
 }
 

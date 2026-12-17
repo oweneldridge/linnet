@@ -259,9 +259,9 @@ function buildDecorations(
           return;
         }
 
-        // `\*`: the backslash hides until the caret reaches it, as in Obsidian.
+        // CommonMark backslash escape: hide the leading \\ in Live Preview until the caret touches it.
         if (name === "Escape") {
-          if (!touches(node.from, node.to)) builder.add(node.from, node.from + 1, CONCEAL);
+          if (!touches(node.from, node.to) && node.to - node.from >= 2) builder.add(node.from, node.from + 1, CONCEAL);
           return;
         }
 

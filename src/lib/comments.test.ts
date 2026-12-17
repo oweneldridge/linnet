@@ -58,18 +58,20 @@ describe("comments", () => {
   });
 
   // ec-15: a backslash stops a %% opening a comment, not closing one.
+  // Basalt choice: per ec-19 (N02/N10), any unescaped %% at line start opens a block
+  // comment regardless of the character after it, so %%x%\% opens a block comment too.
   it.each([
     ["\\%\\%x\\%\\%", "\\%\\%x\\%\\%"],
     ["\\%%x%%", "\\%%x%%"],
     ["%%x\\%%", ""],
-    ["%%x%\\%", "%%x%\\%"],
+    ["%%x%\\%", ""],
     ["%%a\\%%b%%", "b%%"],
   ])("%s reads %s", (md, want) => {
     expect(stripComments(md)).toBe(want);
   });
   it("reads those escapes in one note the same way", () => {
     const md = "\\%\\%x\\%\\%\n\n\\%%x%%\n\n%%x\\%%\n\n%%x%\\%\n\n%%a\\%%b%%";
-    expect(shown(md)).toEqual(["\\%\\%x\\%\\%", "\\%%x%%", "%%x%\\%", "b%%"]);
+    expect(shown(md)).toEqual(["\\%\\%x\\%\\%", "\\%%x%%", "a\\%%b%%"]);
   });
 
   // ec-16.
@@ -87,9 +89,30 @@ describe("comments", () => {
     expect(commentRanges(md).map(([f, t]) => md.slice(f, t))).toEqual(["%%one%%", "%%\ntwo\n%%"]);
   });
 
+  // ec-19: line-start %% opens a block regardless of the character after it; inline %% must close on the same line.
+  it.each([
+    ["a %%x\n\ny%% b\n\nend", ["a %%x", "y%% b", "end"]],
+    ["%%x\n\ny%%\n\nend", ["end"]],
+    ["%% x\n\ny %%\n\nend", ["end"]],
+    ["%%\n\ny\n\n%%\n\nend", ["end"]],
+    ["x %%\n\ny\n\n%% z\n\nend", ["x %%", "y"]],
+    ["a %% b\nc %% d\n\nend", ["a %% b", "c %% d", "end"]],
+    ["- %%\n  y\n  %%\n\nend", ["end"]],
+    ["- %%\n\n  y\n\n  %%\n\nend", ["end"]],
+    ["> a %%x\n\n> y%% b\n\nend", ["> a %%x", "> y%% b", "end"]],
+    ["%%x\n\nend", []],
+    ["%%  \n\nend", []],
+    ["  %%\ny\n  %%\n\nend", ["end"]],
+    ["**%%\nx\n%%**\n\nend", ["**%%", "x"]],
+    ["`x %%\n\ny%% z`\n\nend", ["`x %%", "y%% z`", "end"]],
+    ["[[a\n%%c%%\n]]\n\nend", ["[[a", "]]", "end"]],
+  ])("ec-19: %j", (md, want) => {
+    expect(shown(md).filter((l) => l !== "- ")).toEqual(want);
+  });
+
   it("maps each line it keeps back to where it started", () => {
-    const { text, map } = stripCommentsMapped("a\n%%\nb\n%%\nc\nd %%x\ny%% e\nf");
+    const { text, map } = stripCommentsMapped("a\n%%\nb\n%%\nc\nd %%x%% e\nf");
     expect(text.split("\n")).toEqual(["a", "", "c", "d  e", "f"]);
-    expect(map).toEqual([0, 1, 4, 5, 7]);
+    expect(map).toEqual([0, 1, 4, 5, 6]);
   });
 });
