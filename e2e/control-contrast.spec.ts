@@ -44,7 +44,7 @@ async function weakControls(page: Page): Promise<string[]> {
 for (const scheme of ["light", "dark"] as const) {
   test(`inputs and selects have visible edges (${scheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
-    await page.addInitScript((t) => localStorage.setItem("basalt.theme", t), scheme);
+    await page.addInitScript((t) => localStorage.setItem("linnet.theme", t), scheme);
     await page.goto("/app-harness.html");
     await expect(page.locator(".sidebar")).toBeVisible();
     expect(await weakControls(page)).toEqual([]);
@@ -97,7 +97,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`placeholders and side panels read clearly (${scheme})`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: scheme });
-    await page.addInitScript((t) => localStorage.setItem("basalt.theme", t), scheme);
+    await page.addInitScript((t) => localStorage.setItem("linnet.theme", t), scheme);
     await page.goto("/app-harness.html");
     await expect(page.locator(".sidebar")).toBeVisible();
     expect(await faintPlaceholders(page)).toEqual([]);

@@ -34,13 +34,13 @@ function PluginSettings({ tab }: { tab: SettingTab }) {
 interface Props {
   themeMode: ThemeMode;
   onThemeMode: (mode: ThemeMode) => void;
-  /** The vault's read-only Obsidian settings Basalt honors (informational). */
+  /** The vault's read-only Obsidian settings Linnet honors (informational). */
   obsConfig: ObsidianConfig | null;
   /** Run the one-shot "Import from Obsidian" (appearance + hotkeys + snippets). */
   onImportFromObsidian: () => void;
   /** Result of the last import (for the summary), or null. */
   importReport: ObsidianImportResult | null;
-  /** Installed Basalt plugins (from .basalt/plugins/). */
+  /** Installed Linnet plugins (from .linnet/plugins/ or .basalt/plugins/). */
   plugins: PluginInfo[];
   /** Currently-enabled plugin ids. */
   enabledPlugins: string[];
@@ -71,7 +71,7 @@ interface Props {
   commands: { id: string; label: string }[];
   hotkeys: Bindings;
   onSetHotkey: (commandId: string, chord: string | null) => void;
-  /** CSS snippet names discovered in .basalt/snippets/. */
+  /** CSS snippet names discovered in .linnet/snippets/ (or legacy .basalt/snippets/). */
   cssSnippets: string[];
   disabledSnippets: Set<string>;
   onToggleSnippet: (name: string, enabled: boolean) => void;
@@ -275,10 +275,10 @@ export function SettingsModal({
               <ConfigRow label="Daily notes template" value={obsConfig.dailyNotesTemplate} />
             </div>
           ) : (
-            <p className="settings-hint">No .obsidian config found — Basalt uses its defaults.</p>
+            <p className="settings-hint">No .obsidian config found — Linnet uses its defaults.</p>
           )}
           <p className="settings-hint">
-            Basalt reads these from <code>.obsidian/</code> and never writes them.
+            Linnet reads these from <code>.obsidian/</code> and never writes them.
           </p>
           <div className="settings-row">
             <span className="settings-row-label">Import settings from Obsidian</span>
@@ -301,8 +301,8 @@ export function SettingsModal({
               {importReport.plugins.length > 0 && (
                 <div className="import-plugins">
                   <span className="settings-hint">
-                    {importReport.plugins.length} Obsidian community plugins found — Basalt can’t run these; find or build
-                    Basalt-native equivalents:
+                    {importReport.plugins.length} Obsidian community plugins found — Linnet can’t run these; find or build
+                    Linnet-native equivalents:
                   </span>
                   <ul>
                     {importReport.plugins.map((p) => (
@@ -354,7 +354,7 @@ export function SettingsModal({
           {cssSnippets.length === 0 ? (
             <p className="settings-hint">
               No snippets found. Add <code>.css</code> files under{" "}
-              <code>.basalt/snippets/</code> to restyle Basalt.
+              <code>.linnet/snippets/</code> to restyle Linnet.
             </p>
           ) : (
             <div className="plugin-list">
@@ -381,7 +381,7 @@ export function SettingsModal({
           <div className="settings-label">Plugins</div>
           {plugins.length === 0 ? (
             <p className="settings-hint">
-              No plugins found. Add one under <code>.basalt/plugins/&lt;id&gt;/</code> (a{" "}
+              No plugins found. Add one under <code>.linnet/plugins/&lt;id&gt;/</code> (a{" "}
               <code>manifest.json</code> + <code>main.js</code>).
             </p>
           ) : (

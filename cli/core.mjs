@@ -1,5 +1,5 @@
-// basalt CLI — pure core. All IO is injected via `io` so this is unit-testable
-// without touching the filesystem. `cli/basalt.mjs` supplies the real io.
+// linnet CLI — pure core. All IO is injected via `io` so this is unit-testable
+// without touching the filesystem. `cli/linnet.mjs` supplies the real io.
 //
 // io: {
 //   cwd: string,
@@ -40,13 +40,17 @@ export function parseArgs(argv) {
   return { command: positional[0], args: positional.slice(1), opts };
 }
 
-// Walk up from startDir looking for a vault marker (.obsidian or .basalt).
+// Walk up from startDir looking for a vault marker (.obsidian, .linnet, or .basalt).
 export function findVaultRoot(startDir, io) {
+  const isVault = (d) =>
+    io.fileExists(d + "/.obsidian") || io.fileExists(d + "/.linnet") || io.fileExists(d + "/.basalt");
   let dir = startDir;
   while (dir) {
-    if (io.fileExists(dir + "/.obsidian") || io.fileExists(dir + "/.basalt")) return dir;
+    if (isVault(dir)) return dir;
     const parent = dir.replace(/\/+$/, "").replace(/\/[^/]*$/, "");
-    if (parent === dir || parent === "") return io.fileExists("/.obsidian") ? "/" : null;
+    if (parent === dir || parent === "") {
+      return io.fileExists("/.obsidian") || io.fileExists("/.linnet") || io.fileExists("/.basalt") ? "/" : null;
+    }
     dir = parent;
   }
   return null;
@@ -62,7 +66,7 @@ function expandTilde(p, io) {
 }
 
 function resolveVault(opts, io) {
-  const explicit = opts.vault || io.env.BASALT_VAULT;
+  const explicit = opts.vault || io.env.LINNET_VAULT || io.env.BASALT_VAULT;
   if (explicit) return expandTilde(explicit, io).replace(/\/+$/, "");
   return findVaultRoot(io.cwd, io);
 }
@@ -134,9 +138,9 @@ export function noteRelForTitle(title, folder) {
   return rel;
 }
 
-const USAGE = `basalt — command-line access to a Basalt/Obsidian vault
+const USAGE = `linnet — command-line access to a Linnet/Obsidian vault
 
-Usage: basalt <command> [options]
+Usage: linnet <command> [options]
 
 Commands:
   ls                          List every note (relative paths)
@@ -144,11 +148,11 @@ Commands:
   path <note>                 Print a note's absolute path
   search <query>              Search note bodies (grep-like)
   new <title>                 Create a note (fails if it exists)
-  open <note>                 Open the note in the Basalt app
+  open <note>                 Open the note in the Linnet app
   info                        Show the resolved vault and note count
 
 Options:
-  --vault <path>   Vault root (else $BASALT_VAULT, else walk up for .obsidian/.basalt)
+  --vault <path>   Vault root (else $LINNET_VAULT, else walk up for .obsidian/.linnet/.basalt)
   --json           Machine-readable output (ls / search / info)
   --limit <n>      Max search matches (default 20)
   --regex          Treat the search query as a case-insensitive regex
@@ -167,11 +171,11 @@ export function run(argv, io) {
 
   const vault = resolveVault(opts, io);
   if (command === "info" && !vault) {
-    io.err("No vault found. Pass --vault <path> or set $BASALT_VAULT.");
+    io.err("No vault found. Pass --vault <path> or set $LINNET_VAULT.");
     return 1;
   }
   if (!vault) {
-    io.err("No vault found. Pass --vault <path>, set $BASALT_VAULT, or run inside a vault.");
+    io.err("No vault found. Pass --vault <path>, set $LINNET_VAULT, or run inside a vault.");
     return 1;
   }
   if (!io.isDir(vault)) {
@@ -213,7 +217,7 @@ export function run(argv, io) {
     case "search": {
       const query = args.join(" ");
       if (!query) {
-        io.err("Usage: basalt search <query>");
+        io.err("Usage: linnet search <query>");
         return 1;
       }
       const limit = Math.max(1, parseInt(opts.limit, 10) || 20);
@@ -252,18 +256,18 @@ export function run(argv, io) {
       const note = resolveNote(notes, args[0]);
       const rel = note ? note.rel : args[0];
       if (!rel) {
-        io.err("Usage: basalt open <note>");
+        io.err("Usage: linnet open <note>");
         return 1;
       }
       io.openUri(openUri(vault, rel));
       return 0;
     }
     default:
-      io.err(`Unknown command: ${command}\nRun 'basalt --help'.`);
+      io.err(`Unknown command: ${command}\nRun 'linnet --help'.`);
       return 1;
   }
 }
 
 export function openUri(vault, rel) {
-  return `basalt://open?vault=${encodeURIComponent(vault)}&note=${encodeURIComponent(rel)}`;
+  return `linnet://open?vault=${encodeURIComponent(vault)}&note=${encodeURIComponent(rel)}`;
 }

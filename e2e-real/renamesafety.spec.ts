@@ -600,7 +600,7 @@ test("a note moved right after a save stays in the tree", async ({ page, vault }
   await page.evaluate(() => {
     const folder = [...document.querySelectorAll<HTMLElement>(".tree-row.folder")].find((r) => r.textContent?.includes("Projects"))!;
     const dt = new DataTransfer();
-    dt.setData("application/x-basalt-note", document.querySelector<HTMLElement>(".tree-row.file.active")!.dataset.path!);
+    dt.setData("application/x-linnet-note", document.querySelector<HTMLElement>(".tree-row.file.active")!.dataset.path!);
     folder.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
   });
   await expect.poll(() => vault.exists("Projects/Ideas.md"), { timeout: 10000 }).toBe(true);

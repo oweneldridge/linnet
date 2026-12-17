@@ -6,7 +6,7 @@ import { renderMarkdown } from "./render";
 
 function readingText(md: string): string {
   const html = renderMarkdown(md)
-    .replace(/<div class="raw-html" data-basalt-html="([^"]*)"><\/div>/g, (_m, raw) =>
+    .replace(/<div class="raw-html" data-linnet-html="([^"]*)"><\/div>/g, (_m, raw) =>
       raw.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'"),
     );
   return html
@@ -76,7 +76,7 @@ describe("ObsidianTables and SafeGFM parity (te-01..15)", () => {
   });
 
   it("ends an outer-pipeless table at a non-pipe line (te-03 with two-hyphen delimiter)", () => {
-    // Basalt/CommonMark choice: `- | -` with single `-` triggers Lezer's bullet list
+    // Linnet/CommonMark choice: `- | -` with single `-` triggers Lezer's bullet list
     // endLeaf, whereas `-- | --` (help: Advanced formatting syntax.md) forms a table.
     const want = JSON.parse(readFileSync("parity/goldens/te-03/observations.json", "utf8")).reading as string;
     expect(readingText("a | b\n-- | --\n1 | 2\nplain text\n")).toBe(want);

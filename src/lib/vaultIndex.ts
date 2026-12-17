@@ -531,7 +531,7 @@ export class VaultIndex {
     const real = candidates ?? [];
     const hit = linkpathDest(p, sourceRel, real, (path) => this.meta.get(path)?.rel ?? "", ".md");
     if (hit) return hit;
-    // A bare name with no such file: Basalt also tries aliases (Obsidian leaves
+    // A bare name with no such file: Linnet also tries aliases (Obsidian leaves
     // these unresolved, so nothing is ever rewritten through one).
     if (segments.length > 1 || real.length) return null;
     const aliasCands = basename ? this.byAlias.get(basename) : undefined;

@@ -16,7 +16,7 @@ async function invoke(vault: Vault, cmd: string, args: Record<string, unknown>, 
 }
 
 test("path-taking commands refuse to reach outside the vault", async ({ vault }) => {
-  const outside = join(dirname(vault.dir), `basalt-escape-${Date.now()}`);
+  const outside = join(dirname(vault.dir), `linnet-escape-${Date.now()}`);
   const parentBefore = escapes(dirname(vault.dir));
   const b64 = Buffer.from("x").toString("base64");
   const attempts: [string, Record<string, unknown>][] = [
@@ -60,7 +60,7 @@ test.describe("with a note-relative attachment folder", () => {
 });
 
 test("write_note refuses non-Markdown targets inside the vault", async ({ vault }) => {
-  for (const rel of [".basalt/plugins/evil/main.js", ".obsidian/app.json", "Board.canvas"]) {
+  for (const rel of [".linnet/plugins/evil/main.js", ".basalt/plugins/evil/main.js", ".obsidian/app.json", "Board.canvas"]) {
     const { body } = await invoke(vault, "write_note", { path: vault.path(rel), content: "x" });
     expect(body?.error, rel).toBeTruthy();
   }
@@ -143,8 +143,8 @@ test("the server refuses to start with an empty user or password", async () => {
   const { join } = await import("node:path");
   const { ROOT } = await import("./fixture");
   for (const auth of [":", "user:", ":pass"]) {
-    const r = spawnSync(join(ROOT, "target/debug/basalt-server"), ["--vault", join(ROOT, "e2e-real/vault")], {
-      env: { ...process.env, BASALT_AUTH: auth, BASALT_PORT: "1" },
+    const r = spawnSync(join(ROOT, "target/debug/linnet-server"), ["--vault", join(ROOT, "e2e-real/vault")], {
+      env: { ...process.env, LINNET_AUTH: auth, LINNET_PORT: "1" },
       timeout: 5000,
     });
     expect(r.status, auth).toBe(1);
@@ -165,7 +165,7 @@ test("commands must be JSON, and a bad body gets a clear error", async ({ vault 
 });
 
 test("a missing folder outside the vault reads the same as an existing one", async ({ vault }) => {
-  const a = await invoke(vault, "read_note", { path: `/etc/basalt-no-such-dir-${Date.now()}/x.md` });
+  const a = await invoke(vault, "read_note", { path: `/etc/linnet-no-such-dir-${Date.now()}/x.md` });
   const b = await invoke(vault, "read_note", { path: "/etc/x.md" });
   expect(a.body?.error).toBe("path escapes vault");
   expect(b.body?.error).toBe(a.body?.error);

@@ -1,5 +1,5 @@
 // Live Preview for fenced code blocks whose language a PLUGIN registered a
-// processor for (basalt.registerMarkdownCodeBlockProcessor). Mirrors the query
+// processor for (linnet.registerMarkdownCodeBlockProcessor). Mirrors the query
 // widget: render when the caret is outside the block, reveal raw source inside.
 // The processor builds the DOM; a throwing processor is contained.
 import { RangeSetBuilder, StateField } from "@codemirror/state";

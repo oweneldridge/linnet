@@ -6,7 +6,7 @@ import { installHost, loadPlugin, unloadAll, codeBlockProcessor, type HostDeps, 
 
 const code = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../plugins/kanban/main.js"), "utf8");
 
-// Evaluate the plugin module directly (stubbed `basalt`) to reach its pure
+// Evaluate the plugin module directly (stubbed `linnet`) to reach its pure
 // static helpers — the data-safety-critical parse/serialize/locate functions.
 interface KanbanModule {
   parseBoard: (s: string) => { columns: { title: string; cards: { done: boolean; text: string }[] }[]; canonical: boolean };
@@ -17,7 +17,7 @@ interface KanbanModule {
 function loadModule(): KanbanModule {
   const module = { exports: {} as Record<string, unknown> };
   const require = (n: string) => {
-    if (n === "basalt")
+    if (n === "linnet")
       return {
         Plugin: class {
           registerMarkdownCodeBlockProcessor() {}

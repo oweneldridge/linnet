@@ -11,7 +11,7 @@
 // no query-language blocks, no inline `dv.el` reactivity, no calendar view,
 // limited `dv.pages("a" or "b")` source algebra. Runs JavaScript from your
 // notes — enable only in trusted vaults.
-const { Plugin } = require("basalt");
+const { Plugin } = require("linnet");
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 // ---- minimal Luxon DateTime ---------------------------------------------

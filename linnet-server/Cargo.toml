@@ -1,13 +1,13 @@
 [package]
-name = "basalt-server"
-version = "0.1.0"
-description = "Basalt web backend — serves the Basalt app + the vault over HTTP/SSE, using the same basalt-core vault engine as the desktop app."
+name = "linnet-server"
+version = "0.2.0"
+description = "Linnet web backend — serves the Linnet app + the vault over HTTP/SSE, using the same linnet-core vault engine as the desktop app."
 authors = ["Owen Eldridge"]
 license = "AGPL-3.0-or-later"
 edition = "2021"
 
 [dependencies]
-basalt-core = { path = "../basalt-core" }
+linnet-core = { path = "../linnet-core" }
 axum = "0.7"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal"] }
 tokio-stream = { version = "0.1", features = ["sync"] }

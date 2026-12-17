@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseObsidianImport, obsidianChord } from "./obsidianImport";
 
 describe("obsidianChord", () => {
-  it("maps modifiers + key to a Basalt chord in canonical order", () => {
+  it("maps modifiers + key to a Linnet chord in canonical order", () => {
     expect(obsidianChord(["Mod", "Shift"], "F")).toBe("mod+shift+f");
     expect(obsidianChord(["Alt"], "ArrowUp")).toBe("alt+arrowup");
     expect(obsidianChord(["Mod"], "k")).toBe("mod+k");

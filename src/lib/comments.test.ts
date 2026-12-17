@@ -58,7 +58,7 @@ describe("comments", () => {
   });
 
   // ec-15: a backslash stops a %% opening a comment, not closing one.
-  // Basalt choice: per ec-19 (N02/N10), any unescaped %% at line start opens a block
+  // Linnet choice: per ec-19 (N02/N10), any unescaped %% at line start opens a block
   // comment regardless of the character after it, so %%x%\% opens a block comment too.
   it.each([
     ["\\%\\%x\\%\\%", "\\%\\%x\\%\\%"],

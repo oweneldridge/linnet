@@ -62,15 +62,15 @@ export function buildMediaElement(kind: MediaKind, url: string, target = ""): HT
   return el;
 }
 
-/** Replace every `[data-basalt-media]` marker under `root` with a player,
+/** Replace every `[data-linnet-media]` marker under `root` with a player,
  * resolving each target through `resolve` (relative to the note). */
 export function fillMedia(
   root: HTMLElement,
   resolve: (target: string) => Promise<string | null>,
 ): void {
-  root.querySelectorAll<HTMLElement>("[data-basalt-media]").forEach((marker) => {
-    const target = marker.dataset.basaltMedia ?? "";
-    marker.removeAttribute("data-basalt-media");
+  root.querySelectorAll<HTMLElement>("[data-linnet-media]").forEach((marker) => {
+    const target = marker.dataset.linnetMedia ?? "";
+    marker.removeAttribute("data-linnet-media");
     const kind = mediaKind(mediaPath(target));
     if (!kind) return;
     void resolve(mediaPath(target)).then((url) => {

@@ -1,11 +1,11 @@
-# Basalt Roadmap
+# Linnet Roadmap
 
 Continues the phase table in [ARCHITECTURE.md](./ARCHITECTURE.md). Phases 0–2
 shipped more than originally scoped (watcher, backlinks, and the graph landed
 early); Source/Reading modes and the command palette moved into the 2.x/3.x
 hardening-and-parity track below. Phases 4–5 keep their numbers. The goal is
 **core-app parity with Obsidian** — its plugin ecosystem is deliberately out of
-scope (Basalt gets its own plugin API in Phase 5).
+scope (Linnet gets its own plugin API in Phase 5).
 
 | Phase | Deliverable | State |
 |-------|-------------|-------|
@@ -25,7 +25,7 @@ scope (Basalt gets its own plugin API in Phase 5).
 | 4.5 | Multi-vault switcher (recent vaults) + multi-window: per-window vault state (Rust security boundary keyed by window label), per-window watchers, ?vault URL restore | **shipped** |
 | 5a | Dataview-style query engine (```dataview TABLE/LIST/TASK + FROM/WHERE/SORT/GROUP BY/LIMIT/FLATTEN) + tasks; DoS-hardened; live in editor + reading | **shipped** |
 | 5b | Templater-style templates (variables, dates, cursor, prompts) — no JS eval, curated tp.* | **shipped** |
-| 5c | Basalt plugin API — in-webview plugins (basalt API: commands/code-block processors/editor extensions, .basalt/plugins loader, enable/disable, settings); off by default | **shipped** |
+| 5c | Linnet plugin API — in-webview plugins (linnet API: commands/code-block processors/editor extensions, .linnet/plugins loader with .basalt/plugins fallback, enable/disable, settings); off by default | **shipped** |
 
 ## Parity backlog (2026-07 Obsidian core-app audit)
 
@@ -52,7 +52,7 @@ zoom, `%%comments%%`, paste-URL→link, outgoing-links pane):
   **word count** status bar; **spellcheck toggle**.
 - **Medium — final batch shipped (2026-07):** **block-id autocomplete**
   (`[[Note#^…`); inline **audio/video/PDF players** (`![[file.mp3]]`); **CSS
-  snippets** (`.basalt/snippets/*.css`); **tab pinning**; per-command **hotkey
+  snippets** (`.linnet/snippets/*.css`, `.basalt/snippets/*.css`); **tab pinning**; per-command **hotkey
   assignment** UI; **folder rename/delete** (trash tree / batch-rename, data-
   safety-reviewed). **The medium/small backlog is now clear.**
 - **Polish batch shipped (2026-07):** self-contained **MathML export**;
@@ -75,7 +75,7 @@ zoom, `%%comments%%`, paste-URL→link, outgoing-links pane):
   delete/rename-aware). Each shipped with a full adversarial data-safety review.
 
 Out of scope by design: Obsidian Sync/Publish (paid services), the mobile app,
-and running Obsidian's own community plugins (Basalt has its own plugin API).
+and running Obsidian's own community plugins (Linnet has its own plugin API).
 
 ## Ground rules (carried forward from the audit)
 

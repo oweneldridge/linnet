@@ -1,8 +1,8 @@
 # Parity harness
 
-- One case is one folder: a starting vault, a steps file and a compare file. `record` runs the steps in Obsidian once and saves what it left on disk, plus what the case asked to observe, as a golden. `check` runs the same steps in Basalt on a fresh copy and diffs against the golden, so CI and Basalt-only runs never need Obsidian.
+- One case is one folder: a starting vault, a steps file and a compare file. `record` runs the steps in Obsidian once and saves what it left on disk, plus what the case asked to observe, as a golden. `check` runs the same steps in Linnet on a fresh copy and diffs against the golden, so CI and Linnet-only runs never need Obsidian.
 - The case author writes every case, and the machinery decides nothing about which cases exist. The Obsidian driver can be swapped: a manual checklist, or the documented Obsidian CLI once it's enabled. Each driver says which step kinds and probes it supports. A case it can't run is reported as skipped, never as passing, and so is any output the harness can't parse.
-- Cases live in the Basalt repo under `parity/cases/<id>/` and goldens under `parity/goldens/<id>/`. The machinery lives under `parity/harness/`. Goldens are written only by `record`, never by hand.
+- Cases live in the Linnet repo under `parity/cases/<id>/` and goldens under `parity/goldens/<id>/`. The machinery lives under `parity/harness/`. Goldens are written only by `record`, never by hand.
 - Runs go to `~/parity-vaults/<stamp>-record` or `-check`, outside iCloud. The harness refuses any vault path inside iCloud (`~/Library/Mobile Documents`), a folder in `PARITY_PROTECT` (colon-separated), or a vault Obsidian already lists outside `~/parity-vaults/`.
 
 ## Case folder
@@ -92,7 +92,7 @@ Some behaviour leaves nothing on disk. `observe` records a named value from a fi
 | `reading-text` | Reading view's visible text for the note, whitespace collapsed. Manual and UI drivers only |
 | `status-bar` | list of visible status bar strings in order; optional `path` opens the note first. Manual and UI drivers only |
 
-New probes get added to this table first, then to every driver. A driver that lacks a probe skips the case. Basalt's driver can also leave one probe unread; see [Basalt's driver](#basalts-driver). Probes compare values, not how an app lays them out.
+New probes get added to this table first, then to every driver. A driver that lacks a probe skips the case. Linnet's driver can also leave one probe unread; see [Linnet's driver](#linnets-driver). Probes compare values, not how an app lays them out.
 
 ### compare.json
 
@@ -101,7 +101,7 @@ Defaults when the file is missing:
 ```json
 {
   "files": "all",
-  "ignore": [".obsidian/**", ".trash/**", ".basalt/**", "**/.DS_Store"],
+  "ignore": [".obsidian/**", ".trash/**", ".linnet/**", ".basalt/**", "**/.DS_Store"],
   "observations": "all"
 }
 ```
@@ -128,8 +128,8 @@ parity/goldens/<id>/
 ~/parity-vaults/<stamp>-record|check/
   cases/<id>/            copy of each case as run
   obsidian/<id>/         Obsidian's vault after the steps (record only)
-  basalt/<id>/           Basalt's vault after the steps (check only)
-  observations.json      { "<id>": { "obsidian": {...}, "basalt": {...} } }
+  linnet/<id>/           Linnet's vault after the steps (check only)
+  observations.json      { "<id>": { "obsidian": {...}, "linnet": {...} } }
   report.json            per case: same | differs | skipped | stale (with reason), plus the diff
   report.md              the same, for reading
 ```
@@ -138,7 +138,7 @@ parity/goldens/<id>/
 
 ## Drivers
 
-Each driver is a module in `parity/harness/drivers/` with the same small interface: which step kinds and probes it supports, open a vault folder, run one step, read one probe, close the vault. `--obsidian=<driver>` picks Obsidian's; Basalt's is always the web build on `basalt-server`, driven with Playwright through the UI.
+Each driver is a module in `parity/harness/drivers/` with the same small interface: which step kinds and probes it supports, open a vault folder, run one step, read one probe, close the vault. `--obsidian=<driver>` picks Obsidian's; Linnet's is always the web build on `linnet-server`, driven with Playwright through the UI.
 
 - `manual`: prints a numbered checklist per case for a person to do in Obsidian, then waits. Observations are typed in at a prompt. This is how the Oct 13 rename run worked.
 - `cli`: the documented Obsidian CLI (needs the 1.12.7+ installer and the one-time switch in Settings > General). Only the documented, non-developer commands: never `eval`, any `dev:` command or `devtools`. It works in one vault registered once by hand, `~/parity-vaults/obsidian-fixture` (or `PARITY_OBSIDIAN_VAULT`). That vault keeps Obsidian's default settings except "Automatically update internal links", which is on, because otherwise a rename waits on a dialog; the run stops if it's off. Each case's files are swapped into it, and cases with `settings` are skipped for now. `vault=` comes first on every call, and before touching anything the driver checks that `vault=` reaches the fixture's own folder. Rename, move and delete targets must resolve inside it. If the fixture vault isn't registered with Obsidian, the run stops and says so; it never edits Obsidian's config to register one.
@@ -179,17 +179,17 @@ npm run parity:record -- --obsidian=manual|cli [--tag=links] [--case=<id>]
 npm run parity:check [-- [--tag=links] [--case=<id>]]
 ```
 
-`record` prepares the run folder, runs Obsidian's side with the chosen driver and writes goldens. `check` builds Basalt (`vite build`, `cargo build -p basalt-server`), runs Basalt's side unattended against every case that has a fresh golden, and writes the report. It exits non-zero if any case differs.
+`record` prepares the run folder, runs Obsidian's side with the chosen driver and writes goldens. `check` builds Linnet (`vite build`, `cargo build -p linnet-server`), runs Linnet's side unattended against every case that has a fresh golden, and writes the report. It exits non-zero if any case differs.
 
-### Basalt's driver
+### Linnet's driver
 
 `check` goes through the web build's UI, and that can't read everything:
 
-- A `settings` key Basalt doesn't read skips the case, because it would otherwise run as if the key weren't set. `alwaysUpdateLinks: true` still runs, since Basalt's rename always does that. As Basalt learns a key, add it to `READS` in `drivers/basalt.spec.ts`.
+- A `settings` key Linnet doesn't read skips the case, because it would otherwise run as if the key weren't set. `alwaysUpdateLinks: true` still runs, since Linnet's rename always does that. As Linnet learns a key, add it to `READS` in `drivers/linnet.spec.ts`.
 - The side panels only follow notes, so a probe whose `path` isn't a `.md` file goes unread. The rest of the case still counts: the report says `not read:` beside it and the summary counts those cases. A case that only reads and has nothing left to read is skipped.
-- `answer` clicks in Basalt's own dialogs, which are `<dialog>` elements. Basalt asks some things with the browser's `confirm()`, which has no labels to match, so no case can answer one, and Playwright dismisses any that comes up outside a `delete`. If Basalt asks nothing, the case errors and the Playwright output says why.
+- `answer` clicks in Linnet's own dialogs, which are `<dialog>` elements. Linnet asks some things with the browser's `confirm()`, which has no labels to match, so no case can answer one, and Playwright dismisses any that comes up outside a `delete`. If Linnet asks nothing, the case errors and the Playwright output says why.
 - `select`, `paste` and `"caret"` set single or multiple selections through CodeMirror, as the caret already was, and a paste is a paste event carrying the text and any HTML. Cmd-Shift-V can't be sent that way, so a plain paste skips the case.
-- `select-files` clicks one file in the explorer, or skips when more than one path is asked because Basalt has no multi-file selection.
+- `select-files` clicks one file in the explorer, or skips when more than one path is asked because Linnet has no multi-file selection.
 - `status-bar` reads trimmed text items from `.status-bar .status-bar-item` in order.
 - `unresolved` reads the Links view one note at a time. No default layout shows that view, so the driver adds it to the saved layout before the case's steps. It lists a dead link once per note, ignoring case, and keeps the text as written, so `[[Nope.md]]` reads as `Nope.md`. A vault with a canvas leaves the probe unread.
 

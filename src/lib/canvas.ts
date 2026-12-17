@@ -15,7 +15,7 @@ interface NodeBase {
   /** Preset "1".."6" or a "#rrggbb" hex. */
   color?: string;
   /** The original parsed object, so serializeCanvas can round-trip fields
-   * Basalt doesn't model (Obsidian extensions like styleAttributes, future
+   * Linnet doesn't model (Obsidian extensions like styleAttributes, future
    * JSON Canvas fields) instead of silently dropping them on save. */
   raw?: Record<string, unknown>;
 }
@@ -55,9 +55,9 @@ export interface CanvasEdge {
 export interface CanvasData {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
-  /** Source nodes/edges Basalt can't model (unknown/future/plugin node types,
+  /** Source nodes/edges Linnet can't model (unknown/future/plugin node types,
    * malformed payloads). Kept verbatim and re-emitted on save so editing a
-   * canvas never deletes entries Basalt merely doesn't understand. Not rendered. */
+   * canvas never deletes entries Linnet merely doesn't understand. Not rendered. */
   passNodes?: unknown[];
   passEdges?: unknown[];
   /** Top-level canvas keys other than nodes/edges, preserved on save. */
@@ -71,7 +71,7 @@ const own = (o: Record<string, unknown>, k: string, v: unknown) =>
   Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
 
 /** Serialize a CanvasData back to JSON Canvas text (tab-indented, like
- * Obsidian). Fields Basalt models are written from the live node/edge; any OTHER
+ * Obsidian). Fields Linnet models are written from the live node/edge; any OTHER
  * field present in the original file (`raw`) is preserved so an edit never
  * silently drops Obsidian extensions or future spec fields. Geometry is rounded
  * so drags don't produce noisy sub-pixel diffs. */
@@ -127,7 +127,7 @@ export function serializeCanvas(data: CanvasData): string {
     put(o, "label", e.label);
     return o;
   });
-  // Re-append verbatim the entries Basalt didn't model, and preserve any
+  // Re-append verbatim the entries Linnet didn't model, and preserve any
   // top-level keys, so a save is non-destructive.
   const raw = data.topRaw ?? {};
   const all: Record<string, unknown> = {
@@ -256,7 +256,7 @@ export function parseCanvas(json: string): CanvasData | null {
       color: str(n.color),
       raw: n, // keep the original so a later save preserves unmodeled fields
     };
-    // A node Basalt can model AND with a unique id becomes interactive; anything
+    // A node Linnet can model AND with a unique id becomes interactive; anything
     // else (unknown type, bad payload, missing/duplicate id) is preserved
     // verbatim so a save never deletes it.
     if (id && !seenNodes.has(id)) {
@@ -352,7 +352,7 @@ export function withGroupContents(nodes: CanvasNode[], ids: Iterable<string>): S
   return out;
 }
 
-/** Where in `passNodes` the nodes Basalt doesn't model lie wholly inside a
+/** Where in `passNodes` the nodes Linnet doesn't model lie wholly inside a
  * group among `ids`, so they move with it too. */
 export function passInGroups(data: CanvasData, ids: Set<string>): number[] {
   const groups = data.nodes.filter((g) => g.type === "group" && ids.has(g.id));

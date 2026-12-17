@@ -1,5 +1,5 @@
 // Templater Lite — insert templates written in Templater syntax. A pragmatic
-// subset of the Templater plugin, built on Basalt's own plugin API.
+// subset of the Templater plugin, built on Linnet's own plugin API.
 //
 // Supported in a template:
 //   <% tp.file.title %>            interpolation (auto-awaited, method chaining)
@@ -17,7 +17,7 @@
 // NOT full Templater: no tp.hooks, no dynamic commands, single cursor (no
 // tabstops). Runs JavaScript from your templates and user scripts, so enable it only
 // in trusted vaults.
-const { Plugin, Notice, PluginSettingTab } = require("basalt");
+const { Plugin, Notice, PluginSettingTab } = require("linnet");
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const CURSOR = "@@TP_CURSOR@@"; // sentinel; stripped, its position becomes the caret

@@ -152,7 +152,7 @@ test.describe("moving a note while its title rename runs", () => {
     await page.evaluate(() => {
       const target = [...document.querySelectorAll<HTMLElement>(".tree-row.folder")].find((r) => r.textContent?.includes("Work"))!;
       const dt = new DataTransfer();
-      dt.setData("application/x-basalt-note", document.querySelector<HTMLElement>(".tree-row.file.active")!.dataset.path!);
+      dt.setData("application/x-linnet-note", document.querySelector<HTMLElement>(".tree-row.file.active")!.dataset.path!);
       target.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
     });
     await expect.poll(() => vault.exists("Work/Alpha Retitled.md"), { timeout: 10000 }).toBe(true);

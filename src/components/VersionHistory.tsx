@@ -34,7 +34,7 @@ export function VersionHistory({ noteName, snapshots, onRestore, onClose }: Prop
         </div>
         {snapshots.length === 0 ? (
           <div className="vh-empty">
-            No snapshots yet. Basalt saves a version periodically as you edit — check back later.
+            No snapshots yet. Linnet saves a version periodically as you edit — check back later.
           </div>
         ) : (
           <div className="vh-body">

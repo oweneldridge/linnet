@@ -18,7 +18,7 @@ test.beforeEach(async ({ page }) => {
 const reading = (page: import("@playwright/test").Page) => page.locator(".pane:not(.dock) .reading-view");
 const activeTab = (page: import("@playwright/test").Page) => page.locator(".pane:not(.dock) .tab.active .tab-name").first();
 
-test("an obsidian:// link to this vault opens the note in Basalt", async ({ page }) => {
+test("an obsidian:// link to this vault opens the note in Linnet", async ({ page }) => {
   await reading(page).getByRole("link", { name: "same vault" }).click();
   await expect(activeTab(page)).toHaveText("Ideas");
 });
@@ -34,7 +34,7 @@ test("an obsidian:// search link opens Search with the query", async ({ page }) 
   await expect(page.getByRole("dialog").getByRole("combobox").or(page.getByRole("dialog").locator("input")).first()).toHaveValue("later");
 });
 
-test("a link to another vault isn't handled in Basalt", async ({ page }) => {
+test("a link to another vault isn't handled in Linnet", async ({ page }) => {
   await reading(page).getByRole("link", { name: "other vault" }).click();
   await expect(activeTab(page)).toHaveText("Links");
 });

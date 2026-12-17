@@ -1,5 +1,5 @@
 // The parity test vault: the same notes once per link setting, so a rename
-// can be done by hand in Obsidian and by script in Basalt and the files diffed.
+// can be done by hand in Obsidian and by script in Linnet and the files diffed.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 

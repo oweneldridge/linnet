@@ -87,7 +87,7 @@ describe("plugin host", () => {
     const { host, notices } = fakeHost();
     installHost(host);
     const code = `
-      const { Plugin, Notice } = require("basalt");
+      const { Plugin, Notice } = require("linnet");
       module.exports = class extends Plugin {
         async onload() {
           new Notice("loaded " + this.app.vault.getName());
@@ -115,7 +115,7 @@ describe("plugin host", () => {
     const { host, notices } = fakeHost();
     installHost(host);
     const code = `
-      const { Plugin, Notice } = require("basalt");
+      const { Plugin, Notice } = require("linnet");
       module.exports = class extends Plugin {
         onload() {
           this.addCommand({ id: "c", name: "C", callback: () => {} });
@@ -146,7 +146,7 @@ describe("plugin host", () => {
     });
     installHost(host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() { globalThis.__left = this; }
         async onunload() { await this.saveData({ bye: 1 }); }
@@ -181,7 +181,7 @@ describe("plugin host", () => {
       const { host, notices } = fakeHost();
       installHost(host);
       const code = `
-        const { Plugin, Notice } = require("basalt");
+        const { Plugin, Notice } = require("linnet");
         module.exports = class extends Plugin {
           onload() { this.register(() => new Notice("cleaned")); }
           onunload() { return new Promise(() => {}); }
@@ -206,7 +206,7 @@ describe("plugin host", () => {
     let finish = () => {};
     (globalThis as any).__slowBye = new Promise<void>((r) => (finish = r));
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin { onunload() { return globalThis.__slowBye; } };
     `;
     await loadPlugin(info({ id: "slow-bye", code }));
@@ -234,7 +234,7 @@ describe("plugin host", () => {
     g.__hits = [];
     g.__cleaned = [];
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         async onload() {
           globalThis.__entered();
@@ -295,7 +295,7 @@ describe("plugin host", () => {
     });
     installHost(host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin { onload() { globalThis.__mine = this; } };
     `;
     await loadPlugin(info({ id: "mine", code }));
@@ -348,7 +348,7 @@ describe("plugin host", () => {
 
     // a plugin that persists data
     const code2 = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         async onload() {
           const d = await this.loadData();
@@ -360,7 +360,7 @@ describe("plugin host", () => {
     expect(JSON.parse(saved["counter"])).toEqual({ count: 5 });
   });
 
-  it("require of anything other than 'basalt' throws (bubbles as a load error)", async () => {
+  it("require of anything other than 'linnet'/'basalt' throws (bubbles as a load error)", async () => {
     installHost(fakeHost().host);
     const code = `const fs = require("fs");`;
     await expect(loadPlugin(info({ id: "bad", code }))).rejects.toThrow(/not available/);
@@ -370,7 +370,7 @@ describe("plugin host", () => {
   it("a throwing onload rolls back atomically — no dangling command, not loaded", async () => {
     installHost(fakeHost().host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() { this.addCommand({ id: "x", name: "X", callback: () => {} }); throw new Error("boom"); }
       };
@@ -385,7 +385,7 @@ describe("plugin host", () => {
     const { host, notices } = fakeHost();
     installHost(host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() {
           this.registerMarkdownCodeBlockProcessor("mermaid", () => {});
@@ -422,7 +422,7 @@ describe("plugin events", () => {
     installHost(host);
     (globalThis as any).__events = [];
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() {
           this.registerEvent(this.app.vault.on("modify", (f) => globalThis.__events.push(["modify", f.path])));
@@ -462,7 +462,7 @@ describe("plugin events", () => {
     const g = globalThis as any;
     g.__heard = [];
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin { onload() {
         globalThis["__" + this.manifest.id] = this;
         this.app.vault.on("create", (f) => globalThis.__heard.push(this.manifest.id + ":" + f.path));
@@ -503,7 +503,7 @@ describe("plugin events", () => {
   it("tells which plugins listen for a vault event, until they unload or let go", async () => {
     installHost(fakeHost().host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() {
           this.registerEvent(this.app.vault.on("create", () => {}));
@@ -524,7 +524,7 @@ describe("plugin events", () => {
   it("counts one callback subscribed twice as two subscriptions, as Obsidian runs it", async () => {
     installHost(fakeHost().host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() {
           const cb = () => { globalThis.__twice = (globalThis.__twice ?? 0) + 1; };
@@ -549,7 +549,7 @@ describe("plugin events", () => {
   it("runs a workspace callback subscribed twice twice, and each off() ends one", async () => {
     installHost(fakeHost().host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() {
           const cb = () => { globalThis.__opened = (globalThis.__opened ?? 0) + 1; };
@@ -573,7 +573,7 @@ describe("plugin events", () => {
     let finish = () => {};
     (globalThis as any).__gate = new Promise<void>((r) => (finish = r));
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin { async onload() { await globalThis.__gate; } };
     `;
     const loading = loadPlugin(info({ id: "slow-start", code }));
@@ -592,18 +592,18 @@ describe("plugin events", () => {
     (globalThis as any).__domhits = 0;
     (globalThis as any).__el = new EventTarget();
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() {
-          this.registerDomEvent(globalThis.__el, "basalt-test-evt", () => globalThis.__domhits++);
+          this.registerDomEvent(globalThis.__el, "linnet-test-evt", () => globalThis.__domhits++);
         }
       };
     `;
     await loadPlugin(info({ id: "iv", code }));
-    (globalThis as any).__el.dispatchEvent(new Event("basalt-test-evt"));
+    (globalThis as any).__el.dispatchEvent(new Event("linnet-test-evt"));
     expect((globalThis as any).__domhits).toBe(1);
     await unloadPlugin("iv");
-    (globalThis as any).__el.dispatchEvent(new Event("basalt-test-evt"));
+    (globalThis as any).__el.dispatchEvent(new Event("linnet-test-evt"));
     expect((globalThis as any).__domhits).toBe(1); // no further hits after unload
   });
 });
@@ -613,7 +613,7 @@ describe("plugin settings tabs", () => {
     const { host } = fakeHost();
     installHost(host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() { this.addSettingTab({ containerEl: { tagName: "DIV" }, display: () => {} }); }
       };
@@ -632,7 +632,7 @@ describe("plugin metadata cache", () => {
     installHost(host);
     (globalThis as any).__cache = null;
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() { globalThis.__cache = this.app.metadataCache.getFileCache("A.md"); }
       };
@@ -652,7 +652,7 @@ describe("plugin registerView", () => {
     const { host } = fakeHost();
     installHost(host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() { this.registerView("v1", "My View", (el) => { el.textContent = "hi"; }); }
       };
@@ -676,7 +676,7 @@ describe("plugin vault mutations", () => {
     });
     installHost(host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         async onload() {
           await this.app.vault.delete("A.md");
@@ -697,7 +697,7 @@ describe("plugin vault mutations", () => {
     });
     installHost(host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         async onload() {
           await this.app.vault.process("A.md", (s) => s.toUpperCase());
@@ -737,6 +737,18 @@ describe("enabled plugins are tied to their code", () => {
     saveEnabled("/v", ["p"]);
     expect((await vetEnabledPlugins("/v", [plugin("old")])).run).toHaveLength(1);
     expect((await vetEnabledPlugins("/v", [plugin("new")])).changed).toHaveLength(1);
+  });
+
+  it("migrates legacy basalt.plugins.* keys to linnet.plugins.* on read", async () => {
+    store.clear();
+    store.set("basalt.plugins.enabled./v", JSON.stringify(["p"]));
+    expect(loadEnabled("/v")).toEqual(["p"]);
+    expect(store.get("linnet.plugins.enabled./v")).toBe(JSON.stringify(["p"]));
+
+    const oldHash = sha256Hex("old");
+    store.set("basalt.plugins.hashes./v", JSON.stringify({ p: oldHash }));
+    expect((await vetEnabledPlugins("/v", [plugin("old")])).run.map((p) => p.id)).toEqual(["p"]);
+    expect((await vetEnabledPlugins("/v", [plugin("tampered")])).changed.map((p) => p.id)).toEqual(["p"]);
   });
 });
 
@@ -839,7 +851,7 @@ describe("dataviewjs per-block approval gate", () => {
       info({
         id: "dv-and-greet",
         code: `
-          const { Plugin } = require("basalt");
+          const { Plugin } = require("linnet");
           module.exports = class extends Plugin {
             onload() {
               this.registerMarkdownCodeBlockProcessor("dataviewjs", (src, el) => {
@@ -927,17 +939,17 @@ describe("dataviewjs per-block approval gate", () => {
 });
 
 describe("ES module plugin loader and SHA-256 fallback", () => {
-  it("wraps CommonJS exports, require('basalt'), and trailing comments into a working ES module", async () => {
+  it("wraps CommonJS exports, require('linnet'), and trailing comments into a working ES module", async () => {
     const { host } = fakeHost();
     installHost(host);
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       exports.helper = (x) => x + 1;
       class Wrapped extends Plugin {}
       module.exports = Object.assign(Wrapped, { helper: exports.helper });
       // trailing comment without newline`;
     const wrapped = wrapPluginModule("wrap-test", code);
-    expect(wrapped).toContain('globalThis.__basaltRequire("wrap-test", n)');
+    expect(wrapped).toContain('globalThis.__linnetRequire("wrap-test", n)');
     expect(wrapped).toContain("// trailing comment without newline\nexport default module.exports;\n");
 
     const url = `data:text/javascript;base64,${Buffer.from(wrapped, "utf8").toString("base64")}`;
@@ -948,13 +960,23 @@ describe("ES module plugin loader and SHA-256 fallback", () => {
     await unloadPlugin("wrap-test");
 
     const exportsOnly = `
-      const { Notice } = require("basalt");
+      const { Notice } = require("linnet");
       exports.onload = () => { new Notice("via-exports"); };
     `;
     const { host: host2, notices } = fakeHost();
     installHost(host2);
     await loadPlugin(info({ id: "exports-only", code: exportsOnly }));
     expect(notices).toEqual(["via-exports"]);
+
+    const legacyCode = `
+      const { Notice } = require("basalt");
+      module.exports = class { onload() { new Notice("legacy-compat"); } };
+    `;
+    const { host: host3, notices: notices3 } = fakeHost();
+    installHost(host3);
+    await loadPlugin(info({ id: "legacy-compat", code: legacyCode }));
+    expect(notices3).toEqual(["legacy-compat"]);
+    expect((globalThis as Record<string, unknown>).__basaltRequire).toBe((globalThis as Record<string, unknown>).__linnetRequire);
   });
 
   it("uses loadPluginModule/revokePluginModule, handles reload cache-busting, and cancels cleanly mid-import", async () => {
@@ -973,7 +995,7 @@ describe("ES module plugin loader and SHA-256 fallback", () => {
     installHost(host);
 
     const code = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() { globalThis.__modRuns = (globalThis.__modRuns ?? 0) + 1; }
       };
@@ -995,10 +1017,10 @@ describe("ES module plugin loader and SHA-256 fallback", () => {
     expect((globalThis as Record<string, unknown>).__modRuns).toBe(2);
 
     // Cache-buster query param helper adds ?v=<seq> for scheme/http URLs and skips blob:/data:.
-    expect(appendReloadVersion("basalt-plugin://localhost/mod/abc.js", 3)).toBe("basalt-plugin://localhost/mod/abc.js?v=3");
+    expect(appendReloadVersion("linnet-plugin://localhost/mod/abc.js", 3)).toBe("linnet-plugin://localhost/mod/abc.js?v=3");
     expect(appendReloadVersion("/api/plugin/mod/abc.js", 4)).toBe("/api/plugin/mod/abc.js?v=4");
-    expect(appendReloadVersion("http://basalt-plugin.localhost/mod/abc.js?x=1", 5)).toBe(
-      "http://basalt-plugin.localhost/mod/abc.js?x=1&v=5",
+    expect(appendReloadVersion("http://linnet-plugin.localhost/mod/abc.js?x=1", 5)).toBe(
+      "http://linnet-plugin.localhost/mod/abc.js?x=1&v=5",
     );
     expect(appendReloadVersion("blob:http://localhost/123", 6)).toBe("blob:http://localhost/123");
     expect(appendReloadVersion("data:text/javascript;base64,QQ==", 7)).toBe("data:text/javascript;base64,QQ==");
@@ -1016,7 +1038,7 @@ describe("ES module plugin loader and SHA-256 fallback", () => {
       }).host,
     );
     const midCode = `
-      const { Plugin } = require("basalt");
+      const { Plugin } = require("linnet");
       module.exports = class extends Plugin {
         onload() { globalThis.__midOnload = true; }
       };
@@ -1039,7 +1061,7 @@ describe("ES module plugin loader and SHA-256 fallback", () => {
   it("pure-JS sha256Hex and codeHash fallback match NIST vectors and WebCrypto", async () => {
     expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     expect(sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    const utf8Sample = "é—🚀 basalt plugin code";
+    const utf8Sample = "é—🚀 linnet plugin code";
     const subtleHash = await codeHash(utf8Sample);
     expect(sha256Hex(utf8Sample)).toBe(subtleHash);
 

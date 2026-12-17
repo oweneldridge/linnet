@@ -61,7 +61,7 @@ async function open(page: Page, remote: boolean): Promise<string[]> {
   await page.addInitScript(
     ([files, on]) => {
       (window as unknown as { __mockExtraFiles: Record<string, string> }).__mockExtraFiles = files as Record<string, string>;
-      localStorage.setItem("basalt-remote-images", String(on));
+      localStorage.setItem("linnet-remote-images", String(on));
     },
     [extra, remote] as const,
   );
@@ -98,7 +98,7 @@ test("the setting is a labelled checkbox in Settings", async ({ page }) => {
   const box = page.getByRole("checkbox", { name: "Load remote images" });
   await expect(box).toBeChecked();
   await box.uncheck();
-  expect(await page.evaluate(() => localStorage.getItem("basalt-remote-images"))).toBe("false");
+  expect(await page.evaluate(() => localStorage.getItem("linnet-remote-images"))).toBe("false");
   // The page now refuses remote images until it reloads, and says so.
   await box.check();
   await expect(page.getByRole("checkbox", { name: /Load remote images \(after a reload\)/ })).toBeChecked();

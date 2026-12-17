@@ -1,10 +1,10 @@
 # Parity gaps — UX/UI, layout, plugins (2026-07-08 review)
 
-Evidence-based review of Basalt vs Obsidian in the three areas most behind
+Evidence-based review of Linnet vs Obsidian in the three areas most behind
 (aside from the by-design exclusions: Sync/Publish, mobile, marketplaces).
 Ordered by leverage (impact ÷ effort). Checked items are done.
 
-## Plugin API (Basalt's own API — the weakest area)
+## Plugin API (Linnet's own API — the weakest area)
 
 - [x] **Event system** — `app.vault.on(create|delete|rename|modify)`,
       `app.workspace.on(file-open|active-leaf-change)`, `plugin.registerEvent`,

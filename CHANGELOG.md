@@ -1,10 +1,28 @@
 # Changelog
 
-All notable changes to Basalt are documented here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Basalt aims to
+All notable changes to Linnet (formerly Basalt) are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Linnet aims to
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-17
+
+### Changed
+
+- **Renamed Basalt to Linnet:** switched desktop bundle identifier from
+  `dev.basalt.desktop` to `md.linnet.app`, Rust crates to `linnet-core` /
+  `linnet-server` / `linnet-desktop` (`linnet`), npm package to `linnet-md`, CLI
+  command to `linnet`, plugin API module/scheme to `require("linnet")` and
+  `linnet-plugin://`, and regenerated desktop/web finch icons.
+- **Backward compatibility:** first desktop launch copies existing
+  `dev.basalt.desktop` WebView storage if `md.linnet.app` data is missing;
+  `linnet.*` / `linnet-*` `localStorage` keys migrate from legacy `basalt.*` /
+  `basalt-*` keys on read while IndexedDB `"basalt-snapshots"` stays unchanged
+  to preserve version history; `.linnet/` reads fall back to `.basalt/`;
+  `$LINNET_VAULT` / `LINNET_*` server env vars fall back to legacy `BASALT_*`
+  names; `linnet://`, `require("linnet")`, and ```` ```linnet-query```` also
+  accept legacy `basalt://`, `require("basalt")`, and ```` ```basalt-query````.
 
 ### Added
 

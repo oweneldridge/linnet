@@ -1,6 +1,9 @@
 // Recent-vaults list, persisted in localStorage and shared across windows.
 
-const RECENT_VAULTS_KEY = "basalt.recentVaults";
+import { getStored, setStored } from "./storage";
+
+const RECENT_VAULTS_KEY = "linnet.recentVaults";
+const LEGACY_RECENT_VAULTS_KEY = "basalt.recentVaults";
 const RECENT_VAULTS_MAX = 12;
 
 /** A recently-opened vault, most-recent first. */
@@ -18,7 +21,7 @@ export function vaultName(path: string): string {
 
 export function loadRecentVaults(): RecentVault[] {
   try {
-    const raw = localStorage.getItem(RECENT_VAULTS_KEY);
+    const raw = getStored(RECENT_VAULTS_KEY, LEGACY_RECENT_VAULTS_KEY);
     const arr = raw ? (JSON.parse(raw) as RecentVault[]) : [];
     return Array.isArray(arr)
       ? arr.filter((r) => r && typeof r.path === "string" && typeof r.name === "string")
@@ -33,17 +36,17 @@ export function pushRecentVault(path: string, now: number): RecentVault[] {
   const list = loadRecentVaults().filter((r) => r.path !== path);
   list.unshift({ path, name: vaultName(path), ts: now });
   const capped = list.slice(0, RECENT_VAULTS_MAX);
-  try {
-    localStorage.setItem(RECENT_VAULTS_KEY, JSON.stringify(capped));
-  } catch {
-    /* quota — non-fatal */
-  }
+  setStored(RECENT_VAULTS_KEY, LEGACY_RECENT_VAULTS_KEY, JSON.stringify(capped));
   return capped;
 }
 
-/** Per-window workspace-layout key. The main window keeps the historic
- * unprefixed key (existing saved layouts still restore); other windows are
- * session-scoped so two windows on one vault don't clobber each other. */
+/** Per-window workspace-layout key. The main window keeps the unprefixed key;
+ * other windows are session-scoped so two windows on one vault don't clobber each other. */
 export function workspaceKey(vault: string, windowLabel: string): string {
+  return windowLabel === "main" ? `linnet.workspace.${vault}` : `linnet.workspace.${vault}::${windowLabel}`;
+}
+
+/** Legacy workspace-layout key (pre-rename) for one-time migration on load. */
+export function legacyWorkspaceKey(vault: string, windowLabel: string): string {
   return windowLabel === "main" ? `basalt.workspace.${vault}` : `basalt.workspace.${vault}::${windowLabel}`;
 }

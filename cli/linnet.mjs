@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// basalt — command-line access to a Basalt/Obsidian vault. Operates directly on
+// linnet — command-line access to a Linnet/Obsidian vault. Operates directly on
 // the vault's Markdown files (no running app required), so it's usable headless
-// (e.g. in scripts and automation). `open` hands a basalt:// URI to the OS.
+// (e.g. in scripts and automation). `open` hands a linnet:// URI to the OS.
 import { existsSync, statSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { spawn } from "node:child_process";
 import { run } from "./core.mjs";
 
 // Directories never treated as note content.
-const SKIP = new Set([".obsidian", ".basalt", ".trash", ".git", "node_modules"]);
+const SKIP = new Set([".obsidian", ".linnet", ".basalt", ".trash", ".git", "node_modules"]);
 
 function listMarkdown(root) {
   const out = [];

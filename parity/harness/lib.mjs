@@ -35,7 +35,7 @@ export const PROBES = {
   "status-bar": { path: "optional" },
 };
 
-export const DEFAULT_IGNORE = [".obsidian/**", ".trash/**", ".basalt/**", "**/.DS_Store"];
+export const DEFAULT_IGNORE = [".obsidian/**", ".trash/**", ".linnet/**", ".basalt/**", "**/.DS_Store"];
 const NORMALISE = new Set(["final-newline", "json-key-order"]);
 
 export class CaseError extends Error {}

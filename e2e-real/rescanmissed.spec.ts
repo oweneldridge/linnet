@@ -12,7 +12,7 @@ test("an external edit seen only by a reconnect rescan is not overwritten by a n
   await page.keyboard.press("End");
   await page.keyboard.type(" MINE");
   await page.waitForTimeout(1200); // autosave fails while the server is gone; edit stays pending
-  vault.write("Ideas.md", "# Ideas\n\nTHEIRS written while Basalt was offline\n");
+  vault.write("Ideas.md", "# Ideas\n\nTHEIRS written while Linnet was offline\n");
   await vault.start(); // SSE reconnects -> full resync (rescan)
   await page.waitForTimeout(4000);
   const conflictAfterResync = await page.locator(".conflict").isVisible();

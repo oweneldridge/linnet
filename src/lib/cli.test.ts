@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, findVaultRoot, resolveNote, searchNotes, noteRelForTitle, openUri, run } from "../../cli/core.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const BIN = join(here, "../../cli/basalt.mjs");
+const BIN = join(here, "../../cli/linnet.mjs");
 
 // ---- fake io for run() ----------------------------------------------------
 function makeIo(vault: string, files: Record<string, string>, env: Record<string, string> = {}) {
@@ -18,7 +18,7 @@ function makeIo(vault: string, files: Record<string, string>, env: Record<string
   const store = { ...files }; // abs path → content
   const io = {
     cwd: "/wherever",
-    env: { BASALT_VAULT: vault, ...env },
+    env: { LINNET_VAULT: vault, ...env },
     fileExists: (p: string) => p in store || p === vault + "/.obsidian",
     isDir: (p: string) => p === vault,
     listMarkdown: (root: string) =>
@@ -38,7 +38,7 @@ function makeIo(vault: string, files: Record<string, string>, env: Record<string
 const VAULT = "/v";
 const FILES = {
   "/v/Journal/2026-07-05.md": "# 2026-07-05\nMet Alice about the API.\n",
-  "/v/Projects/Basalt.md": "# Basalt\nAnti-enshittification PKM.\n- [ ] ship the CLI\n",
+  "/v/Projects/Linnet.md": "# Linnet\nAnti-enshittification PKM.\n- [ ] ship the CLI\n",
   "/v/Index.md": "welcome\n",
 };
 
@@ -50,20 +50,22 @@ describe("cli core helpers", () => {
     expect(p.opts).toEqual({ limit: "5", json: true, vault: "/x" });
   });
 
-  it("findVaultRoot walks up to an .obsidian/.basalt marker", () => {
+  it("findVaultRoot walks up to an .obsidian/.linnet/.basalt marker", () => {
     const io = { fileExists: (p: string) => p === "/home/me/vault/.obsidian" };
     expect(findVaultRoot("/home/me/vault/Journal/sub", io)).toBe("/home/me/vault");
+    expect(findVaultRoot("/v/sub", { fileExists: (p: string) => p === "/v/.linnet" })).toBe("/v");
+    expect(findVaultRoot("/v/sub", { fileExists: (p: string) => p === "/v/.basalt" })).toBe("/v");
     expect(findVaultRoot("/tmp/nowhere", { fileExists: () => false })).toBeNull();
   });
 
   it("resolveNote prefers exact rel, then basename, then contains", () => {
     const notes = [
       { rel: "Journal/2026-07-05.md", path: "a" },
-      { rel: "Projects/Basalt.md", path: "b" },
+      { rel: "Projects/Linnet.md", path: "b" },
     ];
-    expect(resolveNote(notes, "Projects/Basalt")!.path).toBe("b");
-    expect(resolveNote(notes, "Basalt")!.path).toBe("b"); // basename
-    expect(resolveNote(notes, "basalt")!.path).toBe("b"); // case-insensitive
+    expect(resolveNote(notes, "Projects/Linnet")!.path).toBe("b");
+    expect(resolveNote(notes, "Linnet")!.path).toBe("b"); // basename
+    expect(resolveNote(notes, "linnet")!.path).toBe("b"); // case-insensitive
     expect(resolveNote(notes, "2026-07")!.path).toBe("a"); // contains
     expect(resolveNote(notes, "nope")).toBeNull();
   });
@@ -86,7 +88,7 @@ describe("cli core helpers", () => {
   });
 
   it("openUri encodes the vault and note", () => {
-    expect(openUri("/my vault", "A B.md")).toBe("basalt://open?vault=%2Fmy%20vault&note=A%20B.md");
+    expect(openUri("/my vault", "A B.md")).toBe("linnet://open?vault=%2Fmy%20vault&note=A%20B.md");
   });
 });
 
@@ -94,15 +96,15 @@ describe("cli run()", () => {
   it("ls lists notes (text + json)", () => {
     const t = makeIo(VAULT, FILES);
     expect(run(["ls"], t.io)).toBe(0);
-    expect(t.out[0].split("\n")).toEqual(["Index.md", "Journal/2026-07-05.md", "Projects/Basalt.md"]);
+    expect(t.out[0].split("\n")).toEqual(["Index.md", "Journal/2026-07-05.md", "Projects/Linnet.md"]);
     const j = makeIo(VAULT, FILES);
     run(["ls", "--json"], j.io);
-    expect(JSON.parse(j.out[0])).toContain("Projects/Basalt.md");
+    expect(JSON.parse(j.out[0])).toContain("Projects/Linnet.md");
   });
 
   it("cat prints content; a miss exits 1", () => {
     const t = makeIo(VAULT, FILES);
-    expect(run(["cat", "Basalt"], t.io)).toBe(0);
+    expect(run(["cat", "Linnet"], t.io)).toBe(0);
     expect(t.out[0]).toContain("Anti-enshittification");
     const m = makeIo(VAULT, FILES);
     expect(run(["cat", "ghost"], m.io)).toBe(1);
@@ -123,22 +125,27 @@ describe("cli run()", () => {
     // second attempt refuses
     expect(run(["new", "Fresh Idea", "--folder", "Notes"], t.io)).toBe(1);
     expect(t.err.join("")).toContain("Already exists");
-    // --open hands off a basalt:// URI
+    // --open hands off a linnet:// URI
     const o = makeIo(VAULT, FILES);
     run(["new", "Linked", "--content", "hi", "--open"], o.io);
     expect(o.store["/v/Linked.md"]).toBe("hi");
-    expect(o.opened[0]).toContain("basalt://open?vault=");
+    expect(o.opened[0]).toContain("linnet://open?vault=");
   });
 
-  it("expands a leading ~ in --vault/$BASALT_VAULT (quoted paths)", () => {
-    const t = makeIo("/home/me/vault", { "/home/me/vault/Note.md": "hi" }, { HOME: "/home/me", BASALT_VAULT: "~/vault" });
+  it("expands a leading ~ in --vault/$LINNET_VAULT (and legacy $BASALT_VAULT fallback)", () => {
+    const t = makeIo("/home/me/vault", { "/home/me/vault/Note.md": "hi" }, { HOME: "/home/me", LINNET_VAULT: "~/vault" });
     t.io.isDir = (p: string) => p === "/home/me/vault";
     expect(run(["ls"], t.io)).toBe(0);
     expect(t.out[0]).toBe("Note.md"); // "~/vault" resolved to /home/me/vault
+
+    const legacy = makeIo("/home/me/vault", { "/home/me/vault/Note.md": "hi" }, { HOME: "/home/me", LINNET_VAULT: "", BASALT_VAULT: "~/vault" });
+    legacy.io.isDir = (p: string) => p === "/home/me/vault";
+    expect(run(["ls"], legacy.io)).toBe(0);
+    expect(legacy.out[0]).toBe("Note.md");
   });
 
   it("no vault → error exit 1; help → 0", () => {
-    const t = makeIo("", {}, { BASALT_VAULT: "" });
+    const t = makeIo("", {}, { LINNET_VAULT: "" });
     t.io.cwd = "/nope";
     t.io.fileExists = () => false;
     expect(run(["ls"], t.io)).toBe(1);
@@ -148,7 +155,7 @@ describe("cli run()", () => {
 
 describe("cli binary (end-to-end)", () => {
   it("runs against a real temp vault: ls, cat, new, search", () => {
-    const dir = mkdtempSync(join(tmpdir(), "basalt-cli-"));
+    const dir = mkdtempSync(join(tmpdir(), "linnet-cli-"));
     try {
       mkdirSync(join(dir, ".obsidian"));
       mkdirSync(join(dir, "Journal"));

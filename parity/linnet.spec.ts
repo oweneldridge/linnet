@@ -1,5 +1,5 @@
-// Does parity/rename.md's steps in Basalt, on a copy of each seed vault, and
-// leaves the result in <run>/basalt/<variant> for parity/diff.mjs.
+// Does parity/rename.md's steps in Linnet, on a copy of each seed vault, and
+// leaves the result in <run>/linnet/<variant> for parity/diff.mjs.
 import { test, expect, type Page } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -20,10 +20,12 @@ async function serve(dir: string) {
       s.close(() => resolve(p));
     });
   });
-  const env: NodeJS.ProcessEnv = { ...process.env, BASALT_PORT: String(port), BASALT_HOST: "127.0.0.1", BASALT_WEB_DIR: join(ROOT, "dist") };
+  const env: NodeJS.ProcessEnv = { ...process.env, LINNET_PORT: String(port), LINNET_HOST: "127.0.0.1", LINNET_WEB_DIR: join(ROOT, "dist") };
+  delete env.LINNET_AUTH;
+  delete env.LINNET_VAULT;
   delete env.BASALT_AUTH;
   delete env.BASALT_VAULT;
-  const proc = spawn(join(ROOT, "target/debug/basalt-server"), ["--vault", dir], { env, stdio: "ignore" });
+  const proc = spawn(join(ROOT, "target/debug/linnet-server"), ["--vault", dir], { env, stdio: "ignore" });
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100; i++) {
     if (await fetch(`${url}/api/vault-root`).then((r) => r.ok, () => false)) break;
@@ -73,8 +75,8 @@ for (const variant of RUN && existsSync(join(RUN, "seed")) ? readdirSync(join(RU
     } finally {
       await server.stop();
     }
-    rmSync(join(RUN, "basalt", variant), { recursive: true, force: true });
-    cpSync(dir, join(RUN, "basalt", variant), { recursive: true });
+    rmSync(join(RUN, "linnet", variant), { recursive: true, force: true });
+    cpSync(dir, join(RUN, "linnet", variant), { recursive: true });
     rmSync(dir, { recursive: true, force: true });
   });
 }

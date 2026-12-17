@@ -93,8 +93,8 @@ describe("linkpathDest", () => {
     expect(linkpathDest("Target", "Src.md", [a], (c) => c.rel, ".md")).toBe(a);
   });
 
-  // Basalt choice: where a link from elsewhere could mean either copy, Obsidian went to
-  // the copy that arrived first (lr-41, lr-42). Basalt goes by path, so the answer
+  // Linnet choice: where a link from elsewhere could mean either copy, Obsidian went to
+  // the copy that arrived first (lr-41, lr-42). Linnet goes by path, so the answer
   // doesn't depend on history.
   it("goes by path when nothing else decides", () => {
     expect(dest("Target", "Z.md", ["B/Target.md", "A/Target.md"])).toBe("A/Target.md");

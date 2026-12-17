@@ -12,5 +12,5 @@ for (const [name, settings] of Object.entries(VARIANTS)) {
   seed(join(run, "seed", name), settings);
   cpSync(join(run, "seed", name), join(run, "obsidian", name), { recursive: true });
 }
-mkdirSync(join(run, "basalt"), { recursive: true });
+mkdirSync(join(run, "linnet"), { recursive: true });
 process.stdout.write(`${run}\n`);

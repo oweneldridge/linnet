@@ -74,5 +74,5 @@ From the Bases help pages (syntax, views) and the 1.9 to 1.10 changelogs:
 - Mock e2e: a note with a `base` block and one with `![[Tasks.base#View]]`
   render rows; editing the note re-renders; the block reveals its YAML when the
   caret enters.
-- Real-disk e2e: the same against basalt-server, plus a check that nothing is
+- Real-disk e2e: the same against linnet-server, plus a check that nothing is
   written.

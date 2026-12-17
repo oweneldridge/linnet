@@ -35,7 +35,7 @@ describe("serializeCanvas", () => {
     expect(JSON.parse(s).nodes[0]).toMatchObject({ x: 1, y: 3 });
   });
 
-  it("preserves Obsidian/unknown fields Basalt does not model (no silent data loss)", () => {
+  it("preserves Obsidian/unknown fields Linnet does not model (no silent data loss)", () => {
     const src = JSON.stringify({
       nodes: [
         {
@@ -47,7 +47,7 @@ describe("serializeCanvas", () => {
           width: 200,
           height: 100,
           color: "3",
-          styleAttributes: { shape: "pill" }, // Obsidian extension Basalt doesn't model
+          styleAttributes: { shape: "pill" }, // Obsidian extension Linnet doesn't model
           backgroundColor: "#123456",
         },
       ],
@@ -306,7 +306,7 @@ describe("canvas groups", () => {
     expect([...withGroupContents([g("box", 0, 0, 50, 20), t("fit", 0, 0)], ["box"])].sort()).toEqual(["box", "fit"]);
   });
 
-  it("finds the nodes Basalt doesn't model inside a moved group, and moves them keeping their keys", () => {
+  it("finds the nodes Linnet doesn't model inside a moved group, and moves them keeping their keys", () => {
     const data = parseCanvas(
       JSON.stringify({
         nodes: [

@@ -1,6 +1,6 @@
-// Import an Obsidian vault's CONFIG (not its plugins) into Basalt: appearance
+// Import an Obsidian vault's CONFIG (not its plugins) into Linnet: appearance
 // (theme / accent / font / enabled snippets), custom hotkeys, and the list of
-// community plugins the user had (for a report — Basalt can't run them). Pure
+// community plugins the user had (for a report — Linnet can't run them). Pure
 // and testable; the host reads the raw .obsidian/*.json and applies the result.
 
 import type { Bindings } from "./hotkeys";
@@ -24,7 +24,7 @@ export interface ObsidianImportResult {
   fontMono: string | null;
   /** Enabled CSS-snippet names, or null when appearance.json didn't say. */
   enabledSnippets: string[] | null;
-  /** Basalt commandId → chord, for the Obsidian hotkeys we could map. */
+  /** Linnet commandId → chord, for the Obsidian hotkeys we could map. */
   hotkeys: Bindings;
   /** Obsidian command ids we couldn't map (unknown command or unrepresentable chord). */
   unmappedHotkeys: string[];
@@ -34,7 +34,7 @@ export interface ObsidianImportResult {
   themePaletteApplied?: boolean;
 }
 
-// Obsidian command id → Basalt command id, for the overlapping core commands.
+// Obsidian command id → Linnet command id, for the overlapping core commands.
 // Obsidian has hundreds (many plugin-specific); anything absent is reported as
 // unmapped rather than guessed.
 const COMMAND_MAP: Record<string, string> = {
@@ -70,13 +70,13 @@ const COMMAND_MAP: Record<string, string> = {
   "window:reset-zoom": "zoom-reset",
 };
 
-/** Obsidian hotkey {modifiers, key} → Basalt chord ("mod+alt+shift+key"), or
- * null when it can't be represented (Basalt supports mod/alt/shift only, and a
+/** Obsidian hotkey {modifiers, key} → Linnet chord ("mod+alt+shift+key"), or
+ * null when it can't be represented (Linnet supports mod/alt/shift only, and a
  * non-function key needs at least one modifier). */
 export function obsidianChord(modifiers: string[], key: string): string | null {
   const mods = new Set(modifiers);
   const parts: string[] = [];
-  // Obsidian's Mod = Cmd/Ctrl; Ctrl/Meta collapse to Basalt's single "mod".
+  // Obsidian's Mod = Cmd/Ctrl; Ctrl/Meta collapse to Linnet's single "mod".
   if (mods.has("Mod") || mods.has("Ctrl") || mods.has("Meta")) parts.push("mod");
   if (mods.has("Alt")) parts.push("alt");
   if (mods.has("Shift")) parts.push("shift");
@@ -88,7 +88,7 @@ export function obsidianChord(modifiers: string[], key: string): string | null {
   return parts.join("+");
 }
 
-/** Parse + map an Obsidian config export into Basalt settings. Never throws —
+/** Parse + map an Obsidian config export into Linnet settings. Never throws —
  * malformed JSON in any file is ignored, leaving that part unset. */
 export function parseObsidianImport(raw: ObsidianImportRaw): ObsidianImportResult {
   const out: ObsidianImportResult = {
@@ -137,9 +137,9 @@ export function parseObsidianImport(raw: ObsidianImportRaw): ObsidianImportResul
       const h = JSON.parse(raw.hotkeys) as Record<string, { modifiers?: string[]; key?: string }[]>;
       for (const [obsId, arr] of Object.entries(h)) {
         const first = Array.isArray(arr) ? arr[0] : undefined;
-        const basaltId = COMMAND_MAP[obsId];
+        const linnetId = COMMAND_MAP[obsId];
         const chord = first ? obsidianChord(first.modifiers ?? [], first.key ?? "") : null;
-        if (basaltId && chord) out.hotkeys[basaltId] = chord;
+        if (linnetId && chord) out.hotkeys[linnetId] = chord;
         else out.unmappedHotkeys.push(obsId);
       }
     } catch {

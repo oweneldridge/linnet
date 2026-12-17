@@ -24,7 +24,7 @@ test("Import from Obsidian applies appearance + hotkeys and reports plugins", as
   })).toBe("19px");
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe("dark");
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--font-text").trim())).toContain("Inter");
-  // Community theme palette bridged onto Basalt vars (fixture theme is dark).
+  // Community theme palette bridged onto Linnet vars (fixture theme is dark).
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--bg").trim())).toBe("#101418");
   await expect(page.locator(".import-report")).toContainText("Community theme palette applied");
 

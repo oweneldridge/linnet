@@ -1,23 +1,26 @@
-// Basalt's appearance theme — a GLOBAL app preference (not per-vault, and
+// Linnet's appearance theme — a GLOBAL app preference (not per-vault, and
 // distinct from the read-only `.obsidian` appearance). Persisted in
 // localStorage and applied by flipping `data-theme` on <html>, which swaps the
 // CSS-variable palette in styles.css. The CM6 editor's `dark` flag is swapped
 // separately (editor/setup.ts `setEditorTheme`) so its built-in heuristics
-// match. A no-flash inline script in index.html applies the same logic before
+// match. A no-flash script in public/theme-init.js applies the same logic before
 // React mounts, so the first paint is already correct.
+
+import { getStored, setStored } from "./storage";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
-const THEME_KEY = "basalt.theme";
+const THEME_KEY = "linnet.theme";
+const LEGACY_THEME_KEY = "basalt.theme";
 
 export function loadThemeMode(): ThemeMode {
-  const v = localStorage.getItem(THEME_KEY);
+  const v = getStored(THEME_KEY, LEGACY_THEME_KEY);
   return v === "light" || v === "dark" || v === "system" ? v : "system";
 }
 
 export function saveThemeMode(mode: ThemeMode): void {
-  localStorage.setItem(THEME_KEY, mode);
+  setStored(THEME_KEY, LEGACY_THEME_KEY, mode);
 }
 
 /** Resolve a mode to a concrete theme. Explicit modes pass through; "system"

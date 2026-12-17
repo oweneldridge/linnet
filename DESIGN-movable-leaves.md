@@ -13,10 +13,10 @@ note, move the outline from the right sidebar to the left, pop a note out to its
 own window. There is no privileged "sidebar" — the sidebars are just the left
 and right regions of the one tree.
 
-Basalt is not built that way, and mostly for good reasons (see below). The
+Linnet is not built that way, and mostly for good reasons (see below). The
 question is how much of that flexibility is worth the rework.
 
-## Where Basalt is today
+## Where Linnet is today
 
 The shell is fixed (`src/App.tsx`, the `return` around the `.workspace` div):
 

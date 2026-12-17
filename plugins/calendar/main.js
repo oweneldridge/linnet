@@ -4,10 +4,10 @@
 // Prev/next month + Today navigation.
 //
 // Daily notes follow the vault's Daily notes settings (folder, date format,
-// template) through Basalt's dailyNotes API. On a host without it, a
+// template) through Linnet's dailyNotes API. On a host without it, a
 // `YYYY-MM-DD` filename in the configured folder is used instead. NOT full
 // Obsidian-Calendar: no week notes, no per-day dot counts beyond presence.
-const { Plugin, Notice, PluginSettingTab } = require("basalt");
+const { Plugin, Notice, PluginSettingTab } = require("linnet");
 
 const pad2 = (n) => String(n).padStart(2, "0");
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];

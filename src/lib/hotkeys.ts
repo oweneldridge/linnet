@@ -6,9 +6,12 @@
 // Ctrl elsewhere; segments in that fixed order; key lowercased, from
 // KeyboardEvent.key). Bindings map commandId → chord.
 
+import { getStored, setStored } from "./storage";
+
 export type Bindings = Record<string, string>;
 
-const STORE_KEY = "basalt-hotkeys";
+const STORE_KEY = "linnet-hotkeys";
+const LEGACY_STORE_KEY = "basalt-hotkeys";
 
 /** Normalize a keyboard event to a chord string, or null when it's just a
  * modifier / unmodified printable key (those are never valid hotkeys). */
@@ -62,7 +65,7 @@ export function matchChord(
 
 export function loadBindings(): Bindings {
   try {
-    const raw = localStorage.getItem(STORE_KEY);
+    const raw = getStored(STORE_KEY, LEGACY_STORE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -77,9 +80,5 @@ export function loadBindings(): Bindings {
 }
 
 export function saveBindings(b: Bindings): void {
-  try {
-    localStorage.setItem(STORE_KEY, JSON.stringify(b));
-  } catch {
-    /* quota — non-fatal */
-  }
+  setStored(STORE_KEY, LEGACY_STORE_KEY, JSON.stringify(b));
 }

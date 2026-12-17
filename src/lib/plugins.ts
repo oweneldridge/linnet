@@ -1,11 +1,11 @@
-// Basalt's plugin system. Plugins are Basalt's OWN API (not Obsidian's), but —
+// Linnet's plugin system. Plugins are Linnet's OWN API (not Obsidian's), but —
 // per the user's chosen model — they run as trusted in-webview JavaScript: a
 // plugin's main.js is executed here with full webview access. That is powerful
 // and, like Obsidian, means you install only plugins you trust. Loading is
 // OFF by default and each plugin is enabled explicitly in Settings.
 //
 // A plugin's main.js is a CommonJS module:
-//   const { Plugin, Notice } = require("basalt");
+//   const { Plugin, Notice } = require("linnet"); // require("basalt") also works
 //   module.exports = class extends Plugin {
 //     async onload() {
 //       this.addCommand({ id: "hi", name: "Say hi", callback: () => new Notice("hi") });
@@ -14,6 +14,8 @@
 //   };
 
 import type { Extension } from "@codemirror/state";
+import { APP_NAME } from "./appName";
+import { getStored, removeStored, setStored } from "./storage";
 
 /** What a plugin main.js exports (a class extending Plugin, or a plain object). */
 type PluginModule =
@@ -122,8 +124,8 @@ export interface PluginCommand {
   callback: () => void;
 }
 
-// Languages Basalt renders itself — a plugin can't shadow them.
-const RESERVED_LANGS = new Set(["mermaid", "dataview", "query", "basalt-query", "base"]);
+// Languages Linnet renders itself — a plugin can't shadow them.
+const RESERVED_LANGS = new Set(["mermaid", "dataview", "query", "linnet-query", "basalt-query", "base"]);
 
 const commands = new Map<string, PluginCommand>();
 const processors = new Map<string, { pluginId: string; fn: CodeBlockProcessor }>();
@@ -289,14 +291,14 @@ class PluginContext {
 /** How long unloading waits for a plugin's onunload. */
 export const UNLOAD_WAIT_MS = 3000;
 
-/** The `basalt` module returned to plugins via require("basalt"). */
-function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
+/** The module returned to plugins via `require("linnet")` (or legacy `require("basalt")`). */
+function makeLinnetApi(ctx: PluginContext, host: HostDeps) {
   const here = () => !host.vaultPath || host.vaultPath() === ctx.vault;
   const live = <T,>(act: () => Promise<T>): Promise<T> =>
     ctx.stopped
       ? Promise.reject(new Error(`Plugin ${ctx.info.id} is unloaded`))
       : !here()
-        ? Promise.reject(new Error("Not done: Basalt opened another vault meanwhile"))
+        ? Promise.reject(new Error(`Not done: ${APP_NAME} opened another vault meanwhile`))
         : act();
   // What a stopped plugin, or one whose vault has gone, sees of the vault.
   const seen = <T,>(none: T, get: () => T): T => (ctx.stopped || !here() ? none : get());
@@ -446,7 +448,7 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
         if (!ctx.stopped && here()) host.openNote(target);
       },
       /** The focused editor (Obsidian-shaped: `activeEditor.editor`), or null.
-       * The editor exposes replaceSelection + a Basalt insertAtCursor that can
+       * The editor exposes replaceSelection + a Linnet insertAtCursor that can
        * place the caret inside the inserted text. */
       get activeEditor() {
         return seen(null, () => host.getActiveNotePath()) ? { editor } : null;
@@ -588,17 +590,18 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
   return { Plugin, Notice, PluginSettingTab, app };
 }
 
-type BasaltApi = ReturnType<typeof makeBasaltApi>;
-const activeApis = new Map<string, { ctx: PluginContext; api: BasaltApi }>();
+type LinnetApi = ReturnType<typeof makeLinnetApi>;
+const activeApis = new Map<string, { ctx: PluginContext; api: LinnetApi }>();
 let loadSeq = 0;
 
 declare global {
-  var __basaltRequire: ((id: string, name: string) => BasaltApi) | undefined;
+  var __linnetRequire: ((id: string, name: string) => LinnetApi) | undefined;
+  var __basaltRequire: ((id: string, name: string) => LinnetApi) | undefined;
 }
 
-function ensureBasaltRequire(): void {
-  globalThis.__basaltRequire = (id: string, name: string): BasaltApi => {
-    if (name !== "basalt") {
+function ensureLinnetRequire(): void {
+  const req = (id: string, name: string): LinnetApi => {
+    if (name !== "linnet" && name !== "basalt") {
       throw new Error(`Plugin ${id}: require("${name}") is not available`);
     }
     const entry = activeApis.get(id);
@@ -607,15 +610,17 @@ function ensureBasaltRequire(): void {
     }
     return entry.api;
   };
+  globalThis.__linnetRequire = req;
+  globalThis.__basaltRequire = req;
 }
-ensureBasaltRequire();
+ensureLinnetRequire();
 
 /** Wrap a CommonJS plugin's main.js source as an ES module with a default export. */
 export function wrapPluginModule(id: string, code: string): string {
   return (
     `const module = { exports: {} };\n` +
     `const exports = module.exports;\n` +
-    `const require = (n) => globalThis.__basaltRequire(${JSON.stringify(id)}, n);\n` +
+    `const require = (n) => globalThis.__linnetRequire(${JSON.stringify(id)}, n);\n` +
     `${code}\n` +
     `export default module.exports;\n`
   );
@@ -639,7 +644,7 @@ async function importPluginModule(
   host: HostDeps,
   precomputedHash?: string,
 ): Promise<PluginModule | null> {
-  ensureBasaltRequire();
+  ensureLinnetRequire();
   const hash = precomputedHash ?? (await codeHash(ctx.info.code));
   if (ctx.stopped) return null;
   const seq = ++loadSeq;
@@ -649,7 +654,7 @@ async function importPluginModule(
     if (ctx.stopped) return null;
     url = appendReloadVersion(base, seq);
   } else {
-    const wrapped = `${wrapPluginModule(ctx.info.id, ctx.info.code)}// basalt-load:${seq}\n`;
+    const wrapped = `${wrapPluginModule(ctx.info.id, ctx.info.code)}// linnet-load:${seq}\n`;
     url = `data:text/javascript;base64,${toBase64Utf8(wrapped)}`;
   }
   const ns = (await import(/* @vite-ignore */ url)) as { default?: PluginModule };
@@ -678,7 +683,7 @@ export async function loadPlugin(info: PluginInfo, precomputedHash?: string): Pr
   const host = deps;
   const ctx = new PluginContext(info, host.vaultPath?.() ?? null);
   const entry: LoadedPlugin = { info, instance: {}, ctx };
-  activeApis.set(info.id, { ctx, api: makeBasaltApi(ctx, host) });
+  activeApis.set(info.id, { ctx, api: makeLinnetApi(ctx, host) });
   loaded.set(info.id, entry);
   starting.add(info.id);
   try {
@@ -756,11 +761,12 @@ export async function unloadAll(): Promise<void> {
 // Enabled-plugin persistence (per vault, in localStorage — keeps it out of the
 // synced vault; enabling runs code, so it stays a local, explicit choice).
 
-const enabledKey = (vault: string) => `basalt.plugins.enabled.${vault}`;
+const enabledKey = (vault: string) => `linnet.plugins.enabled.${vault}`;
+const legacyEnabledKey = (vault: string) => `basalt.plugins.enabled.${vault}`;
 
 export function loadEnabled(vault: string): string[] {
   try {
-    const raw = localStorage.getItem(enabledKey(vault));
+    const raw = getStored(enabledKey(vault), legacyEnabledKey(vault));
     const arr = raw ? (JSON.parse(raw) as string[]) : [];
     return Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : [];
   } catch {
@@ -769,17 +775,14 @@ export function loadEnabled(vault: string): string[] {
 }
 
 export function saveEnabled(vault: string, ids: string[]): void {
-  try {
-    localStorage.setItem(enabledKey(vault), JSON.stringify([...new Set(ids)]));
-  } catch {
-    /* quota — non-fatal */
-  }
+  setStored(enabledKey(vault), legacyEnabledKey(vault), JSON.stringify([...new Set(ids)]));
 }
 
 // A plugin is enabled for the code the user agreed to run: its main.js hash is
 // recorded on enable, and changed code (a sync peer replacing the file) stays
 // off until the user turns it on again.
-const hashesKey = (vault: string) => `basalt.plugins.hashes.${vault}`;
+const hashesKey = (vault: string) => `linnet.plugins.hashes.${vault}`;
+const legacyHashesKey = (vault: string) => `basalt.plugins.hashes.${vault}`;
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -872,7 +875,7 @@ export async function codeHash(code: string): Promise<string> {
 
 function loadHashes(vault: string): Record<string, string> {
   try {
-    const raw = localStorage.getItem(hashesKey(vault));
+    const raw = getStored(hashesKey(vault), legacyHashesKey(vault));
     const v = raw ? (JSON.parse(raw) as unknown) : {};
     return v && typeof v === "object" ? (v as Record<string, string>) : {};
   } catch {
@@ -881,11 +884,7 @@ function loadHashes(vault: string): Record<string, string> {
 }
 
 function saveHashes(vault: string, hashes: Record<string, string>): void {
-  try {
-    localStorage.setItem(hashesKey(vault), JSON.stringify(hashes));
-  } catch {
-    /* quota, non-fatal */
-  }
+  setStored(hashesKey(vault), legacyHashesKey(vault), JSON.stringify(hashes));
 }
 
 /** Record the code the user just enabled, returning its SHA-256 hash. */
@@ -930,7 +929,8 @@ export async function vetEnabledPlugins(
 // Each distinct block source hash requires explicit approval on this device
 // before running on render.
 const GATED_BLOCK_LANGS = new Set(["dataviewjs"]);
-const trustedBlocksKey = (vault: string) => `basalt.plugins.trustedBlocks.${vault}`;
+const trustedBlocksKey = (vault: string) => `linnet.plugins.trustedBlocks.${vault}`;
+const legacyTrustedBlocksKey = (vault: string) => `basalt.plugins.trustedBlocks.${vault}`;
 const blockHashCache = new Map<string, string>();
 let trustRev = 0;
 
@@ -950,7 +950,7 @@ export function trustedBlocksVersion(): number {
 export function loadTrustedBlockHashes(vault: string): string[] {
   if (!vault) return [];
   try {
-    const raw = localStorage.getItem(trustedBlocksKey(vault));
+    const raw = getStored(trustedBlocksKey(vault), legacyTrustedBlocksKey(vault));
     const arr = raw ? (JSON.parse(raw) as unknown) : [];
     return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
   } catch {
@@ -960,14 +960,9 @@ export function loadTrustedBlockHashes(vault: string): string[] {
 
 function saveTrustedBlockHashes(vault: string, hashes: string[]): void {
   if (!vault) return;
-  try {
-    const key = trustedBlocksKey(vault);
-    const unique = [...new Set(hashes)];
-    if (unique.length === 0) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(unique));
-  } catch {
-    /* quota, non-fatal */
-  }
+  const unique = [...new Set(hashes)];
+  if (unique.length === 0) removeStored(trustedBlocksKey(vault), legacyTrustedBlocksKey(vault));
+  else setStored(trustedBlocksKey(vault), legacyTrustedBlocksKey(vault), JSON.stringify(unique));
 }
 
 export async function blockSourceHash(source: string): Promise<string> {

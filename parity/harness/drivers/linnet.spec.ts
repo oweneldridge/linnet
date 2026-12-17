@@ -1,6 +1,6 @@
-// Basalt's side of a parity check: each planned case's steps through the web
-// build's UI, on a fresh copy of its vault served by basalt-server. Leaves the
-// vault in <run>/basalt/<id> and what it observed in <run>/basalt-out/<id>.json.
+// Linnet's side of a parity check: each planned case's steps through the web
+// build's UI, on a fresh copy of its vault served by linnet-server. Leaves the
+// vault in <run>/linnet/<id> and what it observed in <run>/linnet-out/<id>.json.
 import { test, expect, type Page } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -29,19 +29,19 @@ type Step =
   | { do: "paste"; path: string; at: At; text: string; html?: string; plain?: true };
 
 class Skip extends Error {}
-/** One probe Basalt has nowhere to read. The case's other probes still count. */
+/** One probe Linnet has nowhere to read. The case's other probes still count. */
 class Unread extends Error {}
 
-// What Basalt reads from .obsidian. Any other setting would run as if it weren't set, so the case skips.
+// What Linnet reads from .obsidian. Any other setting would run as if it weren't set, so the case skips.
 const READS = new Set(["newLinkFormat", "useMarkdownLinks", "strictLineBreaks", "promptDelete", "showLineNumber", "readableLineLength", "openBehavior", "attachmentFolderPath"].map((k) => `app.json:${k}`));
 
 function settingGap(id: string) {
   const { settings = {} } = JSON.parse(readFileSync(join(RUN, "cases", id, "case.json"), "utf8")) as { settings?: Record<string, Record<string, unknown>> };
   for (const [file, values] of Object.entries(settings)) {
     for (const [key, value] of Object.entries(values)) {
-      // Basalt's rename always does this, so true is what it already runs as.
+      // Linnet's rename always does this, so true is what it already runs as.
       if (READS.has(`${file}:${key}`) || (file === "app.json" && key === "alwaysUpdateLinks" && value === true)) continue;
-      return `Basalt doesn't read ${key}=${JSON.stringify(value)} from ${file}`;
+      return `Linnet doesn't read ${key}=${JSON.stringify(value)} from ${file}`;
     }
   }
   return null;
@@ -56,10 +56,12 @@ async function serve(dir: string) {
       s.close(() => resolve(p));
     });
   });
-  const env: NodeJS.ProcessEnv = { ...process.env, BASALT_PORT: String(port), BASALT_HOST: "127.0.0.1", BASALT_WEB_DIR: join(ROOT, "dist") };
+  const env: NodeJS.ProcessEnv = { ...process.env, LINNET_PORT: String(port), LINNET_HOST: "127.0.0.1", LINNET_WEB_DIR: join(ROOT, "dist") };
+  delete env.LINNET_AUTH;
+  delete env.LINNET_VAULT;
   delete env.BASALT_AUTH;
   delete env.BASALT_VAULT;
-  const proc = spawn(join(ROOT, "target/debug/basalt-server"), ["--vault", dir], { env, stdio: "ignore" });
+  const proc = spawn(join(ROOT, "target/debug/linnet-server"), ["--vault", dir], { env, stdio: "ignore" });
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 200; i++) {
     if (await fetch(`${url}/api/vault-root`).then((r) => r.ok, () => false)) break;
@@ -114,7 +116,7 @@ async function fileRow(page: Page, dir: string, path: string) {
 const isNote = (path: string) => /\.md$/i.test(path);
 
 async function openNote(page: Page, dir: string, path: string) {
-  if (!isNote(path)) throw new Skip(`${path} isn't a note, so it doesn't open in Basalt's editor`);
+  if (!isNote(path)) throw new Skip(`${path} isn't a note, so it doesn't open in Linnet's editor`);
   await (await fileRow(page, dir, path)).click();
   await expect(page.locator(".pane:not(.dock) .tab.active .tab-name").first()).toHaveText(stem(segments(path).at(-1)!));
   await expect(editor(page)).toBeVisible();
@@ -216,13 +218,13 @@ async function remove(page: Page, dir: string, path: string) {
   await page.locator(".ctx-item.danger", { hasText: /^Delete/ }).click();
 }
 
-/** Basalt's own dialogs are <dialog>s. A browser confirm() has no labels to go by, so it isn't one of them. */
+/** Linnet's own dialogs are <dialog>s. A browser confirm() has no labels to go by, so it isn't one of them. */
 async function answer(page: Page, label: string) {
   const open = page.locator("dialog[open]");
   try {
     await open.first().waitFor({ state: "visible", timeout: 5000 });
   } catch {
-    throw new Error(`Basalt asked nothing within 5 s, so there was no "${label}" to click`);
+    throw new Error(`Linnet asked nothing within 5 s, so there was no "${label}" to click`);
   }
   const before = await open.count();
   const top = open.last();
@@ -230,7 +232,7 @@ async function answer(page: Page, label: string) {
   const n = await hits.count();
   if (n !== 1) {
     const labels = (await top.getByRole("button").allInnerTexts()).map((l) => JSON.stringify(l.trim()));
-    throw new Error(n > 1 ? `Basalt's dialog has ${n} buttons "${label}"` : `Basalt's dialog has no button "${label}". Its buttons: ${labels.join(", ")}`);
+    throw new Error(n > 1 ? `Linnet's dialog has ${n} buttons "${label}"` : `Linnet's dialog has no button "${label}". Its buttons: ${labels.join(", ")}`);
   }
   await hits.click();
   await expect(open).toHaveCount(before - 1, { timeout: 5000 });
@@ -240,20 +242,20 @@ async function command(page: Page, name: string) {
   await page.getByRole("button", { name: /^Command palette/ }).click();
   await page.locator(".palette-input").first().fill(name);
   const option = page.locator("[role=option]").filter({ hasText: new RegExp(`^${esc(name)}`) });
-  if (!(await option.count())) throw new Skip(`Basalt has no command "${name}"`);
+  if (!(await option.count())) throw new Skip(`Linnet has no command "${name}"`);
   await option.first().click();
 }
 
 /**
- * Basalt's Links view exists, but no default layout shows it. It's added to the
+ * Linnet's Links view exists, but no default layout shows it. It's added to the
  * saved layout before any step, so a reload can't lose work. A layout it can't
  * read just leaves the probe unread.
  */
 async function addLinksTab(page: Page) {
-  const saved = () => page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith("basalt.workspace.")));
+  const saved = () => page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith("linnet.workspace.")));
   await expect.poll(saved).toBe(true);
   await page.evaluate(() => {
-    const key = Object.keys(localStorage).find((k) => k.startsWith("basalt.workspace."))!;
+    const key = Object.keys(localStorage).find((k) => k.startsWith("linnet.workspace."))!;
     const ws = JSON.parse(localStorage.getItem(key)!) as { panes: Record<string, { tabs?: string[] }> };
     const dock = Object.values(ws.panes).find((p) => p.tabs?.some((t) => t.endsWith("view:backlinks")));
     dock?.tabs?.push(`${String.fromCharCode(0)}view:links`);
@@ -283,7 +285,7 @@ const int = (s: string | null) => Number((s ?? "").replace(/[^\d]/g, ""));
 
 async function observe(page: Page, dir: string, s: Extract<Step, { do: "observe" }>): Promise<unknown> {
   // The side panels stay on the last note when an image or canvas is opened, so they'd answer for the wrong file.
-  if (s.path && !isNote(s.path)) throw new Unread(`Basalt's ${s.what} panel only follows notes, so it can't show ${s.path}`);
+  if (s.path && !isNote(s.path)) throw new Unread(`Linnet's ${s.what} panel only follows notes, so it can't show ${s.path}`);
   if (s.path) await openNote(page, dir, s.path);
   await page.waitForTimeout(500);
   switch (s.what) {
@@ -307,7 +309,7 @@ async function observe(page: Page, dir: string, s: Extract<Step, { do: "observe"
       );
     }
     case "tags": {
-      if (s.path) throw new Skip("Basalt shows tags for the whole vault only");
+      if (s.path) throw new Skip("Linnet shows tags for the whole vault only");
       await dockTab(page, "Tags");
       for (;;) {
         const closed = page.locator(".tag-chevron:not(.open)");
@@ -332,7 +334,7 @@ async function observe(page: Page, dir: string, s: Extract<Step, { do: "observe"
     case "unresolved": {
       const files = vaultFiles(dir);
       const canvas = files.find((f) => /\.canvas$/i.test(f));
-      if (canvas) throw new Unread(`Basalt's Links panel only follows notes, so it can't read the links in ${canvas}`);
+      if (canvas) throw new Unread(`Linnet's Links panel only follows notes, so it can't read the links in ${canvas}`);
       if (!(await page.locator(".pane.dock").getByRole("tab", { name: "Links", exact: true }).count())) throw new Unread("no Links panel");
       const pairs: [string, string][] = [];
       for (const note of files.filter(isNote)) {
@@ -362,20 +364,20 @@ async function observe(page: Page, dir: string, s: Extract<Step, { do: "observe"
       return items.map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean);
     }
   }
-  throw new Skip(`Basalt's driver has no probe "${s.what}"`);
+  throw new Skip(`Linnet's driver has no probe "${s.what}"`);
 }
 
 test.skip(!PLAN.length, "nothing planned: run parity/harness/run.mjs check");
 
 for (const id of PLAN) {
   test(id, async ({ page }) => {
-    const dir = join(RUN, "basalt", id);
+    const dir = join(RUN, "linnet", id);
     const steps = JSON.parse(readFileSync(join(RUN, "cases", id, "steps.json"), "utf8")) as Step[];
     const out: { observations: Record<string, unknown>; unread: Record<string, string>; skipped?: string } = { observations: {}, unread: {} };
     const gap = settingGap(id);
     if (gap) {
-      mkdirSync(join(RUN, "basalt-out"), { recursive: true });
-      writeFileSync(join(RUN, "basalt-out", `${id}.json`), JSON.stringify({ ...out, skipped: gap }, null, 2));
+      mkdirSync(join(RUN, "linnet-out"), { recursive: true });
+      writeFileSync(join(RUN, "linnet-out", `${id}.json`), JSON.stringify({ ...out, skipped: gap }, null, 2));
       return;
     }
     const server = await serve(dir);
@@ -407,7 +409,7 @@ for (const id of PLAN) {
             await setSelections(page, s.ranges ?? [{ from: s.from!, to: s.to! }]);
             break;
           case "select-files":
-            if (s.paths.length > 1) throw new Skip("Basalt's file explorer has no multi-file selection");
+            if (s.paths.length > 1) throw new Skip("Linnet's file explorer has no multi-file selection");
             await (await fileRow(page, dir, s.paths[0])).click();
             break;
           case "paste":
@@ -434,7 +436,7 @@ for (const id of PLAN) {
             await answer(page, s.button);
             break;
           default:
-            throw new Skip(`Basalt's driver has no step "${(s as { do: string }).do}"`);
+            throw new Skip(`Linnet's driver has no step "${(s as { do: string }).do}"`);
         }
       }
       await page.waitForTimeout(2000);
@@ -446,7 +448,7 @@ for (const id of PLAN) {
       await page.close();
       await server.stop();
     }
-    mkdirSync(join(RUN, "basalt-out"), { recursive: true });
-    writeFileSync(join(RUN, "basalt-out", `${id}.json`), JSON.stringify(out, null, 2));
+    mkdirSync(join(RUN, "linnet-out"), { recursive: true });
+    writeFileSync(join(RUN, "linnet-out", `${id}.json`), JSON.stringify(out, null, 2));
   });
 }

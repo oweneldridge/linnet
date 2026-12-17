@@ -6,7 +6,7 @@ import { installHost, loadPlugin, unloadAll, pluginRightViews, type HostDeps, ty
 
 const code = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../plugins/calendar/main.js"), "utf8");
 
-// Reach the pure static helpers directly (stubbed `basalt`).
+// Reach the pure static helpers directly (stubbed `linnet`).
 interface CalModule {
   dailyKey: (d: Date) => string;
   parseDailyDate: (name: string) => Date | null;
@@ -17,7 +17,7 @@ interface CalModule {
 function loadModule(): CalModule {
   const module = { exports: {} as Record<string, unknown> };
   const require = (n: string) => {
-    if (n === "basalt")
+    if (n === "linnet")
       return {
         Plugin: class {
           registerView() {}

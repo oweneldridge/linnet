@@ -48,6 +48,7 @@ import {
   pushRecentVault,
   vaultName,
   workspaceKey as wsKey,
+  legacyWorkspaceKey as legacyWsKey,
   type RecentVault,
 } from "./lib/recentVaults";
 import { setQueryHost } from "./lib/queryHost";
@@ -112,7 +113,9 @@ import { TabBar, type TabItem } from "./components/TabBar";
 import { focusNote, refocusIfLost } from "./lib/focus";
 import { PaneTree } from "./components/PaneTree";
 import { isViewPath, parseViewPath, viewLabel, viewPath, type ViewSpec, type BuiltinView } from "./lib/leafViews";
-import { deepLinkVaultPolicy, parseBasaltUri, parseObsidianUri } from "./lib/deeplink";
+import { deepLinkVaultPolicy, parseLinnetUri, parseObsidianUri } from "./lib/deeplink";
+import { APP_NAME } from "./lib/appName";
+import { getStored, removeStored, setStored } from "./lib/storage";
 import { setBaseEmbedHost, notifyBaseEmbeds } from "./lib/baseEmbedHost";
 import { Outline } from "./components/Outline";
 import { Backlinks } from "./components/Backlinks";
@@ -165,7 +168,8 @@ import { fuzzyRank } from "./lib/fuzzy";
 import { searchVault, type SearchHit, type SearchResults } from "./lib/search";
 import "./styles.css";
 
-const LAST_VAULT_KEY = "basalt.lastVault";
+const LAST_VAULT_KEY = "linnet.lastVault";
+const LEGACY_LAST_VAULT_KEY = "basalt.lastVault";
 
 /** This window's Tauri label ("main" for the first window). Each window is an
  * independent vault + workspace. Falls back to "main" outside Tauri (tests). */
@@ -187,16 +191,17 @@ function commitFieldEdit(): void {
 }
 
 function jsLog(msg: string): void {
-  console.log("[basalt]", msg);
+  console.log("[linnet]", msg);
   invoke("debug_log", { msg }).catch(() => {});
 }
 const SAVE_DEBOUNCE_MS = 500;
 // Notes longer than this are word-counted after typing pauses.
 const BIG_COUNT = 200_000;
-// Readable width, once chosen in Basalt (until then the vault's setting).
-const READABLE_WIDTH_KEY = "basalt-readable-width-choice";
+// Readable width, once chosen in Linnet (until then the vault's setting).
+const READABLE_WIDTH_KEY = "linnet-readable-width-choice";
+const LEGACY_READABLE_WIDTH_KEY = "basalt-readable-width-choice";
 // The vault's daily note is opened once a browser session, so a reload keeps your place.
-const dailyKey = (root: string) => `basalt.dailyOpened.${root}`;
+const dailyKey = (root: string) => `linnet.dailyOpened.${root}`;
 const todayStamp = () => new Date().toDateString();
 function dailyOpened(root: string): boolean {
   try {
@@ -213,7 +218,7 @@ function markDailyOpened(root: string) {
   }
 }
 // A window opened for a note stays on it when it reloads.
-const noteWindowKey = (root: string) => `basalt.noteWindow.${root}`;
+const noteWindowKey = (root: string) => `linnet.noteWindow.${root}`;
 function openedForNote(root: string): boolean {
   try {
     return sessionStorage.getItem(noteWindowKey(root)) === todayStamp();
@@ -230,7 +235,7 @@ function markOpenedForNote(root: string) {
 }
 
 // Why it can't be made from a Templater template, said once a session too.
-const dailyNoticeKey = (root: string) => `basalt.dailyNotice.${root}`;
+const dailyNoticeKey = (root: string) => `linnet.dailyNotice.${root}`;
 function firstDailyNotice(root: string): boolean {
   try {
     if (sessionStorage.getItem(dailyNoticeKey(root)) === todayStamp()) return false;
@@ -355,7 +360,7 @@ function makeLeftDock(id: string): Pane {
 }
 
 /** A note a rename or folder move rewrote on disk: the text it read (`base`),
- * what it wrote (`next`), and the text Basalt knew before reading (`known`). */
+ * what it wrote (`next`), and the text Linnet knew before reading (`known`). */
 interface RewriteDone {
   path: string;
   base: string;
@@ -374,15 +379,19 @@ interface AppCommand {
 }
 
 const RECENT_MAX = 50;
-const recentKey = (vault: string) => `basalt.recent.${vault}`;
+const recentKey = (vault: string) => `linnet.recent.${vault}`;
+const legacyRecentKey = (vault: string) => `basalt.recent.${vault}`;
 /** Sentinel path for the quick-switcher's "Create <query>" row. */
 const SWITCHER_CREATE = "\u0000create";
-const rightTabKey = (vault: string) => `basalt.rightTab.${vault}`;
+const rightTabKey = (vault: string) => `linnet.rightTab.${vault}`;
+const legacyRightTabKey = (vault: string) => `basalt.rightTab.${vault}`;
 // Layout is per-WINDOW so two windows on the same vault don't clobber each
 // other's tabs (see lib/recentVaults.ts::workspaceKey).
 const workspaceKey = (vault: string) => wsKey(vault, WINDOW_LABEL);
+const legacyWorkspaceKey = (vault: string) => legacyWsKey(vault, WINDOW_LABEL);
 /** Named saved workspaces (Obsidian's Workspaces plugin), per vault. */
-const namedWsKey = (vault: string) => `basalt.workspaces.${vault}`;
+const namedWsKey = (vault: string) => `linnet.workspaces.${vault}`;
+const legacyNamedWsKey = (vault: string) => `basalt.workspaces.${vault}`;
 
 // Bumped when the persisted workspace shape changes. Unversioned (v1) data is
 // still read — tabs are just note paths, which remain valid — so old workspaces
@@ -400,7 +409,7 @@ interface SavedWorkspace {
 
 function loadNamedWorkspaces(vault: string): Record<string, SavedWorkspace> {
   try {
-    const raw = localStorage.getItem(namedWsKey(vault));
+    const raw = getStored(namedWsKey(vault), legacyNamedWsKey(vault));
     const parsed = raw ? (JSON.parse(raw) as unknown) : null;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as Record<string, SavedWorkspace>;
@@ -413,7 +422,7 @@ function loadNamedWorkspaces(vault: string): Record<string, SavedWorkspace> {
 
 function loadRecents(vault: string): string[] {
   try {
-    const raw = localStorage.getItem(recentKey(vault));
+    const raw = getStored(recentKey(vault), legacyRecentKey(vault));
     if (raw) return JSON.parse(raw) as string[];
   } catch {
     /* ignore */
@@ -576,7 +585,7 @@ export default function App() {
   // Resizable sidebar widths (persisted). Clamped so neither can swallow the editor.
   const [zoom, setZoom] = useState(() => {
     try {
-      return Number(localStorage.getItem("basalt-zoom")) || 1;
+      return Number(getStored("linnet-zoom", "basalt-zoom")) || 1;
     } catch {
       return 1;
     }
@@ -588,7 +597,7 @@ export default function App() {
     if (zoom === 1) root.removeProperty("font-size");
     else root.fontSize = `${Math.round(zoom * 100)}%`;
     try {
-      localStorage.setItem("basalt-zoom", String(zoom));
+      setStored("linnet-zoom", "basalt-zoom", String(zoom));
     } catch {
       /* private mode */
     }
@@ -640,94 +649,94 @@ export default function App() {
   // Readable line length (Obsidian default ON): constrains editor/reading width.
   // It follows the vault's setting until it's switched here.
   const [readableWidth, setReadableWidth] = useState(
-    () => localStorage.getItem(READABLE_WIDTH_KEY) !== "false",
+    () => getStored(READABLE_WIDTH_KEY, LEGACY_READABLE_WIDTH_KEY) !== "false",
   );
   const chooseReadableWidth = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
     setReadableWidth((prev) => {
       const next = typeof v === "function" ? v(prev) : v;
-      localStorage.setItem(READABLE_WIDTH_KEY, String(next));
+      setStored(READABLE_WIDTH_KEY, LEGACY_READABLE_WIDTH_KEY, String(next));
       return next;
     });
   }, []);
   // The vault's "Show line number".
   const [lineNumbers, setLineNumbers] = useState(false);
-  const [vim, setVim] = useState(() => localStorage.getItem("basalt-vim") === "true");
-  useEffect(() => localStorage.setItem("basalt-vim", String(vim)), [vim]);
-  const [rtl, setRtl] = useState(() => localStorage.getItem("basalt-rtl") === "true");
-  useEffect(() => localStorage.setItem("basalt-rtl", String(rtl)), [rtl]);
+  const [vim, setVim] = useState(() => getStored("linnet-vim", "basalt-vim") === "true");
+  useEffect(() => setStored("linnet-vim", "basalt-vim", String(vim)), [vim]);
+  const [rtl, setRtl] = useState(() => getStored("linnet-rtl", "basalt-rtl") === "true");
+  useEffect(() => setStored("linnet-rtl", "basalt-rtl", String(rtl)), [rtl]);
   // Appearance: base font size (px) + accent override ("" = theme default).
-  const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem("basalt-font-size")) || 16);
+  const [fontSize, setFontSize] = useState(() => Number(getStored("linnet-font-size", "basalt-font-size")) || 16);
   useEffect(() => {
     // In rem so the editor scales with zoom and the user's default font size.
     document.documentElement.style.setProperty("--font-size", `${fontSize / 16}rem`);
-    localStorage.setItem("basalt-font-size", String(fontSize));
+    setStored("linnet-font-size", "basalt-font-size", String(fontSize));
   }, [fontSize]);
-  const [accent, setAccent] = useState(() => localStorage.getItem("basalt-accent") ?? "");
+  const [accent, setAccent] = useState(() => getStored("linnet-accent", "basalt-accent") ?? "");
   useEffect(() => {
     if (accent) {
       document.documentElement.style.setProperty("--accent", accent);
-      localStorage.setItem("basalt-accent", accent);
+      setStored("linnet-accent", "basalt-accent", accent);
     } else {
       document.documentElement.style.removeProperty("--accent");
-      localStorage.removeItem("basalt-accent");
+      removeStored("linnet-accent", "basalt-accent");
     }
   }, [accent]);
-  // Font families ("" = Basalt default). Imported from Obsidian; a single family
-  // is prepended to Basalt's fallback stack so it degrades if not installed.
-  const [fontText, setFontText] = useState(() => localStorage.getItem("basalt-font-text") ?? "");
+  // Font families ("" = Linnet default). Imported from Obsidian; a single family
+  // is prepended to Linnet's fallback stack so it degrades if not installed.
+  const [fontText, setFontText] = useState(() => getStored("linnet-font-text", "basalt-font-text") ?? "");
   useEffect(() => {
     if (fontText) {
       document.documentElement.style.setProperty("--font-text", `"${fontText}", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif`);
-      localStorage.setItem("basalt-font-text", fontText);
+      setStored("linnet-font-text", "basalt-font-text", fontText);
     } else {
       document.documentElement.style.removeProperty("--font-text");
-      localStorage.removeItem("basalt-font-text");
+      removeStored("linnet-font-text", "basalt-font-text");
     }
   }, [fontText]);
-  const [fontMono, setFontMono] = useState(() => localStorage.getItem("basalt-font-mono") ?? "");
+  const [fontMono, setFontMono] = useState(() => getStored("linnet-font-mono", "basalt-font-mono") ?? "");
   useEffect(() => {
     if (fontMono) {
       document.documentElement.style.setProperty("--font-mono", `"${fontMono}", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace`);
-      localStorage.setItem("basalt-font-mono", fontMono);
+      setStored("linnet-font-mono", "basalt-font-mono", fontMono);
     } else {
       document.documentElement.style.removeProperty("--font-mono");
-      localStorage.removeItem("basalt-font-mono");
+      removeStored("linnet-font-mono", "basalt-font-mono");
     }
   }, [fontMono]);
-  // An imported Obsidian theme's palette (per mode), bridged onto Basalt's vars.
+  // An imported Obsidian theme's palette (per mode), bridged onto Linnet's vars.
   const [importedPalette, setImportedPalette] = useState<{ dark: ThemePalette; light: ThemePalette } | null>(() => {
     try {
-      const raw = localStorage.getItem("basalt-imported-palette");
+      const raw = getStored("linnet-imported-palette", "basalt-imported-palette");
       return raw ? (JSON.parse(raw) as { dark: ThemePalette; light: ThemePalette }) : null;
     } catch {
       return null;
     }
   });
   useEffect(() => {
-    if (importedPalette) localStorage.setItem("basalt-imported-palette", JSON.stringify(importedPalette));
-    else localStorage.removeItem("basalt-imported-palette");
+    if (importedPalette) setStored("linnet-imported-palette", "basalt-imported-palette", JSON.stringify(importedPalette));
+    else removeStored("linnet-imported-palette", "basalt-imported-palette");
   }, [importedPalette]);
   // Apply the palette for the CURRENT resolved theme; re-applies on theme switch.
   useEffect(() => {
     applyThemePalette(importedPalette ? (dark ? importedPalette.dark : importedPalette.light) : null);
   }, [importedPalette, dark]);
-  const [spellcheck, setSpellcheck] = useState(() => localStorage.getItem("basalt-spellcheck") !== "false");
-  const [remoteImages, setRemoteImagesOn] = useState(() => localStorage.getItem("basalt-remote-images") !== "false");
+  const [spellcheck, setSpellcheck] = useState(() => getStored("linnet-spellcheck", "basalt-spellcheck") !== "false");
+  const [remoteImages, setRemoteImagesOn] = useState(() => getStored("linnet-remote-images", "basalt-remote-images") !== "false");
   // Set during render, so the first paint already respects it.
   setRemoteImages(remoteImages);
   useEffect(() => {
-    localStorage.setItem("basalt-remote-images", String(remoteImages));
+    setStored("linnet-remote-images", "basalt-remote-images", String(remoteImages));
   }, [remoteImages]);
   useEffect(() => {
-    localStorage.setItem("basalt-spellcheck", String(spellcheck));
+    setStored("linnet-spellcheck", "basalt-spellcheck", String(spellcheck));
   }, [spellcheck]);
   // Dot-prefixed files and folders stay out of the tree, search, the switcher
   // and the index unless this is on (Obsidian hides them too).
-  const [showHidden, setShowHidden] = useState(() => localStorage.getItem("basalt-show-hidden") === "true");
+  const [showHidden, setShowHidden] = useState(() => getStored("linnet-show-hidden", "basalt-show-hidden") === "true");
   const showHiddenRef = useRef(showHidden);
   showHiddenRef.current = showHidden;
   useEffect(() => {
-    localStorage.setItem("basalt-show-hidden", String(showHidden));
+    setStored("linnet-show-hidden", "basalt-show-hidden", String(showHidden));
   }, [showHidden]);
   // User-assigned command hotkeys (global preference; see lib/hotkeys.ts).
   const [hotkeys, setHotkeys] = useState<Bindings>(() => loadBindings());
@@ -808,7 +817,7 @@ export default function App() {
     if (switching.current && pluginsStopping.current === 0) {
       const v = vaultRef.current;
       while (switching.current) await switching.current;
-      if (vaultRef.current !== v) throw new Error("Not done: Basalt opened another vault meanwhile");
+      if (vaultRef.current !== v) throw new Error("Not done: Linnet opened another vault meanwhile");
     }
     return write();
   }, []);
@@ -877,7 +886,7 @@ export default function App() {
       ? activeView && viewLabel(activeView)
       : (notes.find((n) => n.path === active.path)?.name ?? active.path.split(/[\\/]/).pop());
   useEffect(() => {
-    document.title = titleNote ? `${titleNote} · Basalt` : "Basalt";
+    document.title = titleNote ? `${titleNote} · ${APP_NAME}` : APP_NAME;
   }, [titleNote]);
   // A focused .canvas/.base is a read-only viewer, not an editable note: the
   // toolbar, outline, export/print, and reading/source toggles must not treat
@@ -926,7 +935,7 @@ export default function App() {
   }, [panes]);
   // Most-recently-opened rels (per vault) — orders the blank-query switcher.
   const recents = useRef<string[]>([]);
-  // rel -> exact content Basalt last wrote there. The watcher echo of our own
+  // rel -> exact content Linnet last wrote there. The watcher echo of our own
   // save is identified by CONTENT (not a time window), so a real external edit
   // arriving right after a save is never silently swallowed.
   const selfWrites = useRef<Map<string, string>>(new Map());
@@ -1067,7 +1076,7 @@ export default function App() {
     const n = notesRef.current.find((x) => x.path === path);
     return !!n && n.content === "" && (n.size ?? 0) > 0;
   };
-  // The text Basalt last knew a note had on disk, if any.
+  // The text Linnet last knew a note had on disk, if any.
   const knownText = (path: string): string | undefined => {
     const n = notesRef.current.find((x) => x.path === path);
     if (!n) return undefined;
@@ -1096,7 +1105,7 @@ export default function App() {
         text = await readNote(path);
         if (!writing && !isWriting(path) && lastSave.current.get(path)?.seq === seq && knownText(path) === known) break;
         if (tries === 2) {
-          // Still changing: the newest text Basalt knows beats a read it overtook.
+          // Still changing: the newest text Linnet knows beats a read it overtook.
           const newer = knownText(path);
           if (newer !== undefined && newer !== known) text = newer;
           break;
@@ -1340,7 +1349,7 @@ export default function App() {
         const att = attachmentsRef.current.find((a) => a.path === path);
         const rel = att?.rel;
         const write = /\.base$/i.test(path) ? writeBase : writeCanvas;
-        // The baseline (seeded on open, refreshed on each save) is what Basalt
+        // The baseline (seeded on open, refreshed on each save) is what Linnet
         // last saw on disk; the core refuses the write if the file moved on.
         const baseline = rel !== undefined && !force ? selfWrites.current.get(rel) : undefined;
         if (vaultRef.current !== vault) return;
@@ -1691,7 +1700,7 @@ export default function App() {
       if (rel && v) {
         recents.current = [rel, ...recents.current.filter((r) => r !== rel)].slice(0, RECENT_MAX);
         try {
-          localStorage.setItem(recentKey(v), JSON.stringify(recents.current));
+          setStored(recentKey(v), legacyRecentKey(v), JSON.stringify(recents.current));
         } catch {
           /* ignore */
         }
@@ -2165,7 +2174,7 @@ export default function App() {
       if (openNoteRel) markOpenedForNote(root);
       // Read the saved workspace NOW (before any state reset fires the save
       // effect and overwrites it) so it survives until restore below.
-      const savedWs = localStorage.getItem(workspaceKey(root));
+      const savedWs = getStored(workspaceKey(root), legacyWorkspaceKey(root));
       recents.current = loadRecents(root);
       const cfg = await readObsidianConfig().catch(() => null);
       if (!(await stillCurrent(gen))) return false;
@@ -2174,21 +2183,21 @@ export default function App() {
       obsConfigRef.current = cfg;
       setStrictLineBreaks(cfg?.strictLineBreaks ?? false);
       setLineNumbers(cfg?.showLineNumber ?? false);
-      if (localStorage.getItem(READABLE_WIDTH_KEY) === null) setReadableWidth(cfg?.readableLineLength ?? true);
+      if (getStored(READABLE_WIDTH_KEY, LEGACY_READABLE_WIDTH_KEY) === null) setReadableWidth(cfg?.readableLineLength ?? true);
       setBookmarks(bms);
       // The switch stopped the plugins, so they load again even for this vault.
       pluginsReady.current?.done(); // anything waiting on the last vault's plugins stops waiting
       let done = () => {};
       const promise = new Promise<void>((resolve) => (done = resolve));
       pluginsReady.current = { vault: root, promise, done };
-      const savedTab = localStorage.getItem(rightTabKey(root));
+      const savedTab = getStored(rightTabKey(root), legacyRightTabKey(root));
       setRightTab(
         savedTab === "outline" || savedTab === "tags" || savedTab === "bookmarks" || savedTab === "links"
           ? savedTab
           : "backlinks",
       );
-      setSourceMode(localStorage.getItem(`basalt.sourceMode.${root}`) === "1");
-      setReadingMode(localStorage.getItem(`basalt.reading.${root}`) === "1");
+      setSourceMode(getStored(`linnet.sourceMode.${root}`, `basalt.sourceMode.${root}`) === "1");
+      setReadingMode(getStored(`linnet.reading.${root}`, `basalt.reading.${root}`) === "1");
       setVault(root);
       vaultRef.current = root; // now, for anything that lands before the next render
       shownGen.current = gen;
@@ -2196,7 +2205,7 @@ export default function App() {
       setRecentVaults(pushRecentVault(root, Date.now()));
       if (WINDOW_LABEL === "main") {
         // The main window auto-restores its last vault on next launch.
-        localStorage.setItem(LAST_VAULT_KEY, root);
+        setStored(LAST_VAULT_KEY, LEGACY_LAST_VAULT_KEY, root);
       } else {
         // A secondary window's vault lives in its URL (?vault=) so a reload/F5
         // restores THIS vault — even after the user switched vaults in it.
@@ -2398,13 +2407,13 @@ export default function App() {
       return;
     }
     if (WINDOW_LABEL !== "main") return;
-    const last = localStorage.getItem(LAST_VAULT_KEY);
+    const last = getStored(LAST_VAULT_KEY, LEGACY_LAST_VAULT_KEY);
     if (last) {
-      openVault(last, undefined, true).catch(() => localStorage.removeItem(LAST_VAULT_KEY));
+      openVault(last, undefined, true).catch(() => removeStored(LAST_VAULT_KEY, LEGACY_LAST_VAULT_KEY));
     }
   }, [openVault]);
 
-  // Handle `basalt://open?vault=…&note=…` deep links (from the CLI). Only the
+  // Handle `linnet://open?vault=…&note=…` (and legacy `basalt://`) deep links (from the CLI). Only the
   // main window responds. A URL the app launched with is taken once; links that
   // arrive while running come via the `deep-link-open` event. Identical URLs are
   // de-duped (a launch link can surface through both paths on some platforms).
@@ -2416,7 +2425,7 @@ export default function App() {
     const handle = (url: string) => {
       if (!url || url === lastDeepLink.current) return;
       lastDeepLink.current = url;
-      const parsed = parseBasaltUri(url);
+      const parsed = parseLinnetUri(url);
       if (!parsed) return;
       // If the target vault is already open, just navigate — don't reset the
       // workspace by re-opening it. Not while it's going: the link opens it again.
@@ -2427,12 +2436,12 @@ export default function App() {
       }
       const policy = deepLinkVaultPolicy(parsed.vault, loadRecentVaults().map((r) => r.path));
       if (policy === "refuse") {
-        setSaveError("A link asked Basalt to open a network folder; it was ignored");
+        setSaveError("A link asked Linnet to open a network folder; it was ignored");
         return;
       }
       void (async () => {
         if (policy === "confirm") {
-          const ok = await confirm(`A link asked Basalt to open "${parsed.vault}" as a vault. Open it?`, {
+          const ok = await confirm(`A link asked Linnet to open "${parsed.vault}" as a vault. Open it?`, {
             title: "Open vault from link",
             kind: "warning",
           });
@@ -2475,7 +2484,7 @@ export default function App() {
     if (json === lastSavedWs.current) return;
     lastSavedWs.current = json;
     try {
-      localStorage.setItem(workspaceKey(v), json);
+      setStored(workspaceKey(v), legacyWorkspaceKey(v), json);
     } catch {
       /* ignore */
     }
@@ -2513,7 +2522,7 @@ export default function App() {
     const v = vaultRef.current;
     if (v) {
       try {
-        localStorage.setItem(namedWsKey(v), JSON.stringify(next));
+        setStored(namedWsKey(v), legacyNamedWsKey(v), JSON.stringify(next));
       } catch {
         /* quota — non-fatal */
       }
@@ -2947,7 +2956,7 @@ export default function App() {
         unlistenRescan = u2;
       } catch (e) {
         jsLog(`LISTENER REGISTRATION FAILED: ${e}`);
-        console.error("[basalt] listen failed", e);
+        console.error("[linnet] listen failed", e);
         setSaveError(`Event listeners failed: ${e}`);
       } finally {
         listenerReady.current?.resolve();
@@ -3019,7 +3028,7 @@ export default function App() {
             let allow = false;
             try {
               await flushAllRef.current();
-              allow = await okToDropUnsaved("Quit Basalt");
+              allow = await okToDropUnsaved("Quit Linnet");
             } finally {
               quitting = false;
             }
@@ -3405,7 +3414,7 @@ export default function App() {
     setSourceMode((on) => {
       const next = !on;
       const v = vaultRef.current;
-      if (v) localStorage.setItem(`basalt.sourceMode.${v}`, next ? "1" : "0");
+      if (v) setStored(`linnet.sourceMode.${v}`, `basalt.sourceMode.${v}`, next ? "1" : "0");
       return next;
     });
   }, []);
@@ -3417,7 +3426,7 @@ export default function App() {
     setReadingMode((on) => {
       const next = !on;
       const v = vaultRef.current;
-      if (v) localStorage.setItem(`basalt.reading.${v}`, next ? "1" : "0");
+      if (v) setStored(`linnet.reading.${v}`, `basalt.reading.${v}`, next ? "1" : "0");
       return next;
     });
     if (tab) requestAnimationFrame(() => requestAnimationFrame(() => tab.isConnected && tab.focus({ preventScroll: true })));
@@ -3562,7 +3571,7 @@ export default function App() {
         mathMod.fillMath(dom.body, true);
       }
       // Sanitize + insert raw HTML blocks.
-      if (dom.querySelector("[data-basalt-html]")) {
+      if (dom.querySelector("[data-linnet-html]")) {
         const sanMod = await import("./lib/sanitize");
         sanMod.fillRawHtml(dom.body, false); // an exported file keeps its image URLs
       }
@@ -3580,9 +3589,9 @@ export default function App() {
         }),
       );
       await Promise.all(
-        [...dom.querySelectorAll("img[data-basalt-img]")].map(async (img) => {
-          const target = img.getAttribute("data-basalt-img") ?? "";
-          img.removeAttribute("data-basalt-img");
+        [...dom.querySelectorAll("img[data-linnet-img]")].map(async (img) => {
+          const target = img.getAttribute("data-linnet-img") ?? "";
+          img.removeAttribute("data-linnet-img");
           if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("//")) {
             img.setAttribute("src", target);
             return;
@@ -3616,7 +3625,7 @@ export default function App() {
     }
     setReadingMode(true);
     const v = vaultRef.current;
-    if (v) localStorage.setItem(`basalt.reading.${v}`, "1");
+    if (v) setStored(`linnet.reading.${v}`, `basalt.reading.${v}`, "1");
     requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
   }, []);
 
@@ -4551,7 +4560,7 @@ export default function App() {
       openDailyNote: async (date, folderIfUnset) => {
         const v = vaultRef.current;
         await dailyNoteApi.current.open(date, folderIfUnset, false, v);
-        if (vaultRef.current !== v) throw new Error("Not done: Basalt opened another vault meanwhile");
+        if (vaultRef.current !== v) throw new Error("Not done: Linnet opened another vault meanwhile");
       },
       hasDailyNote: (date, folderIfUnset) => dailyNoteApi.current.has(date, folderIfUnset),
       loadPluginModule: (info, hash) => approvePlugin(info.id, hash),
@@ -4670,17 +4679,17 @@ export default function App() {
       return;
     }
     let cancelled = false;
-    const readSet = (key: string) => {
+    const readSet = (key: string, legacyKey: string) => {
       try {
-        const raw = localStorage.getItem(`${key}.${vault}`);
+        const raw = getStored(`${key}.${vault}`, `${legacyKey}.${vault}`);
         const arr = raw ? (JSON.parse(raw) as unknown) : [];
         return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : []);
       } catch {
         return new Set<string>();
       }
     };
-    setDisabledSnippets(readSet("basalt.disabledSnippets"));
-    setEnabledSnippets(readSet("basalt.enabledSnippets"));
+    setDisabledSnippets(readSet("linnet.disabledSnippets", "basalt.disabledSnippets"));
+    setEnabledSnippets(readSet("linnet.enabledSnippets", "basalt.enabledSnippets"));
     void listCssSnippets()
       .then((snips) => {
         if (!cancelled) setCssSnippets(snips);
@@ -4692,7 +4701,7 @@ export default function App() {
       cancelled = true;
     };
   }, [vault]);
-  // Basalt's own snippets are on unless switched off; Obsidian's follow
+  // Linnet's own snippets are on unless switched off; Obsidian's follow
   // Obsidian's enabled list unless switched here.
   const snippetsOff = useMemo(() => {
     const off = new Set<string>();
@@ -4706,38 +4715,43 @@ export default function App() {
   }, [cssSnippets, disabledSnippets, enabledSnippets]);
   // Inject the enabled snippets as <style> tags. Removed wholesale on switch/close.
   useEffect(() => {
-    document.querySelectorAll("style[data-basalt-snippet]").forEach((el) => el.remove());
+    document.querySelectorAll("style[data-linnet-snippet]").forEach((el) => el.remove());
     for (const s of cssSnippets) {
       if (snippetsOff.has(s.name)) continue;
       const style = document.createElement("style");
-      style.dataset.basaltSnippet = s.name;
+      style.dataset.linnetSnippet = s.name;
       style.textContent = s.css;
       document.head.append(style);
     }
     return () => {
-      document.querySelectorAll("style[data-basalt-snippet]").forEach((el) => el.remove());
+      document.querySelectorAll("style[data-linnet-snippet]").forEach((el) => el.remove());
     };
   }, [cssSnippets, snippetsOff]);
   const toggleSnippet = useCallback((name: string, enabled: boolean) => {
     const v = vaultRef.current;
-    const update = (set: (f: (prev: Set<string>) => Set<string>) => void, key: string, add: boolean) =>
+    const update = (
+      set: (f: (prev: Set<string>) => Set<string>) => void,
+      key: string,
+      legacyKey: string,
+      add: boolean,
+    ) =>
       set((prev) => {
         const next = new Set(prev);
         if (add) next.add(name);
         else next.delete(name);
         try {
-          if (v) localStorage.setItem(`${key}.${v}`, JSON.stringify([...next]));
+          if (v) setStored(`${key}.${v}`, `${legacyKey}.${v}`, JSON.stringify([...next]));
         } catch {
           /* private mode */
         }
         return next;
       });
-    update(setDisabledSnippets, "basalt.disabledSnippets", !enabled);
-    update(setEnabledSnippets, "basalt.enabledSnippets", enabled);
+    update(setDisabledSnippets, "linnet.disabledSnippets", "basalt.disabledSnippets", !enabled);
+    update(setEnabledSnippets, "linnet.enabledSnippets", "basalt.enabledSnippets", enabled);
   }, []);
 
   // One-shot "Import from Obsidian": map .obsidian appearance + hotkeys into
-  // Basalt's settings and report the community plugins (which Basalt can't run).
+  // Linnet's settings and report the community plugins (which Linnet can't run).
   const [importReport, setImportReport] = useState<ObsidianImportResult | null>(null);
   const handleImportFromObsidian = useCallback(async () => {
     try {
@@ -4872,7 +4886,7 @@ export default function App() {
       );
     } catch (e) {
       // A note the mention scan can't read never takes the app down with it.
-      console.error("[basalt] unlinked mentions failed", e);
+      console.error("[linnet] unlinked mentions failed", e);
       return [];
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4891,7 +4905,7 @@ export default function App() {
     const v = vaultRef.current;
     if (!v) return;
     try {
-      localStorage.setItem(rightTabKey(v), rightTab);
+      setStored(rightTabKey(v), legacyRightTabKey(v), rightTab);
     } catch {
       /* ignore */
     }
@@ -5116,7 +5130,7 @@ export default function App() {
           });
         } catch (e) {
           failed.push(c.rel);
-          console.error("[basalt] canvas ref rewrite failed", c.rel, e);
+          console.error("[linnet] canvas ref rewrite failed", c.rel, e);
         }
       }
       return failed;
@@ -5143,7 +5157,7 @@ export default function App() {
   // gets the rewrite; typed into (and maybe saved meanwhile, over the rewrite),
   // the same link fix is applied to that text. Whatever disk lacks is saved, so
   // neither the typing nor the fix is lost. If the note changed elsewhere before
-  // the pass read it (`base` isn't the `known` text Basalt had), an editor still
+  // the pass read it (`base` isn't the `known` text Linnet had), an editor still
   // on the known text gets the rewritten disk text; one with typing gets a
   // conflict instead of a save over the outside edit.
   const reconcileRewrites = useCallback(
@@ -5208,7 +5222,7 @@ export default function App() {
           });
         } catch (e) {
           failures.push(note.rel);
-          console.error("[basalt] link rewrite failed", note.rel, e);
+          console.error("[linnet] link rewrite failed", note.rel, e);
         }
       };
       let next = 0;
@@ -5840,7 +5854,7 @@ export default function App() {
       }
       recents.current = recents.current.map((r) => (r.startsWith(oldPrefix) ? swap(r) : r));
       try {
-        localStorage.setItem(recentKey(root), JSON.stringify(recents.current));
+        setStored(recentKey(root), legacyRecentKey(root), JSON.stringify(recents.current));
       } catch {
         /* quota — non-fatal */
       }
@@ -6247,7 +6261,7 @@ export default function App() {
   if (!vault) {
     return (
       <div className="welcome">
-        <h1>Basalt</h1>
+        <h1>Linnet</h1>
         <p>Open a folder of Markdown notes — your existing Obsidian vault works as-is.</p>
         <button className="primary" onClick={handleOpenVault}>
           Open vault…
@@ -6343,7 +6357,7 @@ export default function App() {
               if (!lastNotePath) return;
               if (!hostPane) {
                 // No pane has it active (its tab was closed, or it's a stacked
-                // column): edit the newest text Basalt has for it and save that.
+                // column): edit the newest text Linnet has for it and save that.
                 const base = pending.current.get(lastNotePath) ?? editorText(lastNotePath) ?? knownText(lastNotePath);
                 if (base === undefined) return;
                 const nextDoc = edit(base);
@@ -6609,7 +6623,7 @@ export default function App() {
           <div
             className="pane-dropzone"
             onDragOver={(e) => {
-              if (!e.dataTransfer.types.includes("application/x-basalt-tab")) return;
+              if (!e.dataTransfer.types.includes("application/x-linnet-tab")) return;
               e.preventDefault();
               const r = e.currentTarget.getBoundingClientRect();
               const edge = pickEdge((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
@@ -6619,7 +6633,7 @@ export default function App() {
               if (e.currentTarget === e.target) setDropEdge(null);
             }}
             onDrop={(e) => {
-              const raw = e.dataTransfer.getData("application/x-basalt-tab");
+              const raw = e.dataTransfer.getData("application/x-linnet-tab");
               setDropEdge(null);
               const nl = raw.indexOf("\n");
               if (nl < 0) return;

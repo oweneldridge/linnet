@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { loadRecentVaults, pushRecentVault, vaultName, workspaceKey } from "./recentVaults";
+import { legacyWorkspaceKey, loadRecentVaults, pushRecentVault, vaultName, workspaceKey } from "./recentVaults";
 
 // Minimal in-memory localStorage (the suite runs in the default node env; only
-// getItem/setItem/clear are exercised).
+// getItem/setItem/removeItem/clear are exercised).
 class MemStorage {
   private m = new Map<string, string>();
   getItem(k: string) {
@@ -10,6 +10,9 @@ class MemStorage {
   }
   setItem(k: string, v: string) {
     this.m.set(k, v);
+  }
+  removeItem(k: string) {
+    this.m.delete(k);
   }
   clear() {
     this.m.clear();
@@ -49,10 +52,17 @@ describe("recent vaults", () => {
 
   it("returns [] on missing/corrupt storage", () => {
     expect(loadRecentVaults()).toEqual([]);
-    localStorage.setItem("basalt.recentVaults", "not json");
+    localStorage.setItem("linnet.recentVaults", "not json");
     expect(loadRecentVaults()).toEqual([]);
-    localStorage.setItem("basalt.recentVaults", JSON.stringify([{ nope: 1 }, "x", null]));
+    localStorage.setItem("linnet.recentVaults", JSON.stringify([{ nope: 1 }, "x", null]));
     expect(loadRecentVaults()).toEqual([]);
+  });
+
+  it("migrates legacy basalt.recentVaults on read and promotes to linnet.recentVaults", () => {
+    const legacy = [{ path: "/v/Legacy", name: "Legacy", ts: 42 }];
+    localStorage.setItem("basalt.recentVaults", JSON.stringify(legacy));
+    expect(loadRecentVaults()).toEqual(legacy);
+    expect(localStorage.getItem("linnet.recentVaults")).toBe(JSON.stringify(legacy));
   });
 
   it("survives a localStorage.setItem quota failure without throwing", () => {
@@ -66,8 +76,10 @@ describe("recent vaults", () => {
 
 describe("workspaceKey", () => {
   it("keeps the historic key for the main window and scopes others", () => {
-    expect(workspaceKey("/v/Notes", "main")).toBe("basalt.workspace./v/Notes");
-    expect(workspaceKey("/v/Notes", "w123-4")).toBe("basalt.workspace./v/Notes::w123-4");
+    expect(workspaceKey("/v/Notes", "main")).toBe("linnet.workspace./v/Notes");
+    expect(workspaceKey("/v/Notes", "w123-4")).toBe("linnet.workspace./v/Notes::w123-4");
+    expect(legacyWorkspaceKey("/v/Notes", "main")).toBe("basalt.workspace./v/Notes");
+    expect(legacyWorkspaceKey("/v/Notes", "w123-4")).toBe("basalt.workspace./v/Notes::w123-4");
     // two windows on the same vault get distinct layout keys (no clobber)
     expect(workspaceKey("/v/Notes", "w1")).not.toBe(workspaceKey("/v/Notes", "w2"));
   });

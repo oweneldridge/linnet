@@ -11,8 +11,8 @@ const log = (page: Page) => page.evaluate(() => (window as unknown as W).__log);
 async function setup(page: Page, plugins: Record<string, object[]>, enabled: Record<string, string[]>, slow: Record<string, number> = {}) {
   await page.addInitScript(
     ([ps, en, sl]) => {
-      localStorage.setItem("basalt.recentVaults", JSON.stringify(["b", "c", "vault"].map((n, i) => ({ path: `/mock/${n}`, name: n, ts: Date.now() - i }))));
-      for (const [v, ids] of Object.entries(en)) localStorage.setItem(`basalt.plugins.enabled./mock/${v}`, JSON.stringify(ids));
+      localStorage.setItem("linnet.recentVaults", JSON.stringify(["b", "c", "vault"].map((n, i) => ({ path: `/mock/${n}`, name: n, ts: Date.now() - i }))));
+      for (const [v, ids] of Object.entries(en)) localStorage.setItem(`linnet.plugins.enabled./mock/${v}`, JSON.stringify(ids));
       const w = window as unknown as W;
       w.__log = [];
       w.__at = "vault";
@@ -46,7 +46,7 @@ const opened = (page: Page) => expect(page.locator("main.main")).not.toHaveAttri
 // Counts its loads and live copies per vault, and while `__go` is set makes a
 // note and saves its data every 100 ms.
 const counter = [
-  'const { Plugin } = require("basalt");',
+  'const { Plugin } = require("linnet");',
   "module.exports = class extends Plugin {",
   "  onload() {",
   "    const g = globalThis; const mine = (this.mine = this.app.vault.getName());",
@@ -62,7 +62,7 @@ const counter = [
 
 test("a plugin turned off just before a switch writes nothing into the new vault", async ({ page }) => {
   const slow = [
-    'const { Plugin } = require("basalt");',
+    'const { Plugin } = require("linnet");',
     "module.exports = class extends Plugin {",
     "  onload() {",
     "    let n = 0;",
@@ -93,7 +93,7 @@ test("a plugin turned off just before a switch writes nothing into the new vault
 });
 
 const dailyAsker = (onload: string, onunload: string) =>
-  `const { Plugin } = require("basalt"); module.exports = class extends Plugin { onload() { ${onload} } async onunload() { ${onunload} } };`;
+  `const { Plugin } = require("linnet"); module.exports = class extends Plugin { onload() { ${onload} } async onunload() { ${onunload} } };`;
 const askDaily = "this.app.dailyNotes.open(new Date()).then(() => (globalThis.__daily = 'made'), (e) => (globalThis.__daily = String(e)));";
 
 test("a daily note an old vault's plugin asks for as it stops is made in neither vault", async ({ page }) => {
