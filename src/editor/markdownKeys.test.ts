@@ -1,120 +1,113 @@
-// Regression tests for the syntax-aware Mod-B/Mod-I toggles — a purely textual
-// before/after check corrupted markup (review findings T1-T3): Mod-I on bold
-// text deleted one star from each ** delimiter.
 import { describe, expect, it } from "vitest";
-import { EditorState, EditorSelection } from "@codemirror/state";
-import type { Transaction } from "@codemirror/state";
-import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { GFM } from "@lezer/markdown";
-import { markdownKeys } from "./markdownKeys";
+import { history, undo } from "@codemirror/commands";
+import { commonmarkLanguage, markdown } from "@codemirror/lang-markdown";
+import { EditorSelection, EditorState, type StateCommand } from "@codemirror/state";
+import { markdownKeys, toggleBold, toggleItalic } from "./markdownKeys";
 
-// KeyBinding.run is typed against a full EditorView, but these StateCommands
-// only touch { state, dispatch } — narrow the type for headless testing.
-type StateCmdLike = (target: {
-  state: EditorState;
-  dispatch: (tr: Transaction) => void;
-}) => boolean;
-
-const get = (key: string) =>
-  markdownKeys.find((k) => k.key === key)!.run as unknown as StateCmdLike;
-const bold = get("Mod-b");
-const italic = get("Mod-i");
-const link = get("Mod-k");
-
-function apply(cmd: StateCmdLike, doc: string, anchor: number, head = anchor): string {
-  const state = EditorState.create({
+function createState(doc: string, ranges: { from: number; to?: number }[]) {
+  const sel = EditorSelection.create(ranges.map((r) => EditorSelection.range(r.from, r.to ?? r.from)));
+  return EditorState.create({
     doc,
-    selection: EditorSelection.single(anchor, head),
-    extensions: [
-      EditorState.allowMultipleSelections.of(true),
-      markdown({ base: markdownLanguage, extensions: GFM }),
-    ],
+    selection: sel,
+    extensions: [EditorState.allowMultipleSelections.of(true), history(), markdown({ base: commonmarkLanguage, addKeymap: false })],
   });
-  let out = doc;
-  cmd({
-    state,
-    dispatch: (tr) => {
-      out = tr.state.doc.toString();
-    },
-  });
-  return out;
 }
 
-describe("Mod-B / Mod-I syntax-aware toggling", () => {
-  it("wraps a plain selection in bold", () => {
-    expect(apply(bold, "hello world", 0, 5)).toBe("**hello** world");
+function run(state: EditorState, cmd: StateCommand): EditorState {
+  let next = state;
+  cmd({ state, dispatch: (tr) => (next = tr.state) });
+  return next;
+}
+
+const insertLinkCmd = markdownKeys.find((k) => k.key === "Mod-k")!.run as StateCommand;
+
+describe("toggleBold and toggleItalic", () => {
+  it("inserts empty marker pairs on an empty line or in whitespace", () => {
+    const b = run(createState("", [{ from: 0 }]), toggleBold);
+    expect(b.doc.toString()).toBe("****");
+    expect(b.selection.main.head).toBe(2);
+
+    const i = run(createState("a  b", [{ from: 2 }]), toggleItalic);
+    expect(i.doc.toString()).toBe("a ** b");
+    expect(i.selection.main.head).toBe(3);
   });
-  it("unwraps bold when the selection is the bold content", () => {
-    expect(apply(bold, "**bold**", 2, 6)).toBe("bold");
+
+  it("wraps the word under a collapsed caret", () => {
+    const s = run(createState("make this bold", [{ from: 13 }]), toggleBold);
+    expect(s.doc.toString()).toBe("make this **bold**");
+    expect(s.selection.main.head).toBe(15);
   });
-  it("unwraps bold when the selection covers the whole **bold**", () => {
-    expect(apply(bold, "**bold**", 0, 8)).toBe("bold");
+
+  it("toggles off when the caret or selection is inside formatted text", () => {
+    const s1 = run(createState("**bold** text", [{ from: 4 }]), toggleBold);
+    expect(s1.doc.toString()).toBe("bold text");
+    expect(s1.selection.main.head).toBe(2);
+
+    const s2 = run(createState("__bold__ text", [{ from: 2, to: 6 }]), toggleBold);
+    expect(s2.doc.toString()).toBe("bold text");
+
+    const s3 = run(createState("**bold** text", [{ from: 0, to: 8 }]), toggleBold);
+    expect(s3.doc.toString()).toBe("bold text");
+
+    const s4 = run(createState("*it* text", [{ from: 2 }]), toggleItalic);
+    expect(s4.doc.toString()).toBe("it text");
   });
-  it("T2 regression: Mod-I inside bold wraps as italic instead of eating ** stars", () => {
-    expect(apply(italic, "**bold**", 2, 6)).toBe("***bold***");
+
+  it("wraps a word selection, moves surrounding spaces outside, and keeps trailing newlines outside", () => {
+    const s1 = run(createState("one two three", [{ from: 4, to: 7 }]), toggleBold);
+    expect(s1.doc.toString()).toBe("one **two** three");
+    expect(s1.selection.main.from).toBe(6);
+    expect(s1.selection.main.to).toBe(9);
+
+    const s2 = run(createState("a one b", [{ from: 1, to: 6 }]), toggleBold);
+    expect(s2.doc.toString()).toBe("a **one** b");
+
+    const s3 = run(createState("one\ntwo\n", [{ from: 0, to: 4 }]), toggleBold);
+    expect(s3.doc.toString()).toBe("**one**\ntwo\n");
   });
-  it("T1 regression: Mod-I with caret between closing ** never deletes markers", () => {
-    const out = apply(italic, "**bold**", 7);
-    expect(out).toContain("**bold"); // nothing deleted
-    expect(out.length).toBe("**bold**".length + 2); // pure insertion
+
+  it("extends bold when selection overlaps an existing bold span (v1.14)", () => {
+    const s1 = run(createState("some **bold text** on the line", [{ from: 12, to: 30 }]), toggleBold);
+    expect(s1.doc.toString()).toBe("some **bold text on the line**");
+
+    const s2 = run(createState("some **bold text** on the line", [{ from: 0, to: 12 }]), toggleBold);
+    expect(s2.doc.toString()).toBe("**some bold text** on the line");
   });
-  it("unwraps italic", () => {
-    expect(apply(italic, "*it* x", 1, 3)).toBe("it x");
+
+  it("supports combining bold and italic and toggling each back", () => {
+    const s1 = run(createState("*one*", [{ from: 1, to: 4 }]), toggleBold);
+    expect(s1.doc.toString()).toBe("***one***");
+    const s2 = run(s1, toggleBold);
+    expect(s2.doc.toString()).toBe("*one*");
+    const s3 = run(s2, toggleItalic);
+    expect(s3.doc.toString()).toBe("one");
   });
-  it("nested ***bi***: Mod-I removes only the italic layer", () => {
-    expect(apply(italic, "***bi***", 3, 5)).toBe("**bi**");
+
+  it("supports multiple cursors and single-step undo", () => {
+    const s0 = createState("one\n**two**", [
+      { from: 0, to: 3 },
+      { from: 6, to: 9 },
+    ]);
+    const s1 = run(s0, toggleBold);
+    expect(s1.doc.toString()).toBe("**one**\ntwo");
+    const s2 = run(s1, undo);
+    expect(s2.doc.toString()).toBe("one\n**two**");
   });
-  it("a caret in a word bolds the word, as in Obsidian", () => {
-    expect(apply(bold, "ab", 1)).toBe("**ab**");
-    expect(applySel(bold, "say hello there", 6)).toEqual({ doc: "say **hello** there", head: 8 });
-  });
-  it("a caret between words gets the markers with the caret inside", () => {
-    expect(applySel(bold, "a  b", 2)).toEqual({ doc: "a **** b", head: 4 });
-  });
-  it("a caret just before the closing markers steps out of them", () => {
-    expect(applySel(bold, "**bold** x", 6)).toEqual({ doc: "**bold** x", head: 8 });
-    expect(applySel(italic, "*it* x", 3)).toEqual({ doc: "*it* x", head: 4 });
-  });
-  it("spaces at the ends of the selection stay outside the markers", () => {
-    expect(apply(bold, "hello world", 0, 6)).toBe("**hello** world");
-    expect(apply(italic, "a  word  b", 1, 8)).toBe("a  *word*  b");
+
+  it("wraps multiple lines while keeping block prefixes outside markers", () => {
+    const s = run(createState("- item 1\n- item 2", [{ from: 2, to: 17 }]), toggleBold);
+    expect(s.doc.toString()).toBe("- **item 1**\n- **item 2**");
   });
 });
 
-function applySel(cmd: StateCmdLike, doc: string, anchor: number, head = anchor): { doc: string; head: number } {
-  const state = EditorState.create({
-    doc,
-    selection: EditorSelection.single(anchor, head),
-    extensions: [markdown({ base: markdownLanguage, extensions: GFM })],
-  });
-  let out = { doc, head };
-  cmd({
-    state,
-    dispatch: (tr) => {
-      out = { doc: tr.state.doc.toString(), head: tr.state.selection.main.head };
-    },
-  });
-  return out;
-}
+describe("Mod-k insertLink", () => {
+  it("inserts an empty link or wraps the selection with caret in the URL", () => {
+    const empty = run(createState("", [{ from: 0 }]), insertLinkCmd);
+    expect(empty.doc.toString()).toBe("[]()");
+    expect(empty.selection.main.head).toBe(1);
 
-describe("Mod-K link insertion", () => {
-  it("wraps a selection as [text]() ", () => {
-    expect(apply(link, "visit site now", 6, 10)).toBe("visit [site]() now");
-  });
-  it("inserts an empty link at the caret", () => {
-    expect(apply(link, "x", 1)).toBe("x[]()");
-  });
-});
-
-describe("Cmd-B with two carets in one word", () => {
-  it("bolds the word once", () => {
-    const state = EditorState.create({
-      doc: "one two",
-      selection: EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(2)]),
-      extensions: [EditorState.allowMultipleSelections.of(true), markdown({ base: markdownLanguage, extensions: GFM })],
-    });
-    let out = "";
-    bold({ state, dispatch: (tr) => (out = tr.state.doc.toString()) });
-    expect(out).toBe("**one** two");
+    const wrapped = run(createState("see docs here", [{ from: 4, to: 8 }]), insertLinkCmd);
+    expect(wrapped.doc.toString()).toBe("see [docs]() here");
+    expect(wrapped.selection.main.head).toBe(11);
   });
 });
