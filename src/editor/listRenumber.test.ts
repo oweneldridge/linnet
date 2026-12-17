@@ -50,7 +50,7 @@ function press(view: ReturnType<typeof asView>, key: string) {
   if (key === "Tab") return indentListItem(view as unknown as EditorView);
   if (key === "Shift-Tab") return outdentListItem(view as unknown as EditorView);
   if (key === "Mod-Shift-k") return deleteLine(view as unknown as EditorView);
-  if (key === "Backspace") return deleteCharBackward(asState);
+  if (key === "Backspace") return deleteCharBackward(view as unknown as EditorView);
   if (key === "Mod-z") return undo(asState);
   throw new Error(`no such key in this test: ${key}`);
 }
