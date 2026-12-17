@@ -56,7 +56,7 @@ describe("historyEditRanges rename rewrite + undo", () => {
       }).state;
     }
 
-    s = applyRewrite(s, (txt) => txt.replaceAll("[[Target]]", "[[Target Renamed]]"));
+    s = applyRewrite(s, (txt) => txt.split("[[Target]]").join("[[Target Renamed]]"));
     expect(s.doc.toString()).toBe("# Src\n\nsee [[Target Renamed]]\n\nmid see [[Target Renamed]] ok\n\nend\n");
 
     const viewLike = {
@@ -92,7 +92,7 @@ describe("historyEditRanges rename rewrite + undo", () => {
       annotations: Transaction.time.of(2000),
     }).state;
 
-    s = applyRewrite(s, (txt) => txt.replaceAll("[[Target]]", "[[Target Renamed]]"));
+    s = applyRewrite(s, (txt) => txt.split("[[Target]]").join("[[Target Renamed]]"));
     expect(s.doc.toString()).toBe("# Src\n\nmid [[Target Renamed]]\n\nend tail\n");
 
     const viewLike = {
