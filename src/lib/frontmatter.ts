@@ -10,7 +10,7 @@
 // Anything else is preserved but not offered for structured editing (edit the
 // raw YAML instead).
 
-import { parse as parseYaml } from "yaml";
+import { isMap, parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml";
 
 // "complex" = a value the simple model can't safely round-trip (block scalar
 // `|`/`>`, nested map, flow map, anchor/alias/tag). The UI shows it read-only.
@@ -447,151 +447,436 @@ export function deleteProp(source: string, key: string): string {
 /** A template's properties and body, split the way Obsidian's Templates plugin
  * splits one before inserting it anywhere but the very top of a note.
  * `offset` is where the body starts in `text`. Null without frontmatter. */
+const LIST_MERGE_KEYS = new Set(["tags", "aliases", "cssclasses"]);
+
+function hasYamlMappingStructure(doc: ReturnType<typeof parseDocument>): boolean {
+  if (doc.errors.length > 0) return false;
+  if (doc.contents === null || doc.contents === undefined) return true;
+  return isMap(doc.contents);
+}
+
+/**
+ * Split a template into its leading frontmatter property lines and trailing body.
+ * Returns null when the template has no frontmatter block or begins with a
+ * non-mapping horizontal-rule section (`---\nText\n---`).
+ */
 export function splitTemplate(text: string): { props: string[]; body: string; offset: number } | null {
-  const parsed = parseFm(text);
-  if (!parsed) return null;
-  const lines = text.split("\n");
-  const close = parsed.body.length + 1;
-  const offset = lines.slice(0, close + 1).join("\n").length + (close + 1 < lines.length ? 1 : 0);
-  return { props: parsed.body, body: text.slice(offset), offset };
+  const firstNl = text.indexOf("\n");
+  if (firstNl < 0) return null;
+  const firstLine = text.slice(0, firstNl).replace(/\r$/, "").replace(/^\uFEFF/, "");
+  if (firstLine.trim() !== "---") return null;
+
+  const props: string[] = [];
+  let pos = firstNl + 1;
+  while (pos <= text.length) {
+    const nextNl = text.indexOf("\n", pos);
+    const rawLine = (nextNl < 0 ? text.slice(pos) : text.slice(pos, nextNl)).replace(/\r$/, "");
+    const t = rawLine.trim();
+    if (t === "---" || t === "...") {
+      const offset = nextNl < 0 ? text.length : nextNl + 1;
+      const body = text.slice(offset);
+      const joined = props.join("\n");
+      if (joined.trim().length > 0) {
+        const doc = parseDocument(joined);
+        // Plain scalar/sequence between --- fences (like `---\nText\n---`) is a
+        // Markdown horizontal rule block, not frontmatter; malformed YAML still
+        // returns a split so mergeTemplateProps can report the error.
+        if (doc.errors.length === 0 && !hasYamlMappingStructure(doc)) return null;
+      }
+      return { props, body, offset };
+    }
+    props.push(rawLine);
+    if (nextNl < 0) break;
+    pos = nextNl + 1;
+  }
+  return null;
 }
 
-/** A property's name: its key, or the text inside a quoted key. */
-function keyName(p: FmProp): string {
-  const q = /^\s*(["'])(.*?)\1\s*:/.exec(p.key);
-  return q ? q[2] : p.key;
+function unquoteScalarToken(token: string): string {
+  const t = token.trim();
+  if (t.length >= 2 && t[0] === "\"" && t.endsWith("\"")) return decodeDoubleQuoted(t.slice(1, -1));
+  if (t.length >= 2 && t[0] === "\x27" && t.endsWith("\x27")) return t.slice(1, -1).replace(/\x27\x27/g, "\x27");
+  return t;
 }
 
-const isScalar = (x: unknown) => x === null || ["string", "number", "boolean"].includes(typeof x);
-
-/** A list item as YAML: strings quoted when needed, numbers and booleans bare.
- * In a flow list `[a, b]`, commas and brackets also need quotes; a JSON string
- * is a valid double-quoted YAML scalar. */
-function itemYaml(x: unknown, flow: boolean): string {
-  if (typeof x !== "string") return String(x);
-  if (flow && (/[,[\]{}]/.test(x) || needsQuote(x))) return JSON.stringify(x);
-  return serializeScalar(x);
+function stripInlineComment(raw: string): { code: string; comment: string } {
+  let quote: "\"" | "\x27" | null = null;
+  let bracket = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote === "\"") {
+      if (ch === "\\") i++;
+      else if (ch === "\"") quote = null;
+    } else if (quote === "\x27") {
+      if (ch === "\x27" && raw[i + 1] === "\x27") i++;
+      else if (ch === "\x27") quote = null;
+    } else if (ch === "\"" || ch === "\x27") {
+      quote = ch;
+    } else if (ch === "[" || ch === "{") {
+      bracket++;
+    } else if (ch === "]" || ch === "}") {
+      if (bracket > 0) bracket--;
+    } else if (ch === "#" && bracket === 0 && (i === 0 || /\s/.test(raw[i - 1]))) {
+      return { code: raw.slice(0, i).trimEnd(), comment: raw.slice(i) };
+    }
+  }
+  return { code: raw, comment: "" };
 }
 
-/** Obsidian treats these as lists even when a note holds a single value. */
-const LIST_KEYS = new Set(["tags", "tag", "aliases", "alias", "cssclasses", "cssclass"]);
-
-/** Split a value on commas outside quotes (how aliases and tags written as
- * `a, b` are read), keeping each part's own quoting. */
-function splitCommas(value: string): string[] {
-  const out: string[] = [];
+function splitCommaTokens(rawVal: string): string[] {
+  const { code } = stripInlineComment(rawVal.trim());
+  if (!code) return [];
+  const tokens: string[] = [];
   let cur = "";
-  let q = "";
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    if (q === '"' && ch === "\\") {
-      cur += ch + (value[++i] ?? "");
-    } else if (q) {
+  let quote: "\"" | "\x27" | null = null;
+  const pushCur = () => {
+    const t = cur.trim();
+    if (!t) return;
+    tokens.push(unquoteScalarToken(t));
+  };
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (quote === "\"") {
       cur += ch;
-      if (ch === q) q = "";
-    } else if (ch === '"' || ch === "'") {
+      if (ch === "\\" && i + 1 < code.length) cur += code[++i];
+      else if (ch === "\"") quote = null;
+    } else if (quote === "\x27") {
       cur += ch;
-      q = ch;
+      if (ch === "\x27" && code[i + 1] === "\x27") cur += code[++i];
+      else if (ch === "\x27") quote = null;
+    } else if (ch === "\"" || ch === "\x27") {
+      quote = ch;
+      cur += ch;
     } else if (ch === ",") {
-      out.push(cur.trim());
+      pushCur();
       cur = "";
-    } else cur += ch;
-  }
-  out.push(cur.trim());
-  return out.filter((p) => p !== "");
-}
-
-/** Whether the value on line `end` goes on below it (the next non-blank line
- * is indented): a wrapped flow list or a plain value over several lines. */
-function continuesBelow(body: string[], end: number): boolean {
-  let i = end + 1;
-  while (i < body.length && body[i].trim() === "") i++;
-  return i < body.length && /^\s+\S/.test(body[i]);
-}
-
-/** A line's value text after `key:`, without a trailing comment. A `#` inside
- * quotes is part of the value. */
-function rawValue(line: string): string {
-  const v = line.slice(line.indexOf(":") + 1);
-  let quote: string | null = null;
-  for (let i = 0; i < v.length; i++) {
-    const c = v[i];
-    if (quote) {
-      if (quote === '"' && c === "\\") i++;
-      else if (c === quote) {
-        if (quote === "'" && v[i + 1] === "'") i++;
-        else quote = null;
-      }
-    } else if ((c === '"' || c === "'") && v.slice(0, i).trim() === "") {
-      quote = c;
-    } else if (c === "#" && (i === 0 || /\s/.test(v[i - 1]))) {
-      return v.slice(0, i).trim();
-    }
-  }
-  return v.trim();
-}
-
-export function mergeTemplateProps(note: string, props: string[]): string {
-  const values: unknown = parseYaml(props.join("\n")) ?? {};
-  if (typeof values !== "object" || Array.isArray(values)) throw new Error("template properties aren't a map");
-  const tpl = parseFm(["---", ...props, "---"].join("\n"));
-  if (!tpl || tpl.props.length === 0) return note;
-  if (!parseFm(note)) {
-    const nl = note.includes("\r\n") ? "\r\n" : "\n";
-    return ["---", ...props, "---", note].join(nl);
-  }
-  let out = note;
-  for (const tp of tpl.props) {
-    const name = keyName(tp);
-    const v = (values as Record<string, unknown>)[name];
-    const cur = parseFm(out)!;
-    const lines = tpl.body.slice(tp.start, tp.end + 1);
-    const np = cur.props.find((p) => keyName(p) === name);
-    const body = cur.body.slice();
-    if (!np) {
-      body.push(...lines);
-    } else if (v === null || v === undefined || v === "") {
-      continue; // an empty template value never wipes the note's
-    } else if (np.kind === "empty") {
-      body.splice(np.start, np.end - np.start + 1, ...lines);
-    } else if (np.kind === "complex" || (typeof v === "object" && !Array.isArray(v))) {
-      continue; // nested lists and maps aren't merged
-    } else if (Array.isArray(v) || np.kind === "list" || np.kind === "inline" || LIST_KEYS.has(name.toLowerCase())) {
-      // A template single value joins a list the note already has.
-      const items = Array.isArray(v) ? v : [v];
-      if (!items.every(isScalar)) continue;
-      const have = np.values;
-      const add = items.filter((x) => x !== null && !have.includes(String(x)));
-      if (add.length === 0) continue;
-      if (np.kind === "list") {
-        const indent = /^(\s*)-/.exec(cur.body[np.start + 1] ?? "")?.[1] ?? "  ";
-        body.splice(np.end + 1, 0, ...add.map((x) => `${indent}- ${itemYaml(x, false)}`));
-      } else if (np.kind === "inline") {
-        const line = cur.body[np.start];
-        const close = line.lastIndexOf("]");
-        const head = line.slice(0, close).replace(/\s+$/, "");
-        const sep = head.endsWith("[") ? "" : head.endsWith(",") ? " " : ", ";
-        body[np.start] = head + sep + add.map((x) => itemYaml(x, true)).join(", ") + line.slice(close);
-      } else {
-        // A single value meets a list: it becomes the list's first item (or
-        // items, for aliases and tags written `a, b`). A value spanning lines,
-        // or a flow collection behind a comment, stays as it is.
-        const raw = rawValue(cur.body[np.start]);
-        if (np.end !== np.start || continuesBelow(cur.body, np.end) || /^[[{]/.test(raw)) continue;
-        const parts = LIST_KEYS.has(name.toLowerCase()) ? splitCommas(raw) : [raw];
-        const quoted = (p: string) => /^(["']).*\1$/.test(p);
-        const plain = parts.map((p) => (quoted(p) ? p.slice(1, -1) : p));
-        const extra = add.filter((x) => !plain.includes(String(x)));
-        if (extra.length === 0) continue;
-        const items = parts.length === 1 ? parts : parts.map((p, i) => (quoted(p) ? p : itemYaml(plain[i], false)));
-        const keyPart = cur.body[np.start].slice(0, cur.body[np.start].indexOf(":") + 1);
-        body.splice(np.start, 1, keyPart, ...[...items, ...extra.map((x) => itemYaml(x, false))].map((x) => `  - ${x}`));
-      }
     } else {
-      if (continuesBelow(cur.body, np.end)) continue; // a value over several lines stays
-      body.splice(np.start, np.end - np.start + 1, ...lines);
+      cur += ch;
     }
-    out = rebuild(cur, body);
   }
-  return out;
+  pushCur();
+  return tokens;
+}
+
+function parseTopKeyRaw(line: string): { key: string; rawKey: string; rawVal: string } | null {
+  const quoted = /^\s*((?:"(?:[^"\\]|\\.)*"|\x27(?:[^\x27]|\x27\x27)*\x27))\s*:(?:\s+(.*)|\s*)$/.exec(line);
+  if (quoted) {
+    return {
+      key: unquoteScalarToken(quoted[1]),
+      rawKey: quoted[1].trim(),
+      rawVal: (quoted[2] ?? "").trimEnd(),
+    };
+  }
+  const plain = /^([^:\s#][^:]*?):(?:\s+(.*)|\s*)$/.exec(line);
+  if (!plain) return null;
+  return {
+    key: plain[1].trim(),
+    rawKey: plain[1].trim(),
+    rawVal: (plain[2] ?? "").trimEnd(),
+  };
+}
+
+interface TplEntry {
+  key: string;
+  value: unknown;
+  rawLines: string[];
+  rawVal: string | null;
+}
+
+function serializeYamlEntry(key: string, value: unknown): string[] {
+  const dumped = stringifyYaml({ [key]: value }, { lineWidth: 0 }).trimEnd();
+  return dumped ? dumped.split("\n") : [];
+}
+
+function serializeFlowItem(v: string): string {
+  if (needsQuote(v) || /[,[\]{}]/.test(v)) {
+    return `"${v.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/\n/g, "\\n")}"`;
+  }
+  return v;
+}
+
+function extractTemplateEntries(propsClean: string[], doc: ReturnType<typeof parseDocument>): TplEntry[] {
+  const js = (doc.toJS() ?? {}) as Record<string, unknown>;
+  const keys = Object.keys(js);
+  const rawJoined = propsClean.join("\n").trimStart();
+  if (rawJoined.startsWith("{")) {
+    return keys.map((key) => ({
+      key,
+      value: js[key],
+      rawLines: serializeYamlEntry(key, js[key]),
+      rawVal: null,
+    }));
+  }
+
+  // Group raw lines by top-level YAML key so untouched new properties preserve formatting.
+  const fm = parseFm(["---", ...propsClean, "---"].join("\n"));
+  const spans = new Map<string, { rawLines: string[]; rawVal: string }>();
+  if (fm) {
+    for (const p of fm.props) {
+      const head = parseTopKeyRaw(fm.body[p.start]);
+      if (!head) continue;
+      if (!spans.has(head.key)) {
+        spans.set(head.key, {
+          rawLines: fm.body.slice(p.start, p.end + 1),
+          rawVal: head.rawVal,
+        });
+      }
+    }
+  }
+
+  return keys.map((key) => {
+    const span = spans.get(key);
+    return {
+      key,
+      value: js[key],
+      rawLines: span ? span.rawLines : serializeYamlEntry(key, js[key]),
+      rawVal: span ? span.rawVal : null,
+    };
+  });
+}
+
+function isScalarPrimitive(v: unknown): v is string | number | boolean {
+  return typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+}
+
+function templateListItems(entry: TplEntry): string[] | null {
+  if (Array.isArray(entry.value)) {
+    const items: string[] = [];
+    for (const el of entry.value) {
+      if (el === null || el === undefined) continue;
+      if (!isScalarPrimitive(el)) return null;
+      items.push(String(el));
+    }
+    return items;
+  }
+  if (!isScalarPrimitive(entry.value)) return null;
+  if (
+    typeof entry.value === "string" &&
+    LIST_MERGE_KEYS.has(entry.key.toLowerCase()) &&
+    entry.rawVal !== null
+  ) {
+    return splitCommaTokens(entry.rawVal);
+  }
+  return [String(entry.value)];
+}
+
+function parseFlowArrayLine(rawLine: string): {
+  existing: string[];
+  prefix: string;
+  trailingComma: boolean;
+  suffix: string;
+} | null {
+  const colon = rawLine.indexOf(":");
+  if (colon < 0) return null;
+  const openBracket = rawLine.indexOf("[", colon + 1);
+  if (openBracket < 0) return null;
+  const afterColon = rawLine.slice(colon + 1);
+  const { code, comment } = stripInlineComment(afterColon);
+  const trimmed = code.trim();
+  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return null;
+
+  const doc = parseDocument(trimmed);
+  if (doc.errors.length > 0) return null;
+  const arr = doc.toJS();
+  if (!Array.isArray(arr)) return null;
+  const existing: string[] = [];
+  for (const el of arr) {
+    if (el === null || el === undefined) continue;
+    if (!isScalarPrimitive(el)) return null;
+    existing.push(String(el));
+  }
+
+  const closeAt = rawLine.lastIndexOf("]", comment ? rawLine.length - comment.length : rawLine.length);
+  if (closeAt < openBracket) return null;
+  const inner = rawLine.slice(openBracket + 1, closeAt);
+  const trimmedInner = inner.trimEnd();
+  return {
+    existing,
+    prefix: rawLine.slice(0, closeAt).replace(/\s+$/, ""),
+    trailingComma: trimmedInner.endsWith(","),
+    suffix: rawLine.slice(closeAt),
+  };
+}
+
+function tryJsonFrontmatter(bodyLines: string[]): Record<string, unknown> | null {
+  const raw = bodyLines.join("\n").trim();
+  if (!raw.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    /* not valid JSON */
+  }
+  return null;
+}
+
+/**
+ * Merge template YAML properties into `note`. Preserves existing note keys,
+ * comments, and scalar values; appends new keys; unions list values; and
+ * upgrades JSON frontmatter to YAML. Throws if `props` is invalid YAML.
+ */
+export function mergeTemplateProps(note: string, props: string[]): string {
+  const propsClean = props.map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
+  const rawTpl = propsClean.join("\n");
+  const tplDoc = parseDocument(rawTpl);
+  if (tplDoc.errors.length > 0) {
+    throw new Error(tplDoc.errors[0].message);
+  }
+  const tplJs = tplDoc.toJS();
+  if (tplJs !== null && tplJs !== undefined && (typeof tplJs !== "object" || Array.isArray(tplJs))) {
+    throw new Error("Template properties must be a YAML mapping");
+  }
+
+  const entries = extractTemplateEntries(propsClean, tplDoc);
+  const nl = note.includes("\r\n") ? "\r\n" : "\n";
+
+  const hasValidFm = splitTemplate(note) !== null;
+  const fm = hasValidFm ? parseFm(note) : null;
+
+  if (!fm) {
+    if (entries.length === 0) return note;
+    const block = entries.flatMap((e) => e.rawLines);
+    return ["---", ...block, "---", ""].join(nl) + note;
+  }
+
+  if (entries.length === 0) return note;
+
+  // JSON frontmatter in note: merge and save as YAML (help: Properties.md).
+  const jsonObj = tryJsonFrontmatter(fm.body);
+  if (jsonObj) {
+    const merged: Record<string, unknown> = { ...jsonObj };
+    for (const entry of entries) {
+      if (entry.value === null || entry.value === undefined) continue;
+      if (!(entry.key in merged) || merged[entry.key] === null || merged[entry.key] === undefined) {
+        merged[entry.key] = entry.value;
+        continue;
+      }
+      const cur = merged[entry.key];
+      const tplList = templateListItems(entry);
+      const isList =
+        Array.isArray(cur) || Array.isArray(entry.value) || LIST_MERGE_KEYS.has(entry.key.toLowerCase());
+      if (isList && tplList !== null) {
+        const curArr = Array.isArray(cur) ? cur : isScalarPrimitive(cur) ? [cur] : null;
+        if (curArr && curArr.every((x) => x === null || x === undefined || isScalarPrimitive(x))) {
+          const curItems = curArr.filter((x) => x !== null && x !== undefined).map(String);
+          const seen = new Set(curItems);
+          const added = tplList.filter((x) => !seen.has(x) && (seen.add(x), true));
+          if (added.length > 0) merged[entry.key] = [...curItems, ...added];
+        }
+      }
+    }
+    const yamlBody = stringifyYaml(merged, { lineWidth: 0 }).trimEnd().split("\n");
+    return [fm.open, ...yamlBody, fm.close, ...fm.trailing].join(fm.nl);
+  }
+
+  // Track decoded top-level keys across fm.props (including quoted keys).
+  const keyCount = new Map<string, number>();
+  const propByKey = new Map<string, { prop: FmProp; rawKey: string; rawVal: string }>();
+  for (const p of fm.props) {
+    const head = parseTopKeyRaw(fm.body[p.start]);
+    const decoded = head ? head.key : p.key;
+    keyCount.set(decoded, (keyCount.get(decoded) ?? 0) + 1);
+    if (!propByKey.has(decoded)) {
+      propByKey.set(decoded, { prop: p, rawKey: head ? head.rawKey : p.key, rawVal: head ? head.rawVal : "" });
+    }
+  }
+
+  const replacements: { start: number; end: number; lines: string[] }[] = [];
+  const appendedLines: string[] = [];
+
+  for (const entry of entries) {
+    const existing = propByKey.get(entry.key);
+    if (!existing) {
+      appendedLines.push(...entry.rawLines);
+      continue;
+    }
+
+    if (entry.value === null || entry.value === undefined) continue;
+    if ((keyCount.get(entry.key) ?? 0) > 1) continue; // duplicate key in note
+
+    const { prop, rawKey, rawVal } = existing;
+
+    if (prop.kind === "empty") {
+      // Replace the key\x27s empty line, preserving the note\x27s key spelling.
+      const tplFirst = parseTopKeyRaw(entry.rawLines[0]);
+      if (tplFirst && entry.rawLines.length > 0) {
+        const replacedFirst = tplFirst.rawVal ? `${rawKey}: ${tplFirst.rawVal}` : `${rawKey}:`;
+        replacements.push({ start: prop.start, end: prop.end, lines: [replacedFirst, ...entry.rawLines.slice(1)] });
+      }
+      continue;
+    }
+
+    const wantsList =
+      prop.kind === "inline" ||
+      prop.kind === "list" ||
+      Array.isArray(entry.value) ||
+      LIST_MERGE_KEYS.has(entry.key.toLowerCase()) ||
+      (prop.kind === "complex" && prop.start === prop.end && rawVal.trim().startsWith("["));
+
+    if (!wantsList) continue; // scalar-vs-scalar conflict: keep note\x27s value
+
+    const tplItems = templateListItems(entry);
+    if (!tplItems) continue; // template list has complex/map elements
+
+    if (prop.kind === "inline" || (prop.kind === "complex" && prop.start === prop.end && rawVal.trim().startsWith("["))) {
+      if (prop.start !== prop.end) continue;
+      const flow = parseFlowArrayLine(fm.body[prop.start]);
+      if (!flow) continue;
+      const seen = new Set(flow.existing);
+      const toAdd = tplItems.filter((x) => !seen.has(x) && (seen.add(x), true));
+      if (toAdd.length === 0) continue;
+      const formatted = toAdd.map(serializeFlowItem).join(", ");
+      const sep = flow.existing.length === 0 ? "" : flow.trailingComma ? " " : ", ";
+      replacements.push({
+        start: prop.start,
+        end: prop.end,
+        lines: [`${flow.prefix}${sep}${formatted}${flow.suffix}`],
+      });
+      continue;
+    }
+
+    if (prop.kind === "list") {
+      const seen = new Set(prop.values);
+      const toAdd = tplItems.filter((x) => !seen.has(x) && (seen.add(x), true));
+      if (toAdd.length === 0) continue;
+      const indentMatch = prop.end > prop.start ? /^(\s*)-\s+/.exec(fm.body[prop.end]) : null;
+      const indent = indentMatch ? indentMatch[1] : "  ";
+      replacements.push({
+        start: prop.start,
+        end: prop.end,
+        lines: [...fm.body.slice(prop.start, prop.end + 1), ...toAdd.map((x) => `${indent}- ${serializeScalar(x)}`)],
+      });
+      continue;
+    }
+
+    if (prop.kind === "scalar") {
+      let noteItems: string[];
+      if (LIST_MERGE_KEYS.has(entry.key.toLowerCase()) && prop.start === prop.end) {
+        noteItems = splitCommaTokens(rawVal);
+      } else {
+        noteItems = prop.values.length > 0 ? prop.values : [];
+      }
+      const seen = new Set(noteItems);
+      const toAdd = tplItems.filter((x) => !seen.has(x) && (seen.add(x), true));
+      if (toAdd.length === 0) continue;
+      const combined = [...noteItems, ...toAdd];
+      replacements.push({
+        start: prop.start,
+        end: prop.end,
+        lines: [`${rawKey}:`, ...combined.map((x) => `  - ${serializeScalar(x)}`)],
+      });
+    }
+  }
+
+  if (replacements.length === 0 && appendedLines.length === 0) return note;
+
+  const body = fm.body.slice();
+  replacements.sort((a, b) => b.start - a.start);
+  for (const r of replacements) {
+    body.splice(r.start, r.end - r.start + 1, ...r.lines);
+  }
+  body.push(...appendedLines);
+  return rebuild(fm, body);
 }

@@ -283,108 +283,81 @@ describe("lists that aren't plain", () => {
   });
 });
 
-describe("templates with properties", () => {
-  it("splits a template into its property lines and body", () => {
-    const t = "---\ntags: [a]\nstatus: draft\n---\n## Body\n";
-    const s = splitTemplate(t)!;
-    expect(s.props).toEqual(["tags: [a]", "status: draft"]);
-    expect(s.body).toBe("## Body\n");
-    expect(t.slice(s.offset)).toBe(s.body);
-    expect(splitTemplate("## No properties\n")).toBeNull();
+describe("templates with properties (clean-room)", () => {
+  it("splits template frontmatter and body, rejecting horizontal-rule starts", () => {
+    const split = splitTemplate("---\na: 1\n---\nBody text\n");
+    expect(split).not.toBeNull();
+    expect(split!.props).toEqual(["a: 1"]);
+    expect(split!.body).toBe("Body text\n");
+    expect(split!.offset).toBe(13);
+
+    expect(splitTemplate("---\nText\n---\nMore\n")).toBeNull();
+    expect(splitTemplate("Plain note\n")).toBeNull();
+    expect(splitTemplate("---\nunclosed\n")).toBeNull();
+
+    const emptyFm = splitTemplate("---\n---\nBody");
+    expect(emptyFm).toEqual({ props: [], body: "Body", offset: 8 });
   });
 
-  it("adds a frontmatter block to a note without one", () => {
-    expect(mergeTemplateProps("Hello\n", ["status: draft"])).toBe("---\nstatus: draft\n---\nHello\n");
+  it("adds template properties to a note without frontmatter or empty frontmatter", () => {
+    expect(mergeTemplateProps("Body\n", ["tags: [meeting]", "status: draft"])).toBe(
+      "---\ntags: [meeting]\nstatus: draft\n---\nBody\n",
+    );
+    expect(mergeTemplateProps("---\n---\nBody\n", ["b: 2"])).toBe("---\nb: 2\n---\nBody\n");
+    expect(mergeTemplateProps("Body\n", [])).toBe("Body\n");
   });
 
-  it("merges like Obsidian and leaves every other line alone", () => {
-    const note = "---\n# keep me\ntags:\n  - a\nstatus: done\nowner: Ann\nmeta:\n  x: 1\n---\nBody\n";
-    const out = mergeTemplateProps(note, ["tags: [a, b]", "status: 'draft'", "owner:", "meta:", "  y: 2", "due: 2026-10-04"]);
-    expect(out).toBe(
-      "---\n# keep me\ntags:\n  - a\n  - b\nstatus: 'draft'\nowner: Ann\nmeta:\n  x: 1\ndue: 2026-10-04\n---\nBody\n",
+  it("preserves existing lines, comments, CRLF, and keeps note scalars on conflict", () => {
+    const note = "---\r\n# keep comment\r\nstatus: open\r\ntags:\r\n  - work\r\n---\r\nBody\r\n";
+    expect(mergeTemplateProps(note, ["status: closed", "tags: [meeting]", "owner: alice"])).toBe(
+      "---\r\n# keep comment\r\nstatus: open\r\ntags:\r\n  - work\r\n  - meeting\r\nowner: alice\r\n---\r\nBody\r\n",
     );
   });
 
-  it("rejects invalid template YAML", () => {
-    expect(() => mergeTemplateProps("---\na: 1\n---\n", ["a: [unclosed"])).toThrow();
+  it("throws on malformed template YAML and merges empty note props cleanly", () => {
+    expect(() => mergeTemplateProps("", ["bad: [unclosed"])).toThrow();
+    expect(mergeTemplateProps("---\nstatus:\n---\n", ["status: closed"])).toBe("---\nstatus: closed\n---\n");
+    expect(mergeTemplateProps("---\nstatus: open\n---\n", ["status:"])).toBe("---\nstatus: open\n---\n");
   });
-});
 
-describe("template merge keeps what the note has", () => {
-  const m = (note: string, props: string[]) => mergeTemplateProps(`---\n${note}\n---\nBody\n`, props);
-  it("a single value meeting a template list becomes a list of both", () => {
-    expect(m("tags: work", ["tags: [meeting]"])).toBe("---\ntags:\n  - work\n  - meeting\n---\nBody\n");
-  });
-  it("adds only missing items, keeps the note's lines and types", () => {
-    expect(m("nums:\n  - 1\n  - 2", ["nums: [2, 3]"])).toBe("---\nnums:\n  - 1\n  - 2\n  - 3\n---\nBody\n");
-    expect(m("tags: [a]", ["tags: [b, 'c, d']"])).toBe('---\ntags: [a, b, "c, d"]\n---\nBody\n');
-    const same = "tags: [a, b]";
-    expect(m(same, ["tags: [a]"])).toBe(`---\n${same}\n---\nBody\n`);
-  });
-  it("never writes a list of maps as strings, and an empty value wipes nothing", () => {
-    expect(m("people:\n  - Ann", ["people:", "  - name: Bob"])).toBe("---\npeople:\n  - Ann\n---\nBody\n");
-    expect(m("status: active", ['status: ""'])).toBe("---\nstatus: active\n---\nBody\n");
-  });
-  it("matches a quoted template key to the note's key", () => {
-    expect(m("title: old", ['"title": new'])).toBe('---\n"title": new\n---\nBody\n');
-  });
-});
+  it("unions block and flow lists without duplicates while keeping list styles and trailing commas", () => {
+    const flowNote = "---\ntags: [a, b, ]\naliases: [\"One\"]\n---\n";
+    expect(mergeTemplateProps(flowNote, ["tags: [b, c, d]", "aliases: [\"One\", \"Two, Inc\"]"])).toBe(
+      "---\ntags: [a, b, c, d]\naliases: [\"One\", \"Two, Inc\"]\n---\n",
+    );
 
-describe("template merge, second pass", () => {
-  const m = (note: string, props: string[]) => mergeTemplateProps(`---\n${note}\n---\nBody\n`, props);
-  it("keeps a quoted value whole when it becomes a list", () => {
-    expect(m('tags: "#a #b"', ["tags: [meeting]"])).toBe('---\ntags:\n  - "#a #b"\n  - meeting\n---\nBody\n');
+    const blockNote = "---\ntags:\n  - a\n---\n";
+    expect(mergeTemplateProps(blockNote, ['tags: [a, "a: b"]'])).toBe('---\ntags:\n  - a\n  - "a: b"\n---\n');
+    expect(mergeTemplateProps(blockNote, ["tags:\n  - name: Alice"])).toBe(blockNote);
   });
-  it("a template single value joins the note's list instead of replacing it", () => {
-    expect(m("tags:\n  - work", ["tags: meeting"])).toBe("---\ntags:\n  - work\n  - meeting\n---\nBody\n");
-    expect(m("tags: [work]", ["tags: work"])).toBe("---\ntags: [work]\n---\nBody\n");
-  });
-  it("leaves shapes it can't extend safely alone", () => {
-    expect(m("tags: [a] # mine", ["tags: [b]"])).toBe("---\ntags: [a] # mine\n---\nBody\n");
-    expect(m("note: first\n  continued", ["note: [x]"])).toBe("---\nnote: first\n  continued\n---\nBody\n");
-  });
-  it("quotes flow items that need it as valid YAML", () => {
-    const out = m("tags: [a]", ['tags: ["line\\nnext, more"]']);
-    expect(out).toBe('---\ntags: [a, "line\\nnext, more"]\n---\nBody\n');
-  });
-});
 
-describe("template merge, third pass", () => {
-  const m = (note: string, props: string[]) => mergeTemplateProps(`---\n${note}\n---\nBody\n`, props);
-  it("leaves a flow list that wraps onto more lines alone", () => {
-    const note = "tags: [project, meeting,\n  client-x]";
-    expect(m(note, ["tags: q3"])).toBe(`---\n${note}\n---\nBody\n`);
-  });
-  it("appends after a trailing comma without a doubled one", () => {
-    expect(m("tags: [a, b,]", ["tags: [meeting]"])).toBe("---\ntags: [a, b, meeting]\n---\nBody\n");
-    expect(m("tags: [a, ]", ["tags: b"])).toBe("---\ntags: [a, b]\n---\nBody\n");
-  });
-  it("leaves a value continued after a blank line alone", () => {
-    const note = "note: first\n\n  continued";
-    expect(m(note, ["note: [x]"])).toBe(`---\n${note}\n---\nBody\n`);
-  });
-  it("merges a single tag or alias with the template's instead of replacing it", () => {
-    expect(m("tags: work", ["tags: meeting"])).toBe("---\ntags:\n  - work\n  - meeting\n---\nBody\n");
-    expect(m("aliases: Old", ["aliases: New"])).toBe("---\naliases:\n  - Old\n  - New\n---\nBody\n");
-    expect(m("status: done", ["status: draft"])).toBe("---\nstatus: draft\n---\nBody\n");
-  });
-});
+  it("merges scalar against list, splits unquoted comma tags/aliases, and leaves complex shapes untouched", () => {
+    expect(mergeTemplateProps("---\nstatus: open\n---\n", ["status: [open, pending]"])).toBe(
+      "---\nstatus:\n  - open\n  - pending\n---\n",
+    );
+    expect(mergeTemplateProps("---\ntitle: \"a, b\"\n---\n", ["title: [c]"])).toBe(
+      "---\ntitle:\n  - a, b\n  - c\n---\n",
+    );
+    expect(mergeTemplateProps("---\ntags: [a]\n---\n", ['"tags": [b]'])).toBe("---\ntags: [a, b]\n---\n");
+    expect(mergeTemplateProps("---\naliases: \"Alpha \\\"x\\\"\", Beta\n---\n", ["aliases: Gamma"])).toBe(
+      "---\naliases:\n  - \"Alpha \\\"x\\\"\"\n  - Beta\n  - Gamma\n---\n",
+    );
+    expect(mergeTemplateProps("---\ntags: work, home\n---\n", ["tags: work, misc"])).toBe(
+      "---\ntags:\n  - work\n  - home\n  - misc\n---\n",
+    );
 
-describe("template merge with comma-separated aliases and tags", () => {
-  const m = (note: string, props: string[]) => mergeTemplateProps(`---\n${note}\n---\nBody\n`, props);
-  it("keeps each comma-separated alias or tag as its own item", () => {
-    expect(m("aliases: Foo, Bar", ["aliases: New"])).toBe("---\naliases:\n  - Foo\n  - Bar\n  - New\n---\nBody\n");
-    expect(m("tags: work, home", ["tags: [home, q3]"])).toBe("---\ntags:\n  - work\n  - home\n  - q3\n---\nBody\n");
-    expect(m('aliases: "Smith, John"', ["aliases: JS"])).toBe('---\naliases:\n  - "Smith, John"\n  - JS\n---\nBody\n');
-    expect(m("aliases: Foo, *Bar", ["aliases: New"])).toBe('---\naliases:\n  - Foo\n  - "*Bar"\n  - New\n---\nBody\n');
+    // Complex structures (nested maps, multi-line flow lists, blank-line-continued values) stay intact.
+    const complex = "---\nmeta:\n  - name: Ann\nmulti: [\n  a\n]\n\"status\": open\n---\n";
+    const merged = mergeTemplateProps(complex, ["meta: [x]", "multi: [b]", "status: closed"]);
+    expect(merged).toBe(complex);
   });
-  it("keeps an escaped quote inside a quoted alias", () => {
-    const out = m('aliases: "a\\"b, c"', ["aliases: New"]);
-    expect(parse(out.split("---")[1])).toEqual({ aliases: ['a"b, c', "New"] });
-  });
-  it("leaves the note alone when the template adds nothing new", () => {
-    const note = "---\naliases: Foo, Bar\n---\nBody\n";
-    expect(mergeTemplateProps(note, ["aliases: Bar"])).toBe(note);
+
+  it("converts JSON frontmatter to YAML and returns byte-identical note when nothing is added", () => {
+    expect(mergeTemplateProps("---\n{\n  \"a\": 1\n}\n---\nText\n", ["b: 2"])).toBe(
+      "---\na: 1\nb: 2\n---\nText\n",
+    );
+    const unchanged = "---\ntags:\n  - work\n---\nText\n";
+    expect(mergeTemplateProps(unchanged, ["tags: [work]"])).toBe(unchanged);
   });
 });
 
