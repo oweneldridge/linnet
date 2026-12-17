@@ -692,12 +692,46 @@ fn occupied(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
+/// Confirm every existing directory component between `root` and `dir` is a
+/// real (non-symlink) directory contained in `root` BEFORE `create_dir_all` or
+/// file creation runs, so a symlinked vault subfolder cannot create directories
+/// or transient files outside the vault (or inside dot-folders).
+fn ensure_ancestors_in_vault(root: &Path, dir: &Path, escape_err: &str) -> Result<(), String> {
+    let rel = dir.strip_prefix(root).map_err(|_| escape_err.to_string())?;
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => continue,
+            Component::Normal(seg) => cur.push(seg),
+            _ => return Err(escape_err.to_string()),
+        }
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(escape_err.to_string());
+                }
+                if !meta.file_type().is_dir() {
+                    return Err(format!("not a directory: {}", cur.display()));
+                }
+                let canon = fs::canonicalize(&cur).map_err(|e| e.to_string())?;
+                if !canon.starts_with(root) {
+                    return Err(escape_err.to_string());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
 /// Create a new note holding `content`, returning its canonical path. `name`
 /// may be folder-qualified (`sub/New`); parent folders are created. The note
 /// appears whole, and never in place of a file already there.
 pub fn create_note(root: &Path, name: String, content: &str) -> Result<String, String> {
     let path = build_note_path(root, &name)?;
     if let Some(parent) = path.parent() {
+        ensure_ancestors_in_vault(root, parent, "path escapes vault")?;
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
     if occupied(&path) {
@@ -966,6 +1000,7 @@ pub fn create_folder(root: &Path, rel: String) -> Result<(), String> {
         return Err("invalid folder path".into());
     }
     let target = root.join(rp);
+    ensure_ancestors_in_vault(root, &target, "path escapes vault")?;
     // Parent-canonicalized containment (the dir may not exist yet).
     let parent = target.parent().ok_or("invalid path")?;
     fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
@@ -1012,20 +1047,10 @@ pub fn rename_folder(root: &Path, from_rel: String, to_rel: String) -> Result<St
     }
     let from_canon = contained_folder(root, &from_rel)?;
     let to_abs = root.join(&top);
-    // Confirm the destination's nearest EXISTING ancestor is inside the vault
-    // BEFORE creating any directories — a symlinked ancestor in `to_rel` must
-    // not let create_dir_all scatter folders outside the vault.
-    let mut anc = to_abs.parent();
-    while let Some(a) = anc {
-        match fs::canonicalize(a) {
-            Ok(canon) => {
-                if !canon.starts_with(root) {
-                    return Err("path escapes vault".into());
-                }
-                break;
-            }
-            Err(_) => anc = a.parent(),
-        }
+    // Confirm existing destination ancestors are real directories inside the
+    // vault BEFORE creating any directories or touching the filesystem.
+    if let Some(parent) = to_abs.parent() {
+        ensure_ancestors_in_vault(root, parent, "path escapes vault")?;
     }
     // Refuse overwriting anything already at the destination (a case-only rename
     // on a case-insensitive FS resolves to the same dir — the frontend routes
@@ -1072,6 +1097,7 @@ fn move_file(root: &Path, from: PathBuf, to: PathBuf, taken: &str) -> Result<Str
         return Ok(from.to_string_lossy().to_string());
     }
     if let Some(parent) = to.parent() {
+        ensure_ancestors_in_vault(root, parent, "path escapes vault")?;
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         // Validate the destination BEFORE moving (a symlinked subfolder would
         // otherwise carry the file outside the vault).
@@ -1336,6 +1362,7 @@ fn resolve_attachment_target(root: &Path, name: &str, source_rel: &str) -> Resul
             );
         }
     }
+    ensure_ancestors_in_vault(root, &dir, "attachment folder escapes vault")?;
     fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
     let cdir = fs::canonicalize(&dir).map_err(|e| e.to_string())?;
     if !cdir.starts_with(root) {
@@ -3305,5 +3332,34 @@ mod tests {
         }
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_and_move_never_mkdir_or_write_through_symlink() {
+        use std::os::unix::fs::symlink;
+        let root = scratch_vault("sym-ancestors");
+        let outside = scratch_vault("sym-ancestors-outside");
+        symlink(&outside, root.join("sym")).unwrap();
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        symlink(root.join(".obsidian"), root.join("obs")).unwrap();
+        let existing_note = root.join("Exist.md");
+        fs::write(&existing_note, "hi\n").unwrap();
+        let existing_att = root.join("Pic.png");
+        fs::write(&existing_att, b"\x89PNG").unwrap();
+
+        assert!(create_note(&root, "sym/sub/Note".into(), "secret").is_err());
+        assert!(create_folder(&root, "sym/sub/dir".into()).is_err());
+        assert!(rename_note(&root, existing_note.to_string_lossy().into(), "sym/sub/Moved".into()).is_err());
+        assert!(rename_attachment(&root, existing_att.to_string_lossy().into(), "sym/sub/MovedImg".into()).is_err());
+        fs::write(root.join(".obsidian/app.json"), r#"{"attachmentFolderPath":"sym/sub"}"#).unwrap();
+        assert!(write_attachment(&root, "Att.png".into(), "aGk=".into(), "Exist.md".into()).is_err());
+        assert!(!outside.join("sub").exists());
+
+        assert!(create_note(&root, "obs/sub/Note".into(), "secret").is_err());
+        assert!(!root.join(".obsidian/sub").exists());
+
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
     }
 }
