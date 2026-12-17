@@ -2053,7 +2053,8 @@ test.describe("renumbering a list next to other lists", () => {
     await openNote(page, "Zeros");
     await tabRoundTrip(page, "b");
     await settle(page, 1200);
-    expect(vault.read("Zeros.md")).toBe("01. a\n\t01. b\n02. c\n");
+    // Recorded Obsidian 1.15.1 goldens (ln-27 zero.md/width.md) strip leading zeros on renumbered items.
+    expect(vault.read("Zeros.md")).toBe("01. a\n\t1. b\n2. c\n");
   });
 });
 

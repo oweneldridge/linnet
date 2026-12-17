@@ -174,6 +174,16 @@ describe("Enter on a task item", () => {
     expect(enter("1. [ ] ")).toBe("");
   });
 
+  it("outdents an empty nested list item before leaving the list", () => {
+    const afterFirstEnter = replay("- a\n\t- b\n\t- ", [{ do: "key", keys: "Enter", at: { line: 2, ch: 3 } }]);
+    expect(afterFirstEnter).toBe("- a\n\t- b\n- ");
+    const afterSecondEnter = replay(afterFirstEnter, [{ do: "key", keys: "Enter", at: { line: 2, ch: 2 } }]);
+    expect(afterSecondEnter).toBe("- a\n\t- b\n");
+
+    const orderedOutdent = replay("1. a\n\t1. b\n\t2. ", [{ do: "key", keys: "Enter", at: { line: 2, ch: 4 } }]);
+    expect(orderedOutdent).toBe("1. a\n\t1. b\n2. ");
+  });
+
   it("leaves a plain item alone", () => {
     expect(enter("- a")).toBe("- a\n- ");
   });

@@ -27,8 +27,21 @@ export const continueListMarkup: StateCommand = ({ state, dispatch }) => {
   const markEnd = line.from + full.length;
   if (sel.head < markEnd) return continueMarkup({ state, dispatch });
 
-  // Empty item: clear the list marker, keeping any surrounding blockquote prefix.
+  // Empty item: outdent one level if nested; otherwise clear the marker, keeping any blockquote prefix.
   if (!line.text.slice(full.length).trim()) {
+    if (indent.length > 0) {
+      const nextIndent = indent.replace(/(?:\t| {1,4})$/, "");
+      const keepList = `${quotes}${nextIndent}${digits ? `${digits}${delim}` : bullet}${spaceAfterMark}${taskPart ?? ""}`;
+      dispatch(
+        state.update({
+          changes: { from: line.from, to: line.to, insert: keepList },
+          selection: EditorSelection.cursor(line.from + keepList.length),
+          scrollIntoView: true,
+          userEvent: "delete.dedent",
+        }),
+      );
+      return true;
+    }
     const keepPrefix = quotes ? quotes.replace(/[ \t]+$/, "") : "";
     dispatch(
       state.update({
