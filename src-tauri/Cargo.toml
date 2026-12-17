@@ -1,6 +1,6 @@
 [package]
 name = "linnet-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open-source, local-first Markdown knowledge base — vault-compatible with Obsidian."
 authors = ["Owen Eldridge"]
 license = "AGPL-3.0-or-later"

@@ -22,7 +22,7 @@ Obsidian is excellent, free, and stores your data in open plain text. But it is 
 
 - ✅ Reads/writes your existing Obsidian vault losslessly (plain files, no import step).
 - ✅ Aims for **core parity**: Live Preview editing, wikilinks + backlinks, graph view, search, YAML properties, Canvas.
-- ✅ Ships its **own** clean, documented plugin API (TypeScript), and will reimplement the handful of must-have community workflows (Dataview-style queries, templating, tasks). Plugins run in development builds only for now; the plan for release builds is in [DESIGN-plugin-loading.md](./DESIGN-plugin-loading.md).
+- ✅ Ships its **own** clean, documented plugin API (TypeScript) and first-party workflows (Dataview-style queries, Templater-style templates, Calendar, Kanban, Pomodoro, Tasks Lite). Plugins run in both dev and release builds via hash-verified ES modules ([DESIGN-plugin-loading.md](./DESIGN-plugin-loading.md)).
 - ❌ Does **not** run Obsidian's ~4,500 community plugins. They are TypeScript bound to Obsidian's *private, closed Electron runtime*; bug-for-bug compatibility is an unwinnable maintenance war and the antithesis of a small, sustainable codebase. See [ARCHITECTURE.md → The plugin question](./ARCHITECTURE.md#the-plugin-question).
 
 ## Stack
