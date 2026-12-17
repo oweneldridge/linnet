@@ -1,0 +1,9 @@
+{
+  "title": "Footnote at file end keeps its bytes",
+  "source": "https://help.obsidian.md/syntax",
+  "obsidian": "1.14",
+  "tags": [
+    "footnote-style",
+    "cli"
+  ]
+}

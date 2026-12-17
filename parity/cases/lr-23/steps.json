@@ -1,0 +1,41 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-my-note-before",
+    "what": "backlinks",
+    "path": "My Note.md"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved-before",
+    "what": "unresolved"
+  },
+  {
+    "do": "create",
+    "path": "My%20Note.md",
+    "content": "y"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-my-note-after",
+    "what": "backlinks",
+    "path": "My Note.md"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-my-20note-after",
+    "what": "backlinks",
+    "path": "My%20Note.md"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved-after",
+    "what": "unresolved"
+  }
+]

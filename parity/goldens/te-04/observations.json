@@ -1,0 +1,16 @@
+{
+  "first": "plain",
+  "t-heading": "a b 1 2 H",
+  "t-quote": "a b 1 2 q",
+  "t-bullet": "a b 1 2 item",
+  "t-ordered": "a b 1 2 item",
+  "t-fence": "a b 1 2 code",
+  "t-rule": "a b 1 2",
+  "t-html": "a b 1 2 x",
+  "t-heading-outline": [
+    [
+      0,
+      "H"
+    ]
+  ]
+}

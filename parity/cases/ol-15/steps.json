@@ -1,0 +1,10 @@
+[
+  {
+    "do": "rename",
+    "path": "Docs",
+    "to": "Docs2"
+  },
+  {
+    "do": "wait"
+  }
+]

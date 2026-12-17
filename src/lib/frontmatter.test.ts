@@ -2,8 +2,11 @@
 // byte 0, so the central guarantee is: editing one property NEVER disturbs any
 // other line — comments, blanks, block scalars, nested maps all survive.
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import {
   parseFm,
+  splitTemplate,
+  mergeTemplateProps,
   needsQuote,
   serializeScalar,
   serializeProp,
@@ -262,5 +265,178 @@ describe("3d review regressions", () => {
       expect(needsQuote(v)).toBe(true);
       expect(serializeScalar(v)).toBe(`"${v}"`);
     }
+  });
+});
+
+describe("lists that aren't plain", () => {
+  it("treats a list of maps or flow items as complex", () => {
+    const maps = parseFm("---\npeople:\n  - name: Ann\n    role: lead\n  - name: Cy\nnext: 1\n---\n")!;
+    expect(maps.props.find((p) => p.key === "people")?.kind).toBe("complex");
+    expect(maps.props.find((p) => p.key === "next")?.values).toEqual(["1"]);
+    const flow = parseFm("---\nxs:\n  - [a, b]\n---\n")!;
+    expect(flow.props[0].kind).toBe("complex");
+  });
+  it("keeps plain scalar lists editable, including URLs and quoted links", () => {
+    const fm = parseFm('---\nsee:\n  - "[[Note]]"\n  - https://example.com/a\n  - 10:30\n---\n')!;
+    expect(fm.props[0].kind).toBe("list");
+    expect(fm.props[0].values).toEqual(["[[Note]]", "https://example.com/a", "10:30"]);
+  });
+});
+
+describe("templates with properties (clean-room)", () => {
+  it("splits template frontmatter and body, rejecting horizontal-rule starts", () => {
+    const split = splitTemplate("---\na: 1\n---\nBody text\n");
+    expect(split).not.toBeNull();
+    expect(split!.props).toEqual(["a: 1"]);
+    expect(split!.body).toBe("Body text\n");
+    expect(split!.offset).toBe(13);
+
+    expect(splitTemplate("---\nText\n---\nMore\n")).toBeNull();
+    expect(splitTemplate("Plain note\n")).toBeNull();
+    expect(splitTemplate("---\nunclosed\n")).toBeNull();
+
+    const emptyFm = splitTemplate("---\n---\nBody");
+    expect(emptyFm).toEqual({ props: [], body: "Body", offset: 8 });
+  });
+
+  it("adds template properties to a note without frontmatter or empty frontmatter", () => {
+    expect(mergeTemplateProps("Body\n", ["tags: [meeting]", "status: draft"])).toBe(
+      "---\ntags: [meeting]\nstatus: draft\n---\nBody\n",
+    );
+    expect(mergeTemplateProps("---\n---\nBody\n", ["b: 2"])).toBe("---\nb: 2\n---\nBody\n");
+    expect(mergeTemplateProps("Body\n", [])).toBe("Body\n");
+  });
+
+  it("preserves existing lines, comments, CRLF, and keeps note scalars on conflict", () => {
+    const note = "---\r\n# keep comment\r\nstatus: open\r\ntags:\r\n  - work\r\n---\r\nBody\r\n";
+    expect(mergeTemplateProps(note, ["status: closed", "tags: [meeting]", "owner: alice"])).toBe(
+      "---\r\n# keep comment\r\nstatus: open\r\ntags:\r\n  - work\r\n  - meeting\r\nowner: alice\r\n---\r\nBody\r\n",
+    );
+  });
+
+  it("throws on malformed template YAML and merges empty note props cleanly", () => {
+    expect(() => mergeTemplateProps("", ["bad: [unclosed"])).toThrow();
+    expect(mergeTemplateProps("---\nstatus:\n---\n", ["status: closed"])).toBe("---\nstatus: closed\n---\n");
+    expect(mergeTemplateProps("---\nstatus: open\n---\n", ["status:"])).toBe("---\nstatus: open\n---\n");
+  });
+
+  it("unions block and flow lists without duplicates while keeping list styles and trailing commas", () => {
+    const flowNote = "---\ntags: [a, b, ]\naliases: [\"One\"]\n---\n";
+    expect(mergeTemplateProps(flowNote, ["tags: [b, c, d]", "aliases: [\"One\", \"Two, Inc\"]"])).toBe(
+      "---\ntags: [a, b, c, d]\naliases: [\"One\", \"Two, Inc\"]\n---\n",
+    );
+
+    const blockNote = "---\ntags:\n  - a\n---\n";
+    expect(mergeTemplateProps(blockNote, ['tags: [a, "a: b"]'])).toBe('---\ntags:\n  - a\n  - "a: b"\n---\n');
+    expect(mergeTemplateProps(blockNote, ["tags:\n  - name: Alice"])).toBe(blockNote);
+  });
+
+  it("merges scalar against list, splits unquoted comma tags/aliases, and leaves complex shapes untouched", () => {
+    expect(mergeTemplateProps("---\nstatus: open\n---\n", ["status: [open, pending]"])).toBe(
+      "---\nstatus:\n  - open\n  - pending\n---\n",
+    );
+    expect(mergeTemplateProps("---\ntitle: \"a, b\"\n---\n", ["title: [c]"])).toBe(
+      "---\ntitle:\n  - a, b\n  - c\n---\n",
+    );
+    expect(mergeTemplateProps("---\ntags: [a]\n---\n", ['"tags": [b]'])).toBe("---\ntags: [a, b]\n---\n");
+    expect(mergeTemplateProps("---\naliases: \"Alpha \\\"x\\\"\", Beta\n---\n", ["aliases: Gamma"])).toBe(
+      "---\naliases:\n  - \"Alpha \\\"x\\\"\"\n  - Beta\n  - Gamma\n---\n",
+    );
+    expect(mergeTemplateProps("---\ntags: work, home\n---\n", ["tags: work, misc"])).toBe(
+      "---\ntags:\n  - work\n  - home\n  - misc\n---\n",
+    );
+
+    // Complex structures (nested maps, multi-line flow lists, blank-line-continued values) stay intact.
+    const complex = "---\nmeta:\n  - name: Ann\nmulti: [\n  a\n]\n\"status\": open\n---\n";
+    const merged = mergeTemplateProps(complex, ["meta: [x]", "multi: [b]", "status: closed"]);
+    expect(merged).toBe(complex);
+  });
+
+  it("converts JSON frontmatter to YAML and returns byte-identical note when nothing is added", () => {
+    expect(mergeTemplateProps("---\n{\n  \"a\": 1\n}\n---\nText\n", ["b: 2"])).toBe(
+      "---\na: 1\nb: 2\n---\nText\n",
+    );
+    const unchanged = "---\ntags:\n  - work\n---\nText\n";
+    expect(mergeTemplateProps(unchanged, ["tags: [work]"])).toBe(unchanged);
+  });
+});
+
+describe("multi-line scalar properties", () => {
+  it("spans and edits multi-line plain, double-quoted, and single-quoted scalars without leftovers", () => {
+    const src = [
+      "---",
+      "sum: first",
+      "  second",
+      'title: "one',
+      '  two"',
+      "note: 'alpha",
+      "  beta'",
+      "keep: yes",
+      "---",
+      "Body",
+    ].join("\n");
+    const parsed = parseFm(src)!;
+    expect(parsed.props.map((p) => [p.key, p.kind, p.values, p.start, p.end])).toEqual([
+      ["sum", "scalar", ["first second"], 0, 1],
+      ["title", "scalar", ["one two"], 2, 3],
+      ["note", "scalar", ["alpha beta"], 4, 5],
+      ["keep", "scalar", ["yes"], 6, 6],
+    ]);
+
+    const afterSum = setProp(src, "sum", ["new"]);
+    expect(afterSum).toBe(
+      ["---", "sum: new", 'title: "one', '  two"', "note: 'alpha", "  beta'", "keep: yes", "---", "Body"].join("\n"),
+    );
+
+    const afterTitle = setProp(src, "title", ["updated"]);
+    expect(afterTitle).toBe(
+      ["---", "sum: first", "  second", "title: updated", "note: 'alpha", "  beta'", "keep: yes", "---", "Body"].join(
+        "\n",
+      ),
+    );
+    expect(parse(afterTitle.split("---")[1])).toEqual({
+      sum: "first second",
+      title: "updated",
+      note: "alpha beta",
+      keep: "yes",
+    });
+
+    const afterNote = setProp(src, "note", ["gamma"]);
+    expect(afterNote).toContain("note: gamma\nkeep: yes");
+    expect(afterNote).not.toContain("beta'");
+
+    const deleted = deleteProp(src, "title");
+    expect(deleted).toBe(
+      ["---", "sum: first", "  second", "note: 'alpha", "  beta'", "keep: yes", "---", "Body"].join("\n"),
+    );
+  });
+
+  it("marks embedded-newline quoted scalars and multi-line flow collections complex over their full span", () => {
+    const src = ['---', 'title: "one', "", '  two"', "tags: [a,", "  b]", "keep: 1", "---"].join("\n");
+    const parsed = parseFm(src)!;
+    expect(parsed.props.map((p) => [p.key, p.kind, p.start, p.end])).toEqual([
+      ["title", "complex", 0, 2],
+      ["tags", "complex", 3, 4],
+      ["keep", "scalar", 5, 5],
+    ]);
+  });
+
+  it("keeps indented comments below single-line scalars untouched", () => {
+    const src = "---\ntitle: Hello\n  # keep comment\nnext: 1\n---";
+    const parsed = parseFm(src)!;
+    expect(parsed.props.map((p) => [p.key, p.kind, p.values, p.start, p.end])).toEqual([
+      ["title", "scalar", ["Hello"], 0, 0],
+      ["next", "scalar", ["1"], 2, 2],
+    ]);
+    expect(setProp(src, "title", ["World"])).toBe("---\ntitle: World\n  # keep comment\nnext: 1\n---");
+  });
+
+  it("handles leading UTF-8 BOM consistently without duplicating frontmatter in mergeTemplateProps", () => {
+    const withBomFm = "\uFEFF---\ntags: [a]\n---\nbody";
+    expect(hasFrontmatter(withBomFm)).toBe(true);
+    expect(parseFm(withBomFm)?.props.map((p) => [p.key, p.values])).toEqual([["tags", ["a"]]]);
+    expect(mergeTemplateProps(withBomFm, ["author: Ada"])).toBe("\uFEFF---\ntags: [a]\nauthor: Ada\n---\nbody");
+
+    expect(mergeTemplateProps("\uFEFFbody", ["author: Ada"])).toBe("\uFEFF---\nauthor: Ada\n---\nbody");
   });
 });

@@ -1,13 +1,14 @@
 // Assembles the CodeMirror 6 extension stack. New editor-wide features are
 // wired in here.
-import { Annotation, Compartment, EditorSelection, EditorState } from "@codemirror/state";
-import type { Extension } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField, Transaction } from "@codemirror/state";
+import type { ChangeDesc, Extension } from "@codemirror/state";
 import {
   EditorView,
   keymap,
   drawSelection,
   rectangularSelection,
   highlightActiveLine,
+  lineNumbers,
 } from "@codemirror/view";
 import {
   defaultKeymap,
@@ -16,6 +17,8 @@ import {
   indentMore,
   indentLess,
   insertTab,
+  isolateHistory,
+  undoDepth,
 } from "@codemirror/commands";
 import { indentOnInput, bracketMatching, indentUnit } from "@codemirror/language";
 import {
@@ -24,12 +27,14 @@ import {
   closeBracketsKeymap,
 } from "@codemirror/autocomplete";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
-import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { commonmarkLanguage, markdown } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
-import { GFM } from "@lezer/markdown";
+import { editorMarkdown } from "./markdownExt";
 import { vim } from "@replit/codemirror-vim";
 
 import { markdownKeys } from "./markdownKeys";
+import { continueListMarkup } from "./listContinue";
+import { indentListItem, outdentListItem } from "./listIndent";
 
 // Context-aware Tab (Obsidian-like): accept an open completion; indent list
 // items and multi-line selections; otherwise insert a literal tab at the caret
@@ -42,9 +47,11 @@ const smartTab = (view: EditorView): boolean => {
   const sel = state.selection.main;
   const line = state.doc.lineAt(sel.from);
   const multiline = !sel.empty && state.doc.lineAt(sel.to).number !== line.number;
-  if (multiline || LIST_LINE.test(line.text)) return indentMore(view);
+  if (multiline) return indentMore(view);
+  if (LIST_LINE.test(line.text)) return indentListItem(view) || indentMore(view);
   return insertTab(view);
 };
+const smartShiftTab = (view: EditorView): boolean => outdentListItem(view) || indentLess(view);
 
 // Typing an emphasis marker over a NON-EMPTY selection wraps it. (Adding these
 // chars to closeBrackets instead would also auto-pair them at an empty caret,
@@ -78,6 +85,9 @@ import { basaltThemeFor, basaltHighlight } from "./theme";
 import { livePreview } from "./livePreview";
 import { tables } from "./tables";
 import { frontmatter } from "./frontmatter";
+import { clickGuard } from "./clickGuard";
+import { trailingBlockClick } from "./blockEdges";
+import { remeasure } from "./remeasure";
 import { codeBlocks } from "./codeBlocks";
 import { callouts } from "./callouts";
 import { calloutFold } from "./calloutFold";
@@ -89,14 +99,18 @@ import { highlight } from "./highlight";
 import { tags } from "./tags";
 import { embeds } from "./embeds";
 import { attachments } from "./attachments";
-import { wikilinkAutocomplete, wikilinkDecorations, wikilinkModClickFollow, type NoteRef } from "./wikilink";
+import { wikilinkAutocomplete, wikilinkDecorations, wikilinkModClickFollow, followLinkAtCursor, type NoteRef } from "./wikilink";
 import { headingFold, foldKeymap } from "./headingFold";
 import { mermaid } from "./mermaid";
 import { math } from "./math";
 import { query, notePathFacet } from "./query";
+import { baseBlocks } from "./baseBlocks";
 import { pluginBlocks } from "./pluginBlocks";
 import { transcludeBlocks } from "./transcludeBlocks";
 import { pasteLink } from "./pasteLink";
+import { pasteHtml } from "./pasteHtml";
+import { deleteMarkupOnly } from "./markupBackspace";
+import { renumberLists } from "./listRenumber";
 import { pluginEditorExtensions } from "../lib/plugins";
 import type { LinkFormat } from "../lib/rename";
 
@@ -122,14 +136,20 @@ export interface EditorCallbacks {
   /** Resolve an image reference (relative to the active note) to a URL. */
   resolveImage: (target: string) => Promise<string | null>;
   /** Persist a pasted/dropped file; resolves to the link target or null. */
-  saveAttachment: (file: File) => Promise<string | null>;
+  saveAttachment: (file: File, placeholder?: string) => Promise<string | null>;
   /** Replace an upload placeholder in whichever note holds it (the live editor
    * no longer does — note switch / external reload mid-upload). */
   replacePlaceholder: (placeholder: string, replacement: string) => void;
+  /** Called once `placeholder` finishes uploading, right before replacement. */
+  onPlaceholderDone?: (placeholder: string) => void;
+  /** Track the upload-and-replace lifecycle across vault/note switches. */
+  trackUpload?: (job: Promise<void>) => void;
   /** Fired (on every edit) with the full document text. */
   onChange: (doc: string) => void;
   /** Fired when the caret moves: 1-based line, 1-based column, selection length. */
-  onCursor?: (line: number, col: number, selChars: number) => void;
+  /** The caret's line and column, the selection's length, and a way to read
+   * the selected text (null with nothing selected). */
+  onCursor?: (line: number, col: number, selChars: number, selText: (() => string) | null) => void;
   /** Right-click in the editor — open the custom context menu at (x, y). */
   onContextMenu?: (x: number, y: number) => void;
 }
@@ -146,9 +166,110 @@ const pluginCompartment = new Compartment();
 // Spellcheck lives in its own compartment so it can be toggled without a remount.
 const spellcheckCompartment = new Compartment();
 // Vim keybindings in a compartment so the mode can be toggled live.
+const JOINABLE_USER_EVENT = /^(?:input\.type|delete)(?:$|\.)/;
+
+export interface HistorySpan {
+  from: number;
+  to: number;
+}
+
+export interface HistoryEditRanges {
+  all: HistorySpan[];
+  last: HistorySpan[];
+  prevTime: number;
+}
+
+function mapSpans(spans: HistorySpan[], changes: ChangeDesc): HistorySpan[] {
+  const mapped: HistorySpan[] = [];
+  for (const s of spans) {
+    const from = changes.mapPos(s.from, 1);
+    const to = changes.mapPos(s.to, -1);
+    if (from <= to) mapped.push({ from, to });
+  }
+  return mapped;
+}
+
+function mergeSpans(spans: HistorySpan[]): HistorySpan[] {
+  if (spans.length <= 1) return spans.slice();
+  const sorted = spans.slice().sort((a, b) => a.from - b.from || a.to - b.to);
+  const out: HistorySpan[] = [{ ...sorted[0] }];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = out[out.length - 1];
+    const cur = sorted[i];
+    if (cur.from <= prev.to) prev.to = Math.max(prev.to, cur.to);
+    else out.push({ ...cur });
+  }
+  return out;
+}
+
+/** Tracks document ranges touched by undo-history transactions (`all` across the
+ * stack, `last` in the top undo group) so programmatic link rewrites can stay out
+ * of undo elsewhere while still undoing cleanly over user-typed links. */
+export const historyEditRanges = StateField.define<HistoryEditRanges>({
+  create: () => ({ all: [], last: [], prevTime: 0 }),
+  update(val, tr) {
+    if (!tr.docChanged) {
+      return tr.selection && tr.isUserEvent("select") ? { ...val, prevTime: 0 } : val;
+    }
+    const all = mapSpans(val.all, tr.changes);
+    const last = mapSpans(val.last, tr.changes);
+    if (tr.annotation(Transaction.addToHistory) === false) {
+      return { all, last, prevTime: val.prevTime };
+    }
+    if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) {
+      return undoDepth(tr.state) === 0 ? { all: [], last: [], prevTime: 0 } : { all, last: [], prevTime: 0 };
+    }
+    const added: HistorySpan[] = [];
+    tr.changes.iterChangedRanges((_fA, _tA, fB, tB) => added.push({ from: fB, to: tB }));
+    const time = tr.annotation(Transaction.time) ?? Date.now();
+    const userEvent = tr.annotation(Transaction.userEvent);
+    const isolate = tr.annotation(isolateHistory);
+    const isolatedBefore = isolate === "full" || isolate === "before";
+    const isolatedAfter = isolate === "full" || isolate === "after";
+    const joinable = !userEvent || JOINABLE_USER_EVENT.test(userEvent);
+    const joined =
+      !isolatedBefore &&
+      (tr.isUserEvent("input.type.compose") ||
+        (joinable &&
+          last.length > 0 &&
+          time - val.prevTime < 500 &&
+          added.some((a) => last.some((l) => a.from <= l.to && a.to >= l.from))));
+    const nextLast = joined ? mergeSpans([...last, ...added]) : mergeSpans(added);
+    const nextAll = mergeSpans([...all, ...added]);
+    return { all: nextAll, last: nextLast, prevTime: isolatedAfter ? 0 : time };
+  },
+});
+
 const vimCompartment = new Compartment();
 // Right-to-left text direction (Obsidian's RTL editor setting), toggled live.
 const rtlCompartment = new Compartment();
+// Line numbers (Obsidian's "Show line number"), toggled live.
+const lineNumbersCompartment = new Compartment();
+
+/** Show or hide line numbers on a live editor. */
+export function setLineNumbers(view: EditorView, on: boolean): void {
+  view.dispatch({ effects: lineNumbersCompartment.reconfigure(on ? lineNumbers() : []) });
+}
+
+/** Tell the status bar where the caret is and what's selected. */
+export function reportCursor(state: EditorState, onCursor: EditorCallbacks["onCursor"]): void {
+  if (!onCursor) return;
+  const sel = state.selection.main;
+  const line = state.doc.lineAt(sel.head);
+  onCursor(line.number, sel.head - line.from + 1, sel.to - sel.from, sel.empty ? null : () => state.sliceDoc(sel.from, sel.to));
+}
+
+const labelCompartment = new Compartment();
+const editorLabel = (noteName: string, where?: string) =>
+  EditorView.contentAttributes.of({
+    "aria-label": (noteName ? `Editing ${noteName}` : "Note editor") + (where ? `, ${where}` : ""),
+  });
+
+/** Name a live editor by its pane too, as when another pane shows its note. */
+export function setEditorWhere(view: EditorView, where: string | undefined): void {
+  const noteName = view.state.facet(notePathFacet).split("/").pop()?.replace(/\.md$/i, "") ?? "";
+  view.dispatch({ effects: labelCompartment.reconfigure(editorLabel(noteName, where)) });
+}
 
 /** Toggle Vim keybindings on a live editor. */
 export function setVimMode(view: EditorView, on: boolean): void {
@@ -186,13 +307,17 @@ export function reconfigurePlugins(view: EditorView): void {
 
 function renderExtensions(cb: EditorCallbacks): Extension[] {
   return [
+    clickGuard,
+    trailingBlockClick,
+    remeasure,
     frontmatter,
     tables,
     mermaid,
     math,
     query,
+    baseBlocks,
     pluginBlocks,
-    transcludeBlocks,
+    transcludeBlocks({ onOpenInternal: cb.onOpenWikilink, onOpenUrl: cb.onOpenUrl }),
     codeBlocks,
     callouts,
     calloutFold,
@@ -250,17 +375,24 @@ export function createEditorState(
   spellcheck = true,
   vimMode = false,
   rtl = false,
+  showLineNumbers = false,
+  describedById?: string,
 ): EditorState {
+  const noteName = selfRel.split("/").pop()?.replace(/\.md$/i, "") ?? "";
   const extensions: Extension[] = [
     notePathFacet.of(selfRel),
+    labelCompartment.of(editorLabel(noteName)),
+    ...(describedById ? [EditorView.contentAttributes.of({ "aria-describedby": describedById })] : []),
     // Vim keybindings (Obsidian's optional Vim mode) — in a compartment, placed
     // FIRST so its keymap wins in normal mode; toggled live via setVimMode().
     vimCompartment.of(vimMode ? vim() : []),
     rtlCompartment.of(EditorView.contentAttributes.of({ dir: rtl ? "rtl" : "ltr" })),
+    lineNumbersCompartment.of(showLineNumbers ? lineNumbers() : []),
     // CM6 extensions contributed by enabled plugins — in a compartment so
     // enable/disable reflects into live editors via reconfigurePlugins().
     pluginCompartment.of(pluginEditorExtensions()),
     history(),
+    historyEditRanges,
     drawSelection(),
     rectangularSelection(),
     highlightActiveLine(),
@@ -275,13 +407,23 @@ export function createEditorState(
     indentUnit.of("\t"),
     wrapSelectionOnType,
     pasteLink,
+    pasteHtml,
+    renumberLists,
     // Native autocorrect/-capitalize (static); spellcheck is in a compartment
     // so it can be toggled live.
     EditorView.contentAttributes.of({ autocorrect: "on", autocapitalize: "on" }),
     spellcheckCompartment.of(
       EditorView.contentAttributes.of({ spellcheck: spellcheck ? "true" : "false" }),
     ),
-    markdown({ base: markdownLanguage, codeLanguages: languages, extensions: GFM }),
+    markdown({ base: commonmarkLanguage, codeLanguages: languages, extensions: editorMarkdown, addKeymap: false }),
+    // Enter on an empty item leaves the list in one press, without first
+    // turning a tight list loose (Obsidian); Backspace eats list markup.
+    Prec.high(
+      keymap.of([
+        { key: "Enter", run: continueListMarkup },
+        { key: "Backspace", run: deleteMarkupOnly },
+      ]),
+    ),
     basaltHighlight,
     themeCompartment.of(basaltThemeFor(dark)),
     // Heading folding — outside the render compartment, so it works in both
@@ -289,7 +431,12 @@ export function createEditorState(
     headingFold,
     renderCompartment.of(sourceMode ? [] : renderExtensions(cb)),
     // Always on, even in source mode: paste/drop and [[ completion.
-    attachments({ save: cb.saveAttachment, fallbackReplace: cb.replacePlaceholder }),
+    attachments({
+      save: cb.saveAttachment,
+      fallbackReplace: cb.replacePlaceholder,
+      onPlaceholderDone: cb.onPlaceholderDone,
+      trackUpload: cb.trackUpload,
+    }),
     wikilinkAutocomplete({
       getNotes: cb.getNotes,
       getLinkFormat: cb.getLinkFormat,
@@ -300,14 +447,14 @@ export function createEditorState(
     // Cmd/Ctrl-click follows a raw [[link]] — the only navigation affordance
     // that must survive source mode (Obsidian behaves the same).
     wikilinkModClickFollow(cb.onOpenWikilink),
+    followLinkAtCursor(cb.onOpenWikilink, cb.onOpenUrl),
     // Real key precedence (higher first): completionKeymap (Prec.highest, injected
-    // by autocompletion() in wikilink.ts) > markdownKeymap (Prec.high, injected by
-    // markdown() — Enter continues lists/quotes/tasks, Backspace eats markup) >
-    // this flat keymap.
+    // by autocompletion() in wikilink.ts) > the Enter/Backspace keymap above
+    // (Prec.high) > this flat keymap.
     keymap.of([
       ...closeBracketsKeymap,
       ...markdownKeys, // Mod-B/I/K formatting
-      { key: "Tab", run: smartTab, shift: indentLess },
+      { key: "Tab", run: smartTab, shift: smartShiftTab },
       ...defaultKeymap,
       ...historyKeymap,
       ...searchKeymap, // includes Mod-D select-next-occurrence (multi-cursor)
@@ -318,12 +465,8 @@ export function createEditorState(
       if (update.docChanged && !update.transactions.some((t) => t.annotation(externalReload))) {
         cb.onChange(update.state.doc.toString());
       }
-      // Report the caret line/column (1-based) + selection length to the status bar.
-      if (update.docChanged || update.selectionSet) {
-        const sel = update.state.selection.main;
-        const line = update.state.doc.lineAt(sel.head);
-        cb.onCursor?.(line.number, sel.head - line.from + 1, Math.abs(sel.to - sel.from));
-      }
+      // Report the caret line/column (1-based) + selection to the status bar.
+      if (update.docChanged || update.selectionSet) reportCursor(update.state, cb.onCursor);
     }),
     // Right-click → our own context menu (Cut/Copy/Paste/Bold/Italic).
     EditorView.domEventHandlers({

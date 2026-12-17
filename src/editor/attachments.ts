@@ -9,10 +9,14 @@ import type { Extension } from "@codemirror/state";
 
 export interface AttachmentOptions {
   /** Persist the file; resolves to the link target (filename) or null. */
-  save: (file: File) => Promise<string | null>;
+  save: (file: File, placeholder?: string) => Promise<string | null>;
   /** App-level fallback: replace `placeholder` with `replacement` in whichever
    * note contains it (the live editor no longer does). */
   fallbackReplace: (placeholder: string, replacement: string) => void;
+  /** Called once `placeholder` finishes uploading, right before replacement. */
+  onPlaceholderDone?: (placeholder: string) => void;
+  /** Track the upload-and-replace lifecycle across vault/note switches. */
+  trackUpload?: (job: Promise<void>) => void;
 }
 
 let counter = 0;
@@ -26,11 +30,12 @@ async function complete(
 ): Promise<void> {
   let target: string | null = null;
   try {
-    target = await save_safe(opts, file);
+    target = await save_safe(opts, file, placeholder);
   } catch {
     target = null;
   }
   const replacement = target ? `![[${target}]]` : "";
+  opts.onPlaceholderDone?.(placeholder);
   // Try the live view first (preserves caret/undo); fall back to app state if
   // the view is gone or the placeholder text is no longer in this document.
   if (view.dom.isConnected) {
@@ -47,8 +52,12 @@ async function complete(
   opts.fallbackReplace(placeholder, replacement);
 }
 
-function save_safe(opts: AttachmentOptions, file: File): Promise<string | null> {
-  return opts.save(file);
+function save_safe(
+  opts: AttachmentOptions,
+  file: File,
+  placeholder: string,
+): Promise<string | null> {
+  return opts.save(file, placeholder);
 }
 
 function pastable(files: FileList | undefined | null): File[] {
@@ -72,7 +81,10 @@ function insertAll(view: EditorView, files: File[], pos: number, opts: Attachmen
     changes: { from: pos, insert: placeholders.join("\n") },
     userEvent: "input.paste",
   });
-  files.forEach((f, i) => void complete(view, placeholders[i], f, opts));
+  files.forEach((f, i) => {
+    const p = complete(view, placeholders[i], f, opts);
+    opts.trackUpload?.(p);
+  });
 }
 
 // A note dragged from the file tree carries its path under this MIME type

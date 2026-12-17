@@ -1,0 +1,32 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "middle.md",
+    "at": {
+      "line": 1,
+      "ch": 3
+    },
+    "keys": "Backspace"
+  },
+  {
+    "do": "key",
+    "path": "dot.md",
+    "at": {
+      "line": 1,
+      "ch": 2
+    },
+    "keys": "Backspace"
+  },
+  {
+    "do": "key",
+    "path": "empty.md",
+    "at": {
+      "line": 1,
+      "ch": 3
+    },
+    "keys": "Backspace"
+  }
+]

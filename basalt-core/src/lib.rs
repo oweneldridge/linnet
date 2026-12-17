@@ -19,7 +19,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// A note plus its full content — returned in bulk so the frontend can build
 /// its link/metadata index in a single IPC round-trip. File stats (ms epoch /
@@ -49,11 +50,18 @@ fn file_stats(md: Option<&fs::Metadata>) -> (u64, u64, u64) {
 }
 
 /// A changed note reported by the watcher: absolute path (for reading) plus the
-/// vault-relative path (the stable key the frontend matches on).
+/// vault-relative path (the stable key the frontend matches on), and its stats
+/// as the change left them (0 when unavailable).
 #[derive(Serialize, Clone)]
 pub struct ChangedNote {
     path: String,
     rel: String,
+    mtime: u64,
+    ctime: u64,
+    size: u64,
+    /// Only its times or attributes changed, so its text needn't be read.
+    #[serde(rename = "statsOnly", skip_serializing_if = "std::ops::Not::not")]
+    stats_only: bool,
 }
 
 static WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -113,10 +121,20 @@ fn rel_has_ignored_component(rel: &str) -> bool {
 /// symlink (a dangling symlink would otherwise let a write escape the vault).
 fn ensure_in_vault(root: &Path, path: &str) -> Result<PathBuf, String> {
     let target = PathBuf::from(path);
+    if lexically_within(root, &target) {
+        return resolve_in_vault(root, &target);
+    }
+    // Another spelling of a vault path (through a symlinked parent such as
+    // macOS's /var) still works, but every failure reads the same, so the reply
+    // never reveals what exists outside the vault.
+    resolve_in_vault(root, &target).map_err(|_| "path escapes vault".to_string())
+}
+
+fn resolve_in_vault(root: &Path, target: &Path) -> Result<PathBuf, String> {
     let resolved = if target.exists() {
-        fs::canonicalize(&target).map_err(|e| format!("path: {e}"))?
+        fs::canonicalize(target).map_err(|e| format!("path: {e}"))?
     } else {
-        let is_dangling_symlink = fs::symlink_metadata(&target)
+        let is_dangling_symlink = fs::symlink_metadata(target)
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
         if is_dangling_symlink {
@@ -132,6 +150,24 @@ fn ensure_in_vault(root: &Path, path: &str) -> Result<PathBuf, String> {
     } else {
         Err("path escapes vault".into())
     }
+}
+
+/// Whether `target`, with `.` and `..` resolved as text, sits under `root`.
+fn lexically_within(root: &Path, target: &Path) -> bool {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in target.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return false;
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.starts_with(root)
 }
 
 /// Atomically replace `path` with `content`: write a hidden non-`.md` temp in
@@ -202,17 +238,157 @@ fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
         .unwrap_or(0);
     let n = WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp = parent.join(format!(".basalt-tmp-{nanos}-{n}.tmp"));
+    let original = fs::metadata(path).ok();
+    let mut created = false;
     let result = (|| -> Result<(), String> {
-        let mut f = fs::File::create(&temp).map_err(|e| format!("temp: {e}"))?;
+        // A fresh file only: never follow or reuse something already at the path.
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| format!("temp: {e}"))?;
+        created = true;
         f.write_all(content).map_err(|e| format!("write: {e}"))?;
+        // The rename replaces the file, so carry over what Obsidian and Dataview
+        // read from it: permissions and the creation time (file.ctime/cday).
+        if let Some(m) = &original {
+            keep_owner(&f, m);
+            let _ = f.set_permissions(m.permissions());
+            keep_created(&f, m);
+            keep_xattrs(path, &temp);
+        }
         f.sync_all().map_err(|e| format!("fsync: {e}"))?;
         fs::rename(&temp, path).map_err(|e| format!("rename: {e}"))
     })();
-    if result.is_err() {
+    // Clean up only a temp this call made, never a file that was already there.
+    if result.is_err() && created {
         let _ = fs::remove_file(&temp);
     }
     result
 }
+
+/// Write a new file at `path` in one step: a temp file linked into place, which
+/// fails if anything is there. Where hard links aren't supported it's created
+/// in place instead, still never over an existing file.
+fn create_whole(path: &Path, content: &[u8]) -> Result<(), String> {
+    create_whole_with(path, content, |from, to| fs::hard_link(from, to))
+}
+
+fn create_whole_with(path: &Path, content: &[u8], link: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> Result<(), String> {
+    let exists = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "note already exists".to_string()
+        } else {
+            format!("create: {e}")
+        }
+    };
+    let parent = path.parent().ok_or("invalid path")?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".basalt-tmp-{nanos}-{n}.tmp"));
+    let written = (|| -> Result<(), String> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| format!("temp: {e}"))?;
+        f.write_all(content).map_err(|e| format!("write: {e}"))?;
+        f.sync_all().map_err(|e| format!("fsync: {e}"))
+    })();
+    let linked = written.map(|()| link(&temp, path));
+    let _ = fs::remove_file(&temp);
+    match linked? {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(exists(e)),
+        // No hard links here (some network and FAT drives).
+        Err(_) => create_in_place(path, |f| f.write_all(content).and_then(|()| f.sync_all())),
+    }
+}
+
+/// Make a new file at `path` and write it with `write`, taking it away again
+/// if that fails, so no empty or partial note is left.
+fn create_in_place(path: &Path, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> Result<(), String> {
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "note already exists".to_string()
+        } else {
+            format!("create: {e}")
+        }
+    })?;
+    let written = write(&mut f).map_err(|e| format!("write: {e}"));
+    if written.is_err() {
+        drop(f);
+        let _ = fs::remove_file(path);
+    }
+    written
+}
+
+/// A server running as root (the Docker image) must not hand the note to root:
+/// a sync tool running as the vault's owner, like unison, could no longer read
+/// a 0600 note. Anyone else can't change owners, and doesn't need to.
+#[cfg(unix)]
+fn keep_owner(f: &fs::File, m: &fs::Metadata) {
+    use std::os::unix::fs::MetadataExt;
+    let _ = std::os::unix::fs::fchown(f, Some(m.uid()), Some(m.gid()));
+}
+
+#[cfg(not(unix))]
+fn keep_owner(_f: &fs::File, _m: &fs::Metadata) {}
+
+#[cfg(target_os = "macos")]
+fn keep_created(f: &fs::File, m: &fs::Metadata) {
+    use std::os::macos::fs::FileTimesExt;
+    if let Ok(created) = m.created() {
+        let _ = f.set_times(fs::FileTimes::new().set_created(created));
+    }
+}
+
+#[cfg(windows)]
+fn keep_created(f: &fs::File, m: &fs::Metadata) {
+    use std::os::windows::fs::FileTimesExt;
+    if let Ok(created) = m.created() {
+        let _ = f.set_times(fs::FileTimes::new().set_created(created));
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn keep_created(_f: &fs::File, _m: &fs::Metadata) {}
+
+/// Finder tags, "Open with" and other extended attributes (and any ACL) belong
+/// to the file the rename replaces, so copy them to the new one.
+#[cfg(target_os = "macos")]
+fn keep_xattrs(from: &Path, to: &Path) {
+    use std::ffi::{c_char, c_int, c_void, CString};
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn copyfile(from: *const c_char, to: *const c_char, state: *mut c_void, flags: u32) -> c_int;
+    }
+    const COPYFILE_ACL: u32 = 1 << 0;
+    const COPYFILE_XATTR: u32 = 1 << 2;
+    const COPYFILE_NOFOLLOW_SRC: u32 = 1 << 18;
+    const COPYFILE_NOFOLLOW_DST: u32 = 1 << 19;
+    let (Ok(from), Ok(to)) = (
+        CString::new(from.as_os_str().as_bytes()),
+        CString::new(to.as_os_str().as_bytes()),
+    ) else {
+        return;
+    };
+    // SAFETY: both are NUL-terminated paths that outlive the call; a null state is allowed.
+    unsafe {
+        copyfile(
+            from.as_ptr(),
+            to.as_ptr(),
+            std::ptr::null_mut(),
+            COPYFILE_ACL | COPYFILE_XATTR | COPYFILE_NOFOLLOW_SRC | COPYFILE_NOFOLLOW_DST,
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keep_xattrs(_from: &Path, _to: &Path) {}
 
 /// Remove stale atomic-write temp files (left by a crash) under `dir`.
 fn sweep_temps(dir: &Path, depth: usize) {
@@ -298,7 +474,7 @@ fn collect_vault(dir: &Path, root: &Path, out: &mut Vec<VaultNote>) {
 /// write temps, and return the canonical root (the path form every subsequent
 /// command and event will use).
 pub fn open_vault(path: &str) -> Result<PathBuf, String> {
-    let root = fs::canonicalize(&path).map_err(|e| format!("vault: {e}"))?;
+    let root = fs::canonicalize(path).map_err(|e| format!("vault: {e}"))?;
     if !root.is_dir() {
         return Err("vault is not a directory".into());
     }
@@ -324,7 +500,7 @@ pub fn percent_encode(s: &str) -> String {
 /// the frontend link/metadata index. Async so the walk stays off the main thread.
 pub fn read_vault(root: &Path) -> Vec<VaultNote> {
     let mut out = Vec::new();
-    collect_vault(&root, &root, &mut out);
+    collect_vault(root, root, &mut out);
     out.sort_by_key(|a| a.rel.to_lowercase());
     out
 }
@@ -334,7 +510,7 @@ pub fn read_vault(root: &Path) -> Vec<VaultNote> {
 /// — a deliberate data-safety stance (Obsidian vaults are UTF-8). Surfaces a
 /// clear, actionable message for that case instead of a raw IO error.
 pub fn read_note(root: &Path, path: String) -> Result<String, String> {
-    let resolved = ensure_in_vault(&root, &path)?;
+    let resolved = ensure_in_vault(root, &path)?;
     match fs::read_to_string(&resolved) {
         // Normalize to LF for the editor; write_note re-applies the file's EOL.
         Ok(raw) => Ok(to_lf(&raw)),
@@ -349,9 +525,47 @@ pub fn read_note(root: &Path, path: String) -> Result<String, String> {
     }
 }
 
+/// Returned when the file no longer holds what the caller last read. The
+/// frontend matches this exact text and raises its "Changed on disk" conflict.
+pub const WRITE_CONFLICT: &str = "Changed on disk since Basalt last read it";
+
+/// Held across check_unchanged and the write it guards, so two concurrent
+/// writers (web clients share one server process) can't both pass the check.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Compare-and-swap guard for writes: with `expected` set, refuse unless the
+/// file still holds that content (or already holds `content`). A missing file
+/// fails the check, so a save can't bring back a note renamed or deleted
+/// elsewhere. A file that isn't UTF-8 is never replaced, even unchecked: its
+/// text was only ever shown decoded lossily, so a write would corrupt it.
+fn check_unchanged(path: &Path, expected: Option<&str>, content: &str) -> Result<(), String> {
+    let current = match fs::read(path) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => to_lf(&text),
+            Err(_) => {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("This file");
+                return Err(format!(
+                    "“{name}” isn't UTF-8 encoded, so Basalt won't overwrite it. \
+                     Re-save it as UTF-8 in another editor first."
+                ));
+            }
+        },
+        Err(_) if expected.is_none() => return Ok(()),
+        // Renamed or deleted since it was read: writing would bring it back.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(WRITE_CONFLICT.into()),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    let Some(expected) = expected else { return Ok(()) };
+    if current == to_lf(expected) || current == to_lf(content) {
+        Ok(())
+    } else {
+        Err(WRITE_CONFLICT.into())
+    }
+}
+
 /// Atomically write a note's contents, only within the vault.
-pub fn write_note(root: &Path, path: String, content: String) -> Result<(), String> {
-    let resolved = ensure_in_vault(&root, &path)?;
+pub fn write_note(root: &Path, path: String, content: String, expected: Option<String>) -> Result<(), String> {
+    let resolved = ensure_in_vault(root, &path)?;
     // Defense in depth: write_note IS the Markdown-note pipeline, so it must only
     // ever touch a `.md` file. This turns the "never write back a .canvas (or any
     // attachment) opened in a read-only viewer" rule — otherwise enforced only by
@@ -367,6 +581,8 @@ pub fn write_note(root: &Path, path: String, content: String) -> Result<(), Stri
             resolved.display()
         ));
     }
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    check_unchanged(&resolved, expected.as_deref(), &content)?;
     // Preserve the file's existing line endings: the editor works in LF, so a
     // CRLF note would otherwise be silently rewritten to LF on first save.
     atomic_write(&resolved, &preserve_eol(&resolved, &content))
@@ -375,8 +591,8 @@ pub fn write_note(root: &Path, path: String, content: String) -> Result<(), Stri
 /// Atomically write a `.canvas` file (the editable JSON Canvas), only within the
 /// vault. Extension-gated like write_note so this pipeline can only ever touch a
 /// `.canvas` — never a note or another attachment.
-pub fn write_canvas(root: &Path, path: String, content: String) -> Result<(), String> {
-    let resolved = ensure_in_vault(&root, &path)?;
+pub fn write_canvas(root: &Path, path: String, content: String, expected: Option<String>) -> Result<(), String> {
+    let resolved = ensure_in_vault(root, &path)?;
     let is_canvas = resolved
         .extension()
         .and_then(|e| e.to_str())
@@ -392,6 +608,8 @@ pub fn write_canvas(root: &Path, path: String, content: String) -> Result<(), St
     if !resolved.is_file() {
         return Err("canvas file does not exist".into());
     }
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    check_unchanged(&resolved, expected.as_deref(), &content)?;
     // Preserve the file's line endings like write_note (canvas/base are
     // normally LF, but never silently flip them).
     atomic_write(&resolved, &preserve_eol(&resolved, &content))
@@ -400,8 +618,8 @@ pub fn write_canvas(root: &Path, path: String, content: String) -> Result<(), St
 /// Atomically write a `.base` file (the editable Bases definition YAML), only
 /// within the vault. Extension-gated like write_canvas so this pipeline can only
 /// ever touch a `.base`.
-pub fn write_base(root: &Path, path: String, content: String) -> Result<(), String> {
-    let resolved = ensure_in_vault(&root, &path)?;
+pub fn write_base(root: &Path, path: String, content: String, expected: Option<String>) -> Result<(), String> {
+    let resolved = ensure_in_vault(root, &path)?;
     let is_base = resolved
         .extension()
         .and_then(|e| e.to_str())
@@ -412,6 +630,8 @@ pub fn write_base(root: &Path, path: String, content: String) -> Result<(), Stri
     if !resolved.is_file() {
         return Err("base file does not exist".into());
     }
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    check_unchanged(&resolved, expected.as_deref(), &content)?;
     // Preserve the file's line endings like write_note (canvas/base are
     // normally LF, but never silently flip them).
     atomic_write(&resolved, &preserve_eol(&resolved, &content))
@@ -420,6 +640,11 @@ pub fn write_base(root: &Path, path: String, content: String) -> Result<(), Stri
 /// Build `<root>/<name>.md` from a folder-qualified note name, sanitizing each
 /// segment and rejecting `..`/absolute/dot-leading/reserved segments.
 fn build_note_path(root: &Path, name: &str) -> Result<PathBuf, String> {
+    build_vault_path(root, name, "md")
+}
+
+/// `<root>/<name>.<ext>`, built as `build_note_path` builds a note's path.
+fn build_vault_path(root: &Path, name: &str, ext: &str) -> Result<PathBuf, String> {
     let segments: Vec<String> = name
         .split(['/', '\\'])
         .map(|s| s.trim().to_string())
@@ -451,7 +676,7 @@ fn build_note_path(root: &Path, name: &str) -> Result<PathBuf, String> {
             return Err("note name is too long".into());
         }
         if i == last {
-            path.push(format!("{safe}.md"));
+            path.push(format!("{safe}.{ext}"));
         } else {
             path.push(safe);
         }
@@ -467,19 +692,54 @@ fn occupied(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
-/// Create a new empty note, returning its canonical path. `name` may be folder-
-/// qualified (`sub/New`); parent folders are created.
-pub fn create_note(root: &Path, name: String) -> Result<String, String> {
-    let path = build_note_path(&root, &name)?;
+/// Confirm every existing directory component between `root` and `dir` is a
+/// real (non-symlink) directory contained in `root` BEFORE `create_dir_all` or
+/// file creation runs, so a symlinked vault subfolder cannot create directories
+/// or transient files outside the vault (or inside dot-folders).
+fn ensure_ancestors_in_vault(root: &Path, dir: &Path, escape_err: &str) -> Result<(), String> {
+    let rel = dir.strip_prefix(root).map_err(|_| escape_err.to_string())?;
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => continue,
+            Component::Normal(seg) => cur.push(seg),
+            _ => return Err(escape_err.to_string()),
+        }
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(escape_err.to_string());
+                }
+                if !meta.file_type().is_dir() {
+                    return Err(format!("not a directory: {}", cur.display()));
+                }
+                let canon = fs::canonicalize(&cur).map_err(|e| e.to_string())?;
+                if !canon.starts_with(root) {
+                    return Err(escape_err.to_string());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+/// Create a new note holding `content`, returning its canonical path. `name`
+/// may be folder-qualified (`sub/New`); parent folders are created. The note
+/// appears whole, and never in place of a file already there.
+pub fn create_note(root: &Path, name: String, content: &str) -> Result<String, String> {
+    let path = build_note_path(root, &name)?;
     if let Some(parent) = path.parent() {
+        ensure_ancestors_in_vault(root, parent, "path escapes vault")?;
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
     if occupied(&path) {
         return Err("note already exists".into());
     }
-    atomic_write(&path, b"")?;
+    create_whole(&path, to_lf(content).as_bytes())?;
     let canonical = fs::canonicalize(&path).map_err(|e| e.to_string())?;
-    if !canonical.starts_with(&root) {
+    if !canonical.starts_with(root) {
         let _ = fs::remove_file(&canonical);
         return Err("path escapes vault".into());
     }
@@ -489,7 +749,7 @@ pub fn create_note(root: &Path, name: String) -> Result<String, String> {
 /// Move a note to `<vault>/.trash/` (Obsidian-compatible, recoverable). A name
 /// collision in the trash gets a timestamp suffix.
 pub fn delete_note(root: &Path, path: String) -> Result<(), String> {
-    let resolved = ensure_in_vault(&root, &path)?;
+    let resolved = ensure_in_vault(root, &path)?;
     if !resolved.is_file() {
         return Err("not a file".into());
     }
@@ -506,11 +766,44 @@ pub fn delete_note(root: &Path, path: String) -> Result<(), String> {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let stem = name.strip_suffix(".md").unwrap_or(&name);
-        dest = trash.join(format!("{stem} {nanos}.md"));
+        // Keep the real extension so a trashed .canvas or image stays openable.
+        dest = match name.rfind('.') {
+            Some(i) if i > 0 => trash.join(format!("{} {nanos}{}", &name[..i], &name[i..])),
+            _ => trash.join(format!("{name} {nanos}")),
+        };
     }
     fs::rename(&resolved, &dest).map_err(|e| format!("trash move: {e}"))
 }
+
+/// Resolve a vault-relative folder to its canonical path, refusing the root,
+/// `..`/absolute forms, and anything whose real location is outside the vault
+/// or under a dot-folder (a symlink can alias `.obsidian` or point outside).
+fn contained_folder(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let r = rel.trim().trim_matches(['/', '\\']);
+    if r.is_empty() {
+        return Err("invalid folder path".into());
+    }
+    let rp = Path::new(r);
+    if rp.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err("invalid folder path".into());
+    }
+    let canon = fs::canonicalize(root.join(rp)).map_err(|e| e.to_string())?;
+    if !canon.starts_with(root) || !canon.is_dir() {
+        return Err("not a folder in the vault".into());
+    }
+    let crel = canon.strip_prefix(root).map_err(|_| "path escapes vault")?;
+    if crel.as_os_str().is_empty()
+        || crel
+            .components()
+            .any(|c| matches!(c, Component::Normal(s) if s.to_string_lossy().starts_with('.')))
+    {
+        return Err("invalid folder path".into());
+    }
+    Ok(canon)
+}
+
+/// Deepest folder nesting the recursive walkers will descend.
+const MAX_WALK_DEPTH: usize = 64;
 
 /// Move a whole FOLDER (by vault-relative path) to the vault trash —
 /// recoverable, like note deletion. Refuses the root and dot-folders
@@ -530,11 +823,11 @@ pub fn delete_folder(root: &Path, rel: String) -> Result<(), String> {
     }
     let resolved = root.join(rp);
     let canon = fs::canonicalize(&resolved).map_err(|e| e.to_string())?;
-    if !canon.starts_with(&root) || !canon.is_dir() {
+    if !canon.starts_with(root) || !canon.is_dir() {
         return Err("not a folder in the vault".into());
     }
     // Re-validate the RESOLVED location too (a symlink could alias a dot-folder).
-    let crel = canon.strip_prefix(&root).map_err(|_| "path escapes vault")?;
+    let crel = canon.strip_prefix(root).map_err(|_| "path escapes vault")?;
     if crel.as_os_str().is_empty()
         || crel.components().any(|c| {
             matches!(c, Component::Normal(s) if s.to_string_lossy().starts_with('.'))
@@ -567,25 +860,26 @@ pub fn remove_empty_folder(root: &Path, rel: String) -> Result<(), String> {
     if rp.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err("invalid folder path".into());
     }
-    let canon = fs::canonicalize(root.join(rp)).map_err(|e| e.to_string())?;
-    if !canon.starts_with(&root) || !canon.is_dir() {
-        return Err("not a folder in the vault".into());
-    }
+    let canon = contained_folder(root, r)?;
     // Bottom-up remove_dir: each removal fails atomically with ENOTEMPTY if
     // anything appeared since we looked — no TOCTOU window can delete content.
-    fn remove_if_empty(dir: &Path) -> Result<(), String> {
+    // A symlink counts as content: never descend through one.
+    fn remove_if_empty(dir: &Path, depth: usize) -> Result<(), String> {
+        if depth > MAX_WALK_DEPTH {
+            return Err("folder is nested too deeply".into());
+        }
         let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
         for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                remove_if_empty(&p)?;
+            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir {
+                remove_if_empty(&e.path(), depth + 1)?;
             } else {
                 return Err("folder is not empty".into());
             }
         }
         fs::remove_dir(dir).map_err(|e| format!("remove: {e}"))
     }
-    remove_if_empty(&canon)
+    remove_if_empty(&canon, 0)
 }
 
 /// Every file under `rel` that is NOT a Markdown note (any extension, dotfiles
@@ -600,12 +894,12 @@ pub fn list_foreign_files(root: &Path, rel: String) -> Result<Vec<String>, Strin
     if rp.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err("invalid folder path".into());
     }
-    let canon = fs::canonicalize(root.join(rp)).map_err(|e| e.to_string())?;
-    if !canon.starts_with(&root) || !canon.is_dir() {
-        return Err("not a folder in the vault".into());
-    }
+    let canon = contained_folder(root, r)?;
     let mut out = Vec::new();
-    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, depth: usize) {
+        if depth > MAX_WALK_DEPTH {
+            return;
+        }
         let Ok(entries) = fs::read_dir(dir) else { return };
         for e in entries.flatten() {
             if out.len() >= 20 {
@@ -613,8 +907,9 @@ pub fn list_foreign_files(root: &Path, rel: String) -> Result<Vec<String>, Strin
             }
             let p = e.path();
             let name = e.file_name().to_string_lossy().to_string();
-            if p.is_dir() {
-                walk(&p, root, out);
+            // file_type() doesn't follow symlinks: a linked dir is listed, not walked.
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                walk(&p, root, out, depth + 1);
             } else if name != ".DS_Store"
                 && !p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("md"))
             {
@@ -624,7 +919,7 @@ pub fn list_foreign_files(root: &Path, rel: String) -> Result<Vec<String>, Strin
             }
         }
     }
-    walk(&canon, &root, &mut out);
+    walk(&canon, root, &mut out, 0);
     Ok(out)
 }
 
@@ -639,25 +934,54 @@ pub fn list_subfolders(root: &Path, rel: String) -> Result<Vec<String>, String> 
     if rp.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err("invalid folder path".into());
     }
-    let canon = fs::canonicalize(root.join(rp)).map_err(|e| e.to_string())?;
-    if !canon.starts_with(&root) || !canon.is_dir() {
-        return Err("not a folder in the vault".into());
-    }
+    let canon = contained_folder(root, r)?;
     let mut out = Vec::new();
-    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, depth: usize) {
+        if depth > MAX_WALK_DEPTH {
+            return;
+        }
         let Ok(entries) = fs::read_dir(dir) else { return };
         for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                if let Ok(rp) = p.strip_prefix(root) {
-                    out.push(rp.to_string_lossy().to_string());
-                }
-                walk(&p, root, out);
+            if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue; // files, and symlinks (never followed)
             }
+            let p = e.path();
+            if let Ok(rp) = p.strip_prefix(root) {
+                out.push(rp.to_string_lossy().to_string());
+            }
+            walk(&p, root, out, depth + 1);
         }
     }
-    walk(&canon, &root, &mut out);
+    walk(&canon, root, &mut out, 0);
     Ok(out)
+}
+
+/// Every folder in the vault, empty ones included, as the file tree lists
+/// them: dot-folders such as `.obsidian` stay out, and links aren't followed.
+pub fn list_folders(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>, depth: usize) {
+        if depth > MAX_WALK_DEPTH {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            if is_ignored_dir(&e.file_name().to_string_lossy()) {
+                continue;
+            }
+            let p = e.path();
+            if let Ok(rp) = p.strip_prefix(root) {
+                out.push(rp.to_string_lossy().to_string());
+            }
+            walk(&p, root, out, depth + 1);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out, 0);
+    out.sort_by_key(|a| a.to_lowercase());
+    out
 }
 
 /// Create a folder (validated, vault-contained). Used to preserve empty
@@ -676,11 +1000,12 @@ pub fn create_folder(root: &Path, rel: String) -> Result<(), String> {
         return Err("invalid folder path".into());
     }
     let target = root.join(rp);
+    ensure_ancestors_in_vault(root, &target, "path escapes vault")?;
     // Parent-canonicalized containment (the dir may not exist yet).
     let parent = target.parent().ok_or("invalid path")?;
     fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
     let cparent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
-    if !cparent.starts_with(&root) {
+    if !cparent.starts_with(root) {
         return Err("path escapes vault".into());
     }
     fs::create_dir_all(&target).map_err(|e| format!("mkdir: {e}"))
@@ -710,30 +1035,22 @@ pub fn rename_folder(root: &Path, from_rel: String, to_rel: String) -> Result<St
     // Refuse moving a folder into itself or its own descendant. Compare case-
     // insensitively too so a self-nesting rename on a case-insensitive FS gives
     // our clear error rather than the kernel's.
-    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
-    if top == fromp || top.starts_with(&fromp) || lower(&top).starts_with(&lower(&fromp)) {
+    // By path components, so "Notes" can still become "Notes old".
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    if top == fromp || top.starts_with(&fromp) || lower(&top).starts_with(lower(&fromp)) {
         return Err("cannot move a folder into itself".into());
     }
     let from_abs = root.join(&fromp);
-    let from_canon = fs::canonicalize(&from_abs).map_err(|e| e.to_string())?;
-    if !from_canon.starts_with(&root) || !from_canon.is_dir() {
-        return Err("not a folder in the vault".into());
+    // A symlink alias would move whatever it points at (e.g. `.obsidian`).
+    if from_abs.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        return Err("invalid folder path".into());
     }
+    let from_canon = contained_folder(root, &from_rel)?;
     let to_abs = root.join(&top);
-    // Confirm the destination's nearest EXISTING ancestor is inside the vault
-    // BEFORE creating any directories — a symlinked ancestor in `to_rel` must
-    // not let create_dir_all scatter folders outside the vault.
-    let mut anc = to_abs.parent();
-    while let Some(a) = anc {
-        match fs::canonicalize(a) {
-            Ok(canon) => {
-                if !canon.starts_with(&root) {
-                    return Err("path escapes vault".into());
-                }
-                break;
-            }
-            Err(_) => anc = a.parent(),
-        }
+    // Confirm existing destination ancestors are real directories inside the
+    // vault BEFORE creating any directories or touching the filesystem.
+    if let Some(parent) = to_abs.parent() {
+        ensure_ancestors_in_vault(root, parent, "path escapes vault")?;
     }
     // Refuse overwriting anything already at the destination (a case-only rename
     // on a case-insensitive FS resolves to the same dir — the frontend routes
@@ -745,7 +1062,7 @@ pub fn rename_folder(root: &Path, from_rel: String, to_rel: String) -> Result<St
     let parent = to_abs.parent().ok_or("invalid path")?;
     fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
     let cparent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
-    if !cparent.starts_with(&root) {
+    if !cparent.starts_with(root) {
         return Err("path escapes vault".into());
     }
     fs::rename(&from_canon, &to_abs).map_err(|e| format!("move folder: {e}"))?;
@@ -756,20 +1073,36 @@ pub fn rename_folder(root: &Path, from_rel: String, to_rel: String) -> Result<St
 /// Rename/move a note to a new folder-qualified name (no `.md`), creating
 /// parent folders. Refuses to overwrite. Returns the canonical new path.
 pub fn rename_note(root: &Path, path: String, new_name: String) -> Result<String, String> {
-    let from = ensure_in_vault(&root, &path)?;
+    let from = ensure_in_vault(root, &path)?;
     if !from.is_file() {
         return Err("not a file".into());
     }
-    let to = build_note_path(&root, &new_name)?;
+    let to = build_note_path(root, &new_name)?;
+    move_file(root, from, to, "a note with that name already exists")
+}
+
+/// Rename or move an attachment (image, PDF, audio, video, canvas, base) to a
+/// folder-qualified name without its extension, which it keeps. Refuses to
+/// overwrite. Returns the canonical new path.
+pub fn rename_attachment(root: &Path, path: String, new_name: String) -> Result<String, String> {
+    let from = attachment_to_open(root, &path)?;
+    let ext = from.extension().and_then(|e| e.to_str()).ok_or("not an attachment in this vault")?.to_string();
+    let to = build_vault_path(root, &new_name, &ext)?;
+    move_file(root, from, to, "a file with that name already exists")
+}
+
+/// Move a file to `to`, creating its folders, refusing to overwrite another file.
+fn move_file(root: &Path, from: PathBuf, to: PathBuf, taken: &str) -> Result<String, String> {
     if to == from {
         return Ok(from.to_string_lossy().to_string());
     }
     if let Some(parent) = to.parent() {
+        ensure_ancestors_in_vault(root, parent, "path escapes vault")?;
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         // Validate the destination BEFORE moving (a symlinked subfolder would
-        // otherwise carry the note outside the vault).
+        // otherwise carry the file outside the vault).
         let cparent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
-        if !cparent.starts_with(&root) {
+        if !cparent.starts_with(root) {
             return Err("path escapes vault".into());
         }
     }
@@ -792,12 +1125,12 @@ pub fn rename_note(root: &Path, path: String, new_name: String) -> Result<String
         fs::rename(&temp, &to).map_err(|e| format!("rename: {e}"))?;
     } else {
         if occupied(&to) {
-            return Err("a note with that name already exists".into());
+            return Err(taken.into());
         }
         fs::rename(&from, &to).map_err(|e| format!("rename: {e}"))?;
     }
     let canonical = fs::canonicalize(&to).map_err(|e| e.to_string())?;
-    if !canonical.starts_with(&root) {
+    if !canonical.starts_with(root) {
         let _ = fs::rename(&canonical, &from); // undo
         return Err("path escapes vault".into());
     }
@@ -817,6 +1150,17 @@ fn is_attachment_ext(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The checked path of a vault attachment to hand to the OS for opening: an
+/// existing file inside the vault with a known attachment extension, so the
+/// caller can't be used to launch an arbitrary program.
+pub fn attachment_to_open(root: &Path, path: &str) -> Result<PathBuf, String> {
+    let resolved = ensure_in_vault(root, path)?;
+    if !resolved.is_file() || !is_attachment_ext(&resolved) {
+        return Err("not an attachment in this vault".into());
+    }
+    Ok(resolved)
+}
+
 /// A non-Markdown vault file (no content shipped; opened via the OS). Stats
 /// (ms epoch / bytes; 0 when unavailable) feed Bases' file.mtime/ctime/size.
 #[derive(Serialize, Clone)]
@@ -829,7 +1173,13 @@ pub struct AttachmentEntry {
     size: u64,
 }
 
-fn collect_attachments(dir: &Path, root: &Path, out: &mut Vec<AttachmentEntry>, depth: usize) {
+fn collect_files(
+    dir: &Path,
+    root: &Path,
+    out: &mut Vec<AttachmentEntry>,
+    depth: usize,
+    include: &impl Fn(&Path, &str) -> bool,
+) {
     if depth > 32 {
         return;
     }
@@ -845,9 +1195,9 @@ fn collect_attachments(dir: &Path, root: &Path, out: &mut Vec<AttachmentEntry>, 
         let file_name = entry.file_name().to_string_lossy().to_string();
         if ft.is_dir() {
             if !is_ignored_dir(&file_name) {
-                collect_attachments(&path, root, out, depth + 1);
+                collect_files(&path, root, out, depth + 1, include);
             }
-        } else if is_attachment_ext(&path) {
+        } else if ft.is_file() && include(&path, &file_name) {
             let rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
@@ -869,7 +1219,25 @@ fn collect_attachments(dir: &Path, root: &Path, out: &mut Vec<AttachmentEntry>, 
 /// List every attachment (non-md supported file) in the open vault.
 pub fn list_attachments(root: &Path) -> Vec<AttachmentEntry> {
     let mut out = Vec::new();
-    collect_attachments(&root, &root, &mut out, 0);
+    collect_files(root, root, &mut out, 0, &|p, _| is_attachment_ext(p));
+    out.sort_by_key(|a| a.rel.to_lowercase());
+    out
+}
+
+fn is_non_md_vault_file(path: &Path, file_name: &str) -> bool {
+    file_name != ".DS_Store"
+        && !file_name.starts_with('.')
+        && !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+/// List every visible non-Markdown regular file in the open vault so folder
+/// renames update links to `.csv`, `.zip`, `.txt`, and any other linked files.
+pub fn list_non_md_files(root: &Path) -> Vec<AttachmentEntry> {
+    let mut out = Vec::new();
+    collect_files(root, root, &mut out, 0, &is_non_md_vault_file);
     out.sort_by_key(|a| a.rel.to_lowercase());
     out
 }
@@ -930,14 +1298,30 @@ fn attachment_dir(root: &Path, source_rel: &str) -> PathBuf {
     }
 }
 
-/// Save a pasted/dropped attachment (base64 payload) into the configured
-/// attachment folder, uniquifying the name. Returns the new entry.
-pub fn write_attachment(
-    root: &Path,
-    name: String,
-    data_b64: String,
-    source_rel: String,
-) -> Result<AttachmentEntry, String> {
+fn attachment_entry(root: &Path, dest: &Path) -> Result<AttachmentEntry, String> {
+    let canonical = fs::canonicalize(dest).map_err(|e| e.to_string())?;
+    let rel = canonical
+        .strip_prefix(root)
+        .map_err(|_| "path escapes vault")?
+        .to_string_lossy()
+        .to_string();
+    let fname = canonical
+        .file_name()
+        .ok_or("invalid path")?
+        .to_string_lossy()
+        .to_string();
+    let (mtime, ctime, size) = file_stats(fs::metadata(&canonical).ok().as_ref());
+    Ok(AttachmentEntry {
+        path: canonical.to_string_lossy().to_string(),
+        rel,
+        name: fname,
+        mtime,
+        ctime,
+        size,
+    })
+}
+
+fn resolve_attachment_target(root: &Path, name: &str, source_rel: &str) -> Result<(PathBuf, String), String> {
     // Single path segment only; reuse the note-name sanitation rules.
     if name.contains('/') || name.contains('\\') {
         return Err("invalid attachment name".into());
@@ -957,20 +1341,19 @@ pub fn write_attachment(
     if is_reserved_name(stem_for_check) {
         return Err(format!("'{stem_for_check}' is a reserved name"));
     }
-    let bytes = base64_decode(&data_b64)?; // decode before any filesystem effects
 
-    let dir = attachment_dir(&root, &source_rel);
+    let dir = attachment_dir(root, source_rel);
     // Lexical containment BEFORE creating anything: no `..`, no escape, and no
     // dot-prefixed folder (every reader skips those — the file would be
     // invisible and its embed broken immediately).
     if dir
         .components()
         .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
-        || !dir.starts_with(&root)
+        || !dir.starts_with(root)
     {
         return Err("attachment folder escapes vault".into());
     }
-    if let Ok(rel_dir) = dir.strip_prefix(&root) {
+    if let Ok(rel_dir) = dir.strip_prefix(root) {
         let rel_str = rel_dir.to_string_lossy();
         if !rel_str.is_empty() && rel_has_ignored_component(&rel_str) {
             return Err(
@@ -979,59 +1362,173 @@ pub fn write_attachment(
             );
         }
     }
+    ensure_ancestors_in_vault(root, &dir, "attachment folder escapes vault")?;
     fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
     let cdir = fs::canonicalize(&dir).map_err(|e| e.to_string())?;
-    if !cdir.starts_with(&root) {
+    if !cdir.starts_with(root) {
         return Err("attachment folder escapes vault".into());
     }
-    // Uniquify by atomically RESERVING the name (create_new) — a plain
-    // exists-then-write check races with concurrent pastes and would silently
-    // overwrite the first file.
+    Ok((cdir, safe.to_string()))
+}
+
+fn resolve_attachment_temp(root: &Path, temp_rel: &str) -> Result<PathBuf, String> {
+    if temp_rel.is_empty() || temp_rel.contains('\\') {
+        return Err("invalid temp path".into());
+    }
+    let rel = Path::new(temp_rel);
+    if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err("invalid temp path".into());
+    }
+    let fname = rel.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if !fname.starts_with(".basalt-tmp-") || !fname.ends_with(".tmp") {
+        return Err("invalid temp file".into());
+    }
+    let parent = rel.parent().unwrap_or_else(|| Path::new(""));
+    let parent_str = parent.to_string_lossy();
+    if !parent_str.is_empty() && rel_has_ignored_component(&parent_str) {
+        return Err("invalid temp folder".into());
+    }
+    let dir = if parent_str.is_empty() { root.to_path_buf() } else { root.join(parent) };
+    let cdir = fs::canonicalize(&dir).map_err(|e| format!("temp dir: {e}"))?;
+    if !cdir.starts_with(root) {
+        return Err("temp path escapes vault".into());
+    }
+    let temp = cdir.join(fname);
+    let meta = fs::symlink_metadata(&temp).map_err(|e| format!("temp: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("invalid temp file".into());
+    }
+    Ok(temp)
+}
+
+fn reserve_attachment_path(
+    cdir: &Path,
+    safe: &str,
+    mut try_claim: impl FnMut(&Path) -> std::io::Result<()>,
+) -> Result<PathBuf, String> {
     let (stem, ext) = match safe.rfind('.') {
         Some(i) if i > 0 => (&safe[..i], &safe[i..]),
         _ => (safe, ""),
     };
-    let mut counter = 0;
-    let (mut file, dest) = loop {
+    for counter in 0..=1000 {
         let candidate = if counter == 0 {
             cdir.join(safe)
         } else {
             cdir.join(format!("{stem} {counter}{ext}"))
         };
-        match fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
-            Ok(f) => break (f, candidate),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                counter += 1;
-                if counter > 1000 {
-                    return Err("could not find a free attachment name".into());
-                }
-            }
+        match try_claim(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("create: {e}")),
         }
-    };
-    file.write_all(&bytes).map_err(|e| format!("write: {e}"))?;
-    file.sync_all().map_err(|e| format!("fsync: {e}"))?;
+    }
+    Err("could not find a free attachment name".into())
+}
+
+/// Save a pasted/dropped attachment (base64 payload) into the configured
+/// attachment folder, uniquifying the name. Returns the new entry.
+pub fn write_attachment(
+    root: &Path,
+    name: String,
+    data_b64: String,
+    source_rel: String,
+) -> Result<AttachmentEntry, String> {
+    let bytes = base64_decode(&data_b64)?; // decode before any filesystem effects
+    let (cdir, safe) = resolve_attachment_target(root, &name, &source_rel)?;
+    // Uniquify by atomically RESERVING the name (create_new) — a plain
+    // exists-then-write check races with concurrent pastes and would silently
+    // overwrite the first file.
+    let mut file = None;
+    let dest = reserve_attachment_path(&cdir, &safe, |candidate| {
+        file = Some(fs::OpenOptions::new().write(true).create_new(true).open(candidate)?);
+        Ok(())
+    })?;
+    let mut file = file.expect("claimed attachment file");
+    if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&dest);
+        return Err(format!("write: {e}"));
+    }
     drop(file);
-    let canonical = fs::canonicalize(&dest).map_err(|e| e.to_string())?;
-    let rel = canonical
-        .strip_prefix(&root)
-        .map_err(|_| "path escapes vault")?
-        .to_string_lossy()
-        .to_string();
-    let fname = canonical
-        .file_name()
-        .ok_or("invalid path")?
-        .to_string_lossy()
-        .to_string();
-    let (mtime, ctime, size) = file_stats(fs::metadata(&canonical).ok().as_ref());
-    Ok(AttachmentEntry {
-        path: canonical.to_string_lossy().to_string(),
-        rel,
-        name: fname,
-        mtime,
-        ctime,
-        size,
-    })
+    attachment_entry(root, &dest)
+}
+
+/// Start a chunked attachment write by creating a fresh temp file in the
+/// configured attachment folder. Returns the vault-relative temp path.
+pub fn begin_attachment(root: &Path, name: String, source_rel: String) -> Result<String, String> {
+    let (cdir, _safe) = resolve_attachment_target(root, &name, &source_rel)?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let fname = format!(".basalt-tmp-{nanos}-{n}.tmp");
+    let temp = cdir.join(&fname);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| format!("temp: {e}"))?;
+    let rel = match cdir.strip_prefix(root) {
+        Ok(p) if !p.as_os_str().is_empty() => format!("{}/{}", p.to_string_lossy().replace('\\', "/"), fname),
+        _ => fname,
+    };
+    Ok(rel)
+}
+
+/// Append a base64 chunk to an in-progress attachment temp file.
+pub fn append_attachment(root: &Path, temp_rel: String, data_b64: String) -> Result<(), String> {
+    let bytes = base64_decode(&data_b64)?;
+    let temp = resolve_attachment_temp(root, &temp_rel)?;
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(&temp)
+        .map_err(|e| format!("temp: {e}"))?;
+    f.write_all(&bytes).map_err(|e| format!("write: {e}"))
+}
+
+/// Finalize a chunked attachment write: fsync the temp file, atomically claim a
+/// unique final name without overwriting existing files, and remove the temp.
+pub fn finish_attachment(
+    root: &Path,
+    temp_rel: String,
+    name: String,
+    source_rel: String,
+) -> Result<AttachmentEntry, String> {
+    let (cdir, safe) = resolve_attachment_target(root, &name, &source_rel)?;
+    let temp = resolve_attachment_temp(root, &temp_rel)?;
+    if temp.parent() != Some(cdir.as_path()) {
+        return Err("temp file folder mismatch".into());
+    }
+    let f = fs::File::open(&temp).map_err(|e| format!("temp: {e}"))?;
+    f.sync_all().map_err(|e| format!("fsync: {e}"))?;
+    drop(f);
+    let dest = reserve_attachment_path(&cdir, &safe, |candidate| match fs::hard_link(&temp, candidate) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            let mut out = fs::OpenOptions::new().write(true).create_new(true).open(candidate)?;
+            let res = fs::File::open(&temp).and_then(|mut src| {
+                std::io::copy(&mut src, &mut out)?;
+                out.sync_all()
+            });
+            if let Err(e) = res {
+                drop(out);
+                let _ = fs::remove_file(candidate);
+                return Err(e);
+            }
+            Ok(())
+        }
+    })?;
+    let _ = fs::remove_file(&temp);
+    attachment_entry(root, &dest)
+}
+
+/// Remove a chunked attachment temp file on cancellation or write failure.
+pub fn abort_attachment(root: &Path, temp_rel: String) -> Result<(), String> {
+    let temp = resolve_attachment_temp(root, &temp_rel)?;
+    let _ = fs::remove_file(temp);
+    Ok(())
 }
 
 /// Write a user-chosen export file. The path comes from the OS save dialog, so
@@ -1066,6 +1563,18 @@ pub struct ObsidianConfig {
     /// "shortest" | "relative" | "absolute"
     new_link_format: Option<String>,
     use_markdown_links: Option<bool>,
+    /// Reading view: only a line ending in two spaces or a backslash breaks.
+    strict_line_breaks: Option<bool>,
+    /// Ask before deleting a file (Obsidian's default is to ask).
+    prompt_delete: Option<bool>,
+    /// Line numbers in the editor.
+    show_line_number: Option<bool>,
+    /// Text kept to a readable width.
+    readable_line_length: Option<bool>,
+    /// What to open with the vault: "daily" opens today's daily note.
+    open_behavior: Option<String>,
+    /// Templater's "Trigger on new file creation".
+    templater_on_create: Option<bool>,
     attachment_folder_path: Option<String>,
     daily_notes_folder: Option<String>,
     daily_notes_format: Option<String>,
@@ -1083,6 +1592,11 @@ pub fn read_obsidian_config(root: &Path) -> Result<ObsidianConfig, String> {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
             cfg.new_link_format = v.get("newLinkFormat").and_then(|x| x.as_str()).map(String::from);
             cfg.use_markdown_links = v.get("useMarkdownLinks").and_then(|x| x.as_bool());
+            cfg.strict_line_breaks = v.get("strictLineBreaks").and_then(|x| x.as_bool());
+            cfg.prompt_delete = v.get("promptDelete").and_then(|x| x.as_bool());
+            cfg.show_line_number = v.get("showLineNumber").and_then(|x| x.as_bool());
+            cfg.readable_line_length = v.get("readableLineLength").and_then(|x| x.as_bool());
+            cfg.open_behavior = v.get("openBehavior").and_then(|x| x.as_str()).map(String::from);
             cfg.attachment_folder_path =
                 v.get("attachmentFolderPath").and_then(|x| x.as_str()).map(String::from);
         }
@@ -1103,6 +1617,10 @@ pub fn read_obsidian_config(root: &Path) -> Result<ObsidianConfig, String> {
             .unwrap_or(false),
         _ => true,
     };
+    // With Daily notes off, Obsidian has no daily note to open.
+    if !daily_enabled && cfg.open_behavior.as_deref() == Some("daily") {
+        cfg.open_behavior = None;
+    }
     if daily_enabled {
         if let Ok(raw) = fs::read_to_string(root.join(".obsidian/daily-notes.json")) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -1115,9 +1633,12 @@ pub fn read_obsidian_config(root: &Path) -> Result<ObsidianConfig, String> {
     }
     // Templates folder: prefer Templater's setting, then the core Templates
     // plugin's. Basalt reuses whichever the vault already configured.
-    cfg.templates_folder = fs::read_to_string(root.join(".obsidian/plugins/templater-obsidian/data.json"))
+    let templater = fs::read_to_string(root.join(".obsidian/plugins/templater-obsidian/data.json"))
         .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    cfg.templater_on_create = templater.as_ref().and_then(|v| v.get("trigger_on_file_creation")).and_then(|x| x.as_bool());
+    cfg.templates_folder = templater
+        .as_ref()
         .and_then(|v| v.get("templates_folder").and_then(|x| x.as_str()).map(String::from))
         .filter(|s| !s.is_empty())
         .or_else(|| {
@@ -1192,170 +1713,216 @@ pub struct Bookmark {
     group: Option<String>,
 }
 
+static BOOKMARKS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn bookmark_default_title(kind: &str, path: Option<&str>, subpath: Option<&str>, query: Option<&str>) -> String {
+    match kind {
+        "file" => {
+            let base = path
+                .and_then(|p| Path::new(p).file_stem().or_else(|| Path::new(p).file_name()))
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.unwrap_or("").to_string());
+            match subpath {
+                Some(s) if !s.is_empty() => format!("{base}{s}"),
+                _ => base,
+            }
+        }
+        "folder" => path
+            .and_then(|p| Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| path.unwrap_or("Folder").to_string()),
+        "search" => query.filter(|q| !q.is_empty()).unwrap_or("Search").to_string(),
+        "graph" => "Graph".to_string(),
+        _ => path
+            .or(query)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(kind)
+            .to_string(),
+    }
+}
+
 fn collect_bookmarks(items: &[serde_json::Value], group: Option<String>, out: &mut Vec<Bookmark>) {
     for item in items {
-        let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let title_opt = item.get("title").and_then(|v| v.as_str()).map(String::from);
+        let Some(kind) = item.get("type").and_then(|v| v.as_str()) else {
+            continue;
+        };
         if kind == "group" {
+            let gtitle = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            let next_group = match (&group, gtitle) {
+                (Some(parent), Some(child)) => Some(format!("{parent} / {child}")),
+                (None, Some(child)) => Some(child.to_string()),
+                _ => group.clone(),
+            };
             if let Some(children) = item.get("items").and_then(|v| v.as_array()) {
-                collect_bookmarks(children, title_opt.or(group.clone()), out);
+                collect_bookmarks(children, next_group, out);
             }
             continue;
         }
-        let path = item.get("path").and_then(|v| v.as_str()).map(String::from);
-        let subpath = item.get("subpath").and_then(|v| v.as_str()).map(String::from);
-        let query = item.get("query").and_then(|v| v.as_str()).map(String::from);
-        // Display title: explicit title, else derive from the path (+subpath) or query.
-        let title = title_opt.unwrap_or_else(|| {
-            if let Some(p) = &path {
-                let base = std::path::Path::new(p)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| p.clone());
-                match &subpath {
-                    Some(s) => format!("{base} {s}"),
-                    None => base,
-                }
-            } else if let Some(q) = &query {
-                format!("Search: {q}")
-            } else {
-                kind.clone()
-            }
+
+        let path = item.get("path").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let subpath = item.get("subpath").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let query = item.get("query").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                bookmark_default_title(kind, path.as_deref(), subpath.as_deref(), query.as_deref())
+            });
+
+        out.push(Bookmark {
+            kind: kind.to_string(),
+            title,
+            path,
+            subpath,
+            query,
+            group: group.clone(),
         });
-        out.push(Bookmark { kind, title, path, subpath, query, group: group.clone() });
     }
 }
 
-/// Read `.obsidian/bookmarks.json` (Obsidian's Bookmarks core plugin),
-/// flattened. Missing/unparseable file = no bookmarks (never an error).
 pub fn read_obsidian_bookmarks(root: &Path) -> Result<Vec<Bookmark>, String> {
-    let raw = match fs::read_to_string(root.join(".obsidian/bookmarks.json")) {
-        Ok(r) => r,
-        Err(_) => return Ok(Vec::new()),
-    };
-    let v: serde_json::Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(_) => return Ok(Vec::new()),
+    let obs = root.join(".obsidian");
+    let bm = obs.join("bookmarks.json");
+    if fs::symlink_metadata(&bm).is_err() {
+        return Ok(Vec::new());
+    }
+    let resolved = ensure_in_vault(root, &bm.to_string_lossy())?;
+    let raw = fs::read_to_string(&resolved).map_err(|e| format!("read bookmarks: {e}"))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid bookmarks.json: {e}"))?;
+    let Some(obj) = val.as_object() else {
+        return Err("invalid bookmarks.json: expected JSON object".into());
     };
     let mut out = Vec::new();
-    if let Some(items) = v.get("items").and_then(|x| x.as_array()) {
-        collect_bookmarks(items, None, &mut out);
+    match obj.get("items") {
+        None => Ok(out),
+        Some(serde_json::Value::Array(items)) => {
+            collect_bookmarks(items, None, &mut out);
+            Ok(out)
+        }
+        Some(_) => Err("invalid bookmarks.json: items must be an array".into()),
     }
-    Ok(out)
 }
 
-/// Toggle a FILE bookmark for `path` in `.obsidian/bookmarks.json`, returning
-/// the new state (true = now bookmarked). This is the ONE place Basalt writes
-/// into `.obsidian/` — done data-safely: the file is parsed as an opaque
-/// serde_json::Value so every group, nested item, and unknown field is
-/// preserved; only a top-level `{type:"file", path}` entry is added or removed,
-/// and the write is atomic (temp + fsync + rename) so a torn write can't corrupt
-/// the bookmarks Obsidian shares.
-pub fn toggle_file_bookmark(root: &Path, path: String) -> Result<bool, String> {
-    let resolved = ensure_in_vault(&root, &path)?;
-    let rel = rel_under(&root, &resolved)
-        .ok_or("path escapes vault")?
-        .replace('\\', "/");
-    let title = Path::new(&rel)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(rel.as_str())
-        .to_string();
-
-    let bpath = root.join(".obsidian/bookmarks.json");
-    // An ABSENT or empty file starts fresh; a file that exists but doesn't parse
-    // to a JSON object is REFUSED (never silently clobber the user's data).
-    let existing: serde_json::Value = match fs::read_to_string(&bpath) {
-        Err(_) => serde_json::json!({ "items": [] }),
-        Ok(s) if s.trim().is_empty() => serde_json::json!({ "items": [] }),
-        Ok(s) => {
-            let parsed: serde_json::Value = serde_json::from_str(&s)
-                .map_err(|e| format!("bookmarks.json is malformed ({e}); refusing to overwrite it"))?;
-            if !parsed.is_object() {
-                return Err("bookmarks.json isn't a JSON object; refusing to overwrite it".into());
-            }
-            parsed
+fn bookmark_rel_path(root: &Path, path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    let candidate = if p.is_absolute() {
+        path.to_string()
+    } else {
+        if p.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err("path escapes vault".into());
         }
+        root.join(p).to_string_lossy().into_owned()
+    };
+    let resolved = ensure_in_vault(root, &candidate)?;
+    let rel = rel_under(root, &resolved).ok_or_else(|| "path escapes vault".to_string())?;
+    let norm = rel.replace('\\', "/").trim_start_matches('/').to_string();
+    if norm.is_empty() {
+        return Err("invalid bookmark path".into());
+    }
+    Ok(norm)
+}
+
+pub fn toggle_file_bookmark(root: &Path, path: String) -> Result<bool, String> {
+    let rel = bookmark_rel_path(root, &path)?;
+    let _guard = BOOKMARKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let obs = root.join(".obsidian");
+    ensure_in_vault(root, &obs.to_string_lossy())?;
+    if !obs.exists() {
+        fs::create_dir_all(&obs).map_err(|e| format!("mkdir .obsidian: {e}"))?;
+    }
+    let bm = ensure_in_vault(root, &obs.join("bookmarks.json").to_string_lossy())?;
+
+    let mut doc = if bm.exists() {
+        let raw = fs::read_to_string(&bm).map_err(|e| format!("read bookmarks: {e}"))?;
+        serde_json::from_str::<serde_json::Value>(&raw)
+            .map_err(|e| format!("invalid bookmarks.json: {e}"))?
+    } else {
+        serde_json::json!({ "items": [] })
     };
 
-    let (v, now_bookmarked) = toggle_bookmark_in_value(existing, &rel, &title)?;
-
-    fs::create_dir_all(root.join(".obsidian")).map_err(|e| format!("create .obsidian: {e}"))?;
-    let mut out = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    out.push('\n');
-    atomic_write(&bpath, out.as_bytes())?;
-    Ok(now_bookmarked)
+    let added = toggle_bookmark_in_value(&mut doc, &rel)?;
+    let mut encoded =
+        serde_json::to_string_pretty(&doc).map_err(|e| format!("serialize bookmarks: {e}"))?;
+    encoded.push('\n');
+    atomic_write(&bm, encoded.as_bytes())?;
+    Ok(added)
 }
 
-/// A WHOLE-FILE bookmark for `rel` — `{type:"file", path:rel}` with NO subpath.
-/// Heading/block bookmarks are `{type:"file", path, subpath:"#…"}` and must be
-/// left alone (toggling the file must not delete the user's heading bookmark).
 fn is_whole_file_bookmark(it: &serde_json::Value, rel: &str) -> bool {
-    it.get("type").and_then(serde_json::Value::as_str) == Some("file")
-        && it.get("path").and_then(serde_json::Value::as_str) == Some(rel)
-        && it
-            .get("subpath")
-            .and_then(serde_json::Value::as_str)
-            .is_none_or(str::is_empty)
+    let kind_ok = it.get("type").and_then(|v| v.as_str()) == Some("file");
+    let path_ok = it.get("path").and_then(|v| v.as_str()) == Some(rel);
+    let no_subpath = match it.get("subpath") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::String(s)) => s.is_empty(),
+        Some(_) => false,
+    };
+    kind_ok && path_ok && no_subpath
 }
 
-/// Remove the first whole-file bookmark for `rel` from an items array, recursing
-/// into groups. Returns whether one was removed.
 fn remove_file_bookmark(items: &mut Vec<serde_json::Value>, rel: &str) -> bool {
-    if let Some(i) = items.iter().position(|it| is_whole_file_bookmark(it, rel)) {
-        items.remove(i);
-        return true;
-    }
-    for it in items.iter_mut() {
-        if it.get("type").and_then(serde_json::Value::as_str) == Some("group") {
-            if let Some(sub) = it.get_mut("items").and_then(serde_json::Value::as_array_mut) {
-                if remove_file_bookmark(sub, rel) {
-                    return true;
+    let mut removed = false;
+    let mut i = 0;
+    while i < items.len() {
+        if is_whole_file_bookmark(&items[i], rel) {
+            items.remove(i);
+            removed = true;
+            continue;
+        }
+        if items[i].get("type").and_then(|v| v.as_str()) == Some("group") {
+            if let Some(children) = items[i].get_mut("items").and_then(|v| v.as_array_mut()) {
+                if remove_file_bookmark(children, rel) {
+                    removed = true;
                 }
             }
         }
+        i += 1;
     }
-    false
+    removed
 }
 
-/// Pure toggle: remove the whole-file bookmark for `rel` from ANYWHERE in the
-/// tree (top level or nested in a group) if present, else add one at the top
-/// level. Groups, nested items, heading/block bookmarks, and unknown fields are
-/// all preserved. Returns the updated Value and whether the file is now
-/// bookmarked.
-fn toggle_bookmark_in_value(
-    mut v: serde_json::Value,
-    rel: &str,
-    title: &str,
-) -> Result<(serde_json::Value, bool), String> {
-    let obj = v.as_object_mut().ok_or("bookmarks: not an object")?;
-    let items = obj.entry("items").or_insert_with(|| serde_json::json!([]));
-    if !items.is_array() {
-        *items = serde_json::json!([]);
+fn toggle_bookmark_in_value(doc: &mut serde_json::Value, rel: &str) -> Result<bool, String> {
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| "invalid bookmarks.json: expected JSON object".to_string())?;
+    if !obj.contains_key("items") {
+        obj.insert("items".to_string(), serde_json::Value::Array(Vec::new()));
     }
-    let arr = items.as_array_mut().ok_or("bookmarks: items not an array")?;
-    let now_bookmarked = if remove_file_bookmark(arr, rel) {
-        false
-    } else {
-        arr.push(serde_json::json!({ "type": "file", "path": rel, "title": title }));
-        true
-    };
-    Ok((v, now_bookmarked))
+    let items = obj
+        .get_mut("items")
+        .and_then(|v| v.as_array_mut())
+        .ok_or_else(|| "invalid bookmarks.json: items must be an array".to_string())?;
+
+    if remove_file_bookmark(items, rel) {
+        return Ok(false);
+    }
+
+    let ctime = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    items.push(serde_json::json!({
+        "type": "file",
+        "ctime": ctime,
+        "path": rel,
+    }));
+    Ok(true)
 }
 
 /// Classify a filesystem watch event into changed Markdown notes plus whether a
-/// full rescan is needed — the pure core of the vault watcher. `metadata_only`
-/// events (mtime/xattr/ownership; iCloud emits them constantly) change nothing.
-/// Otherwise each path is made vault-relative (ignored components skipped), `.md`
-/// files become ChangedNotes, and directory-level (no-extension) or attachment
-/// paths trigger a rescan.
+/// full rescan is needed: the pure core of the vault watcher. Each path is made
+/// vault-relative (ignored components skipped), `.md` files become ChangedNotes,
+/// and directory-level (no-extension) or attachment paths trigger a rescan.
+/// `metadata_only` events (times, xattrs, ownership; iCloud sends them
+/// constantly) can't change text: a note's comes through as stats only, so its
+/// dates update without a read, and nothing is rescanned for them.
 pub fn classify_change(root: &Path, metadata_only: bool, paths: &[PathBuf]) -> (Vec<ChangedNote>, bool) {
-    // Pure metadata events (mtime/xattr/ownership) can't change content, and
-    // iCloud emits them constantly — skip them entirely or every cloud touch
-    // costs a read+compare (and a root-metadata touch a full vault rescan).
-    if metadata_only {
-        return (vec![], false);
-    }
     let mut changed: Vec<ChangedNote> = Vec::new();
     let mut rescan = false;
     for p in paths {
@@ -1366,13 +1933,18 @@ pub fn classify_change(root: &Path, metadata_only: bool, paths: &[PathBuf]) -> (
             continue;
         }
         if p.extension().and_then(|s| s.to_str()) == Some("md") {
+            let (mtime, ctime, size) = file_stats(fs::metadata(p).ok().as_ref());
             changed.push(ChangedNote {
                 path: p.to_string_lossy().to_string(),
                 rel,
+                mtime,
+                ctime,
+                size,
+                stats_only: metadata_only,
             });
-        } else if p.extension().is_none() || is_attachment_ext(p) {
-            // No extension: almost certainly a directory event (folder
-            // create/rename/delete). An attachment (.canvas/image/pdf…)
+        } else if !metadata_only && (p.extension().is_none() || is_attachment_ext(p) || p.is_dir()) {
+            // No extension, or an existing directory (a folder name can contain
+            // a dot): a directory event (folder create/rename/delete). An attachment (.canvas/image/pdf…)
             // created/edited/deleted/renamed: the file tree, the attachment
             // list, and any open .canvas viewer pane must refresh. A full
             // rescan keeps the index honest and prunes panes for a file
@@ -1429,11 +2001,13 @@ fn base64_encode(data: &[u8]) -> String {
 }
 
 /// Recursively find the first file named `name` (case-insensitive) under `dir`.
-fn find_file(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+/// Every file under `dir` whose vault-relative path (lowercased, `/`-joined)
+/// ends with `suffix` at a path boundary, as (rel, path) pairs.
+fn files_ending_with(root: &Path, dir: &Path, suffix: &str, depth: usize, out: &mut Vec<(String, PathBuf)>) {
     if depth > 16 {
-        return None;
+        return;
     }
-    let entries = fs::read_dir(dir).ok()?;
+    let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_symlink() {
@@ -1442,53 +2016,85 @@ fn find_file(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
         let path = entry.path();
         if ft.is_dir() {
             if !is_ignored_dir(&entry.file_name().to_string_lossy()) {
-                if let Some(found) = find_file(&path, name, depth + 1) {
-                    return Some(found);
-                }
+                files_ending_with(root, &path, suffix, depth + 1, out);
             }
-        } else if entry.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
-            return Some(path);
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(root) else { continue };
+        let rel = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+        if rel == suffix || rel.ends_with(&format!("/{suffix}")) {
+            out.push((rel, path));
         }
     }
-    None
 }
 
-/// Resolve an image reference (relative to the note's folder, then the vault
-/// root, then a bare-name search) and return it as a base64 `data:` URL.
+/// Resolve an image reference the way Obsidian resolves a link path: `./` and
+/// `../` from the note's folder, then the note's folder, then the vault root
+/// (a leading `/` means only that), then any file whose path ends with the
+/// target, preferring the note's own folder and then the shortest path. Returns
+/// it as a base64 `data:` URL.
 pub fn read_image(root: &Path, target: String, source_rel: String) -> Result<String, String> {
-    let t = target.trim();
+    let t = target.trim().replace('\\', "/");
     if t.is_empty() {
         return Err("empty image target".into());
     }
-    let tp = Path::new(t);
-    if tp.is_absolute()
-        || tp
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-    {
+    if Path::new(&t).components().any(|c| matches!(c, Component::Prefix(_))) {
         return Err("invalid image target".into());
     }
-
+    let folder = Path::new(&source_rel).parent().map(Path::to_path_buf).unwrap_or_default();
     let mut found: Option<PathBuf> = None;
-    if let Some(folder) = Path::new(&source_rel).parent() {
-        let c = root.join(folder).join(t);
+    if let Some(abs) = t.strip_prefix('/') {
+        let c = root.join(abs);
         if c.is_file() {
             found = Some(c);
         }
-    }
-    if found.is_none() {
-        let c = root.join(t);
+    } else if t.starts_with("./") || t.starts_with("../") {
+        // Walk the components from the note's folder; climbing above the vault fails.
+        let mut at: Vec<String> = folder.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        let mut ok = true;
+        for c in Path::new(&t).components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => ok &= at.pop().is_some(),
+                Component::Normal(n) => at.push(n.to_string_lossy().into_owned()),
+                _ => ok = false,
+            }
+        }
+        if ok {
+            let c = root.join(at.join("/"));
+            if c.is_file() {
+                found = Some(c);
+            }
+        }
+    } else {
+        if Path::new(&t).components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err("invalid image target".into());
+        }
+        let c = root.join(&folder).join(&t);
         if c.is_file() {
             found = Some(c);
         }
-    }
-    if found.is_none() && !t.contains('/') && !t.contains('\\') {
-        found = find_file(&root, t, 0);
+        if found.is_none() {
+            let c = root.join(&t);
+            if c.is_file() {
+                found = Some(c);
+            }
+        }
+        if found.is_none() {
+            let mut hits = Vec::new();
+            files_ending_with(root, root, &t.to_lowercase(), 0, &mut hits);
+            let near = folder.to_string_lossy().replace('\\', "/").to_lowercase();
+            let in_folder = |rel: &str| near.is_empty() || rel.starts_with(&format!("{near}/"));
+            hits.sort_by(|a, b| {
+                (!in_folder(&a.0), a.0.len(), &a.0).cmp(&(!in_folder(&b.0), b.0.len(), &b.0))
+            });
+            found = hits.into_iter().next().map(|(_, p)| p);
+        }
     }
 
     let path = found.ok_or_else(|| format!("image not found: {t}"))?;
     let canon = fs::canonicalize(&path).map_err(|e| e.to_string())?;
-    if !canon.starts_with(&root) {
+    if !canon.starts_with(root) {
         return Err("path escapes vault".into());
     }
     let meta = fs::metadata(&canon).map_err(|e| e.to_string())?;
@@ -1517,7 +2123,7 @@ pub struct PluginInfo {
 }
 
 /// A plugin id must be a single safe path segment (no traversal, no separators).
-fn valid_plugin_id(id: &str) -> bool {
+pub fn valid_plugin_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
         && id != "."
@@ -1528,20 +2134,211 @@ fn valid_plugin_id(id: &str) -> bool {
         && !id.starts_with('.')
 }
 
-/// A CSS snippet from `.basalt/snippets/*.css` (name = the file stem).
+/// True when `hash` is a 64-character lowercase SHA-256 hex digest.
+pub fn valid_sha256_hex(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Compute lowercase 64-character SHA-256 hex digest of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+        .unwrap_or(false)
+}
+
+/// An approved plugin `(id, sha256)` pair registered by the frontend host.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ApprovedPlugin {
+    pub id: String,
+    pub hash: String,
+}
+
+/// Session-scoped registry of enabled plugins and the SHA-256 hash approved
+/// for each plugin id.
+#[derive(Default, Clone, Debug)]
+pub struct ApprovedPlugins {
+    by_id: std::collections::HashMap<String, String>,
+}
+
+impl ApprovedPlugins {
+    /// Record `hash` as the approved SHA-256 digest for plugin `id`.
+    pub fn approve(&mut self, id: String, hash: String) -> Result<(), String> {
+        if !valid_plugin_id(&id) {
+            return Err("invalid plugin id".into());
+        }
+        if !valid_sha256_hex(&hash) {
+            return Err("invalid plugin hash".into());
+        }
+        self.by_id.insert(id, hash);
+        Ok(())
+    }
+
+    /// Remove any active approval for plugin `id`.
+    pub fn revoke(&mut self, id: &str) {
+        self.by_id.remove(id);
+    }
+
+    /// Atomically replace the approved set after validating every entry.
+    pub fn replace(&mut self, entries: Vec<(String, String)>) -> Result<(), String> {
+        let mut next = std::collections::HashMap::with_capacity(entries.len());
+        for (id, hash) in entries {
+            if !valid_plugin_id(&id) {
+                return Err("invalid plugin id".into());
+            }
+            if !valid_sha256_hex(&hash) {
+                return Err("invalid plugin hash".into());
+            }
+            next.insert(id, hash);
+        }
+        self.by_id = next;
+        Ok(())
+    }
+
+    /// Clear every approved plugin (e.g. when switching vaults).
+    pub fn clear(&mut self) {
+        self.by_id.clear();
+    }
+
+    /// True if `id` is currently approved for `hash`.
+    pub fn is_approved(&self, id: &str, hash: &str) -> bool {
+        self.by_id
+            .get(id)
+            .is_some_and(|expected| ct_eq_bytes(expected.as_bytes(), hash.as_bytes()))
+    }
+}
+
+/// Parse `/<id>/<sha256>.js` into `(id, sha256)` after strict validation.
+pub fn parse_plugin_path(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix('/')?;
+    let (id, file) = rest.split_once('/')?;
+    if file.contains('/') {
+        return None;
+    }
+    let hash = file.strip_suffix(".js")?;
+    if valid_plugin_id(id) && valid_sha256_hex(hash) {
+        Some((id, hash))
+    } else {
+        None
+    }
+}
+
+/// Wrap a CommonJS plugin's `main.js` source as an ES module with a default export.
+pub fn wrap_plugin_module(id: &str, code: &str) -> String {
+    let quoted_id = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "const module = {{ exports: {{}} }};\n\
+         const exports = module.exports;\n\
+         const require = (n) => globalThis.__basaltRequire({quoted_id}, n);\n\
+         {code}\n\
+         export default module.exports;\n"
+    )
+}
+
+/// Validate approval, vault containment, non-symlink paths, and SHA-256 hash,
+/// returning the wrapped ES module text for `.basalt/plugins/<id>/main.js`.
+pub fn serve_plugin_module(
+    root: &Path,
+    approved: &ApprovedPlugins,
+    id: &str,
+    expected_hash: &str,
+) -> Result<String, &'static str> {
+    if !valid_plugin_id(id) || !valid_sha256_hex(expected_hash) {
+        return Err("invalid plugin request");
+    }
+    if !approved.is_approved(id, expected_hash) {
+        return Err("plugin not approved");
+    }
+    let basalt_dir = root.join(".basalt");
+    let plugins_dir = basalt_dir.join("plugins");
+    let plugin_dir = plugins_dir.join(id);
+    if !is_real_dir(&basalt_dir) || !is_real_dir(&plugins_dir) || !is_real_dir(&plugin_dir) {
+        return Err("plugin directory not found");
+    }
+    let main_path = plugin_dir.join("main.js");
+    let Ok(meta) = fs::symlink_metadata(&main_path) else {
+        return Err("plugin main.js not found");
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_PLUGIN_BYTES {
+        return Err("plugin main.js invalid");
+    }
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return Err("invalid vault root");
+    };
+    let Ok(canon_plugins) = fs::canonicalize(&plugins_dir) else {
+        return Err("plugin directory not found");
+    };
+    let Ok(canon_main) = fs::canonicalize(&main_path) else {
+        return Err("plugin main.js not found");
+    };
+    if !canon_plugins.starts_with(&canon_root)
+        || !canon_main.starts_with(&canon_plugins)
+        || canon_main != canon_plugins.join(id).join("main.js")
+    {
+        return Err("plugin path escapes vault");
+    }
+    let Ok(bytes) = fs::read(&canon_main) else {
+        return Err("plugin main.js unreadable");
+    };
+    if bytes.len() as u64 > MAX_PLUGIN_BYTES {
+        return Err("plugin main.js too large");
+    }
+    let Ok(code) = String::from_utf8(bytes) else {
+        return Err("plugin main.js not UTF-8");
+    };
+    if !ct_eq_bytes(sha256_hex(code.as_bytes()).as_bytes(), expected_hash.as_bytes()) {
+        return Err("plugin hash mismatch");
+    }
+    Ok(wrap_plugin_module(id, &code))
+}
+
+/// A CSS snippet from `.basalt/snippets/*.css` or `.obsidian/snippets/*.css`
+/// (name = the file stem). Obsidian's own snippets carry whether Obsidian has
+/// them switched on, so a vault opened here looks the way it does there.
 #[derive(Serialize)]
 pub struct CssSnippet {
     name: String,
     css: String,
+    #[serde(rename = "fromObsidian")]
+    from_obsidian: bool,
+    #[serde(rename = "enabledInObsidian")]
+    enabled_in_obsidian: bool,
 }
 
 /// List the vault's CSS snippets (each capped at 1MB; non-.css files skipped).
 pub fn list_css_snippets(root: &Path) -> Result<Vec<CssSnippet>, String> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let enabled_in_obsidian: std::collections::HashSet<String> = fs::read_to_string(root.join(".obsidian").join("appearance.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("enabledCssSnippets").and_then(|a| a.as_array()).cloned())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default();
     // Basalt's own snippets, plus an existing Obsidian vault's snippets so they
     // appear (and are toggleable) here too. On a name clash, .basalt wins.
-    for dir in [root.join(".basalt").join("snippets"), root.join(".obsidian").join("snippets")] {
+    for (from_obsidian, dir) in [(false, root.join(".basalt").join("snippets")), (true, root.join(".obsidian").join("snippets"))] {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue; // folder may not exist
         };
@@ -1560,7 +2357,8 @@ pub fn list_css_snippets(root: &Path) -> Result<Vec<CssSnippet>, String> {
             let Ok(css) = fs::read_to_string(&path) else {
                 continue;
             };
-            out.push(CssSnippet { name, css });
+            let enabled = from_obsidian && enabled_in_obsidian.contains(&name);
+            out.push(CssSnippet { name, css, from_obsidian, enabled_in_obsidian: enabled });
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1570,8 +2368,12 @@ pub fn list_css_snippets(root: &Path) -> Result<Vec<CssSnippet>, String> {
 /// List installed Basalt plugins (each folder under `.basalt/plugins/` with a
 /// manifest.json + main.js). Missing/malformed plugins are skipped, not fatal.
 pub fn list_plugins(root: &Path) -> Result<Vec<PluginInfo>, String> {
-    let dir = root.join(".basalt").join("plugins");
+    let basalt_dir = root.join(".basalt");
+    let dir = basalt_dir.join("plugins");
     let mut out = Vec::new();
+    if !is_real_dir(&basalt_dir) || !is_real_dir(&dir) {
+        return Ok(out); // no plugins folder yet, or symlinked
+    }
     let Ok(entries) = fs::read_dir(&dir) else {
         return Ok(out); // no plugins folder yet
     };
@@ -1590,9 +2392,12 @@ pub fn list_plugins(root: &Path) -> Result<Vec<PluginInfo>, String> {
         let Ok(m) = serde_json::from_str::<serde_json::Value>(&manifest_raw) else {
             continue;
         };
-        // Skip an implausibly large main.js rather than reading it into memory.
+        // Skip symlinked or implausibly large main.js rather than reading it into memory.
         let main = pdir.join("main.js");
-        if fs::metadata(&main).map(|md| md.len() > MAX_PLUGIN_BYTES).unwrap_or(true) {
+        if fs::symlink_metadata(&main)
+            .map(|md| md.file_type().is_symlink() || !md.file_type().is_file() || md.len() > MAX_PLUGIN_BYTES)
+            .unwrap_or(true)
+        {
             continue;
         }
         let Ok(code) = fs::read_to_string(&main) else {
@@ -1633,7 +2438,7 @@ pub fn write_plugin_data(root: &Path, id: String, data: String) -> Result<(), St
     // Defense in depth beyond valid_plugin_id: confirm the resolved folder is
     // really inside the vault (a symlinked plugin dir can't escape it).
     let canon = fs::canonicalize(&pdir).map_err(|e| e.to_string())?;
-    if !canon.starts_with(&root) {
+    if !canon.starts_with(root) {
         return Err("plugin path escapes vault".into());
     }
     atomic_write(&canon.join("data.json"), data.as_bytes())
@@ -1645,73 +2450,108 @@ mod tests {
 
     #[test]
     fn bookmark_toggle_preserves_groups_and_unknown_fields() {
-        // A realistic bookmarks.json: a group with a nested file, plus a
-        // top-level unknown field the toggle must not drop.
-        let src = serde_json::json!({
-            "items": [
-                { "type": "group", "title": "Work", "items": [
-                    { "type": "file", "path": "Work/Todo.md", "title": "Todo" }
-                ]},
-                { "type": "search", "query": "tag:#idea" }
-            ],
-            "someUnknownSetting": true
-        });
-        // Add a new file bookmark.
-        let (v, on) = toggle_bookmark_in_value(src.clone(), "Notes/A.md", "A").unwrap();
-        assert!(on);
-        let items = v["items"].as_array().unwrap();
-        assert_eq!(items.len(), 3); // group + search preserved, one appended
-        assert_eq!(v["someUnknownSetting"], serde_json::json!(true)); // unknown field kept
-        // The group's nested file is untouched.
-        assert_eq!(items[0]["items"][0]["path"], "Work/Todo.md");
-        assert_eq!(items[2]["path"], "Notes/A.md");
-        // Toggling the same path again removes exactly that top-level entry.
-        let (v2, off) = toggle_bookmark_in_value(v, "Notes/A.md", "A").unwrap();
-        assert!(!off);
-        assert_eq!(v2["items"].as_array().unwrap().len(), 2);
-        assert_eq!(v2["someUnknownSetting"], serde_json::json!(true));
+        let dir = scratch_vault("bm-preserve");
+        fs::create_dir_all(dir.join(".obsidian")).unwrap();
+        fs::write(dir.join("Two.md"), "x").unwrap();
+        let seed = r#"{
+  "extraTop": 42,
+  "items": [
+    {
+      "type": "group",
+      "title": "G",
+      "extraGroup": "keep",
+      "items": [
+        {
+          "type": "file",
+          "ctime": 1000,
+          "path": "One.md",
+          "custom": true
+        }
+      ]
+    }
+  ]
+}
+"#;
+        fs::write(dir.join(".obsidian/bookmarks.json"), seed).unwrap();
+        assert!(toggle_file_bookmark(&dir, "Two.md".into()).unwrap());
+        let after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join(".obsidian/bookmarks.json")).unwrap()).unwrap();
+        assert_eq!(after["extraTop"], 42);
+        assert_eq!(after["items"][0]["extraGroup"], "keep");
+        assert_eq!(after["items"][0]["items"][0]["custom"], true);
+        assert_eq!(after["items"][1]["path"], "Two.md");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bookmark_toggle_writes_obsidians_format() {
+        let dir = scratch_vault("bm-format");
+        fs::write(dir.join("Alpha.md"), "x").unwrap();
+        assert!(toggle_file_bookmark(&dir, "Alpha.md".into()).unwrap());
+        let raw = fs::read_to_string(dir.join(".obsidian/bookmarks.json")).unwrap();
+        assert!(raw.ends_with("\n"));
+        let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let item = &val["items"][0];
+        assert_eq!(item["type"], "file");
+        assert_eq!(item["path"], "Alpha.md");
+        assert!(item["ctime"].as_u64().is_some());
+        assert!(!toggle_file_bookmark(&dir, "Alpha.md".into()).unwrap());
+        assert!(read_obsidian_bookmarks(&dir).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bookmark_toggle_seeds_missing_items() {
-        let (v, on) = toggle_bookmark_in_value(serde_json::json!({}), "A.md", "A").unwrap();
-        assert!(on);
-        assert_eq!(v["items"][0]["path"], "A.md");
+        let dir = scratch_vault("bm-seed");
+        fs::create_dir_all(dir.join(".obsidian")).unwrap();
+        fs::write(dir.join("Note.md"), "x").unwrap();
+        fs::write(dir.join(".obsidian/bookmarks.json"), r#"{"version": 1}"#).unwrap();
+        assert!(toggle_file_bookmark(&dir, "Note.md".into()).unwrap());
+        let val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join(".obsidian/bookmarks.json")).unwrap()).unwrap();
+        assert_eq!(val["version"], 1);
+        assert_eq!(val["items"][0]["path"], "Note.md");
+        assert!(read_obsidian_bookmarks(&dir).is_ok());
+        // Malformed bookmarks.json returns an error rather than overwriting data.
+        fs::write(dir.join(".obsidian/bookmarks.json"), "{broken").unwrap();
+        assert!(read_obsidian_bookmarks(&dir).is_err());
+        assert!(toggle_file_bookmark(&dir, "Note.md".into()).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bookmark_toggle_removes_a_group_nested_file_no_duplicate() {
-        // A file bookmarked INSIDE a group: toggling must remove it from the
-        // group (not append a duplicate at top level).
-        let src = serde_json::json!({
-            "items": [{ "type": "group", "title": "Dash", "items": [
-                { "type": "file", "path": "Dashboard.md", "title": "Home" }
-            ]}]
-        });
-        let (v, on) = toggle_bookmark_in_value(src, "Dashboard.md", "Dashboard").unwrap();
-        assert!(!on); // now un-bookmarked
-        assert_eq!(v["items"][0]["items"].as_array().unwrap().len(), 0); // removed from the group
-        // No stray top-level duplicate was created.
-        assert!(v["items"].as_array().unwrap().iter().all(|it| it["type"] != "file"));
+        let dir = scratch_vault("bm-nested");
+        fs::create_dir_all(dir.join(".obsidian")).unwrap();
+        fs::write(dir.join("InGroup.md"), "x").unwrap();
+        fs::write(
+            dir.join(".obsidian/bookmarks.json"),
+            r#"{"items":[{"type":"group","title":"G","items":[{"type":"file","path":"InGroup.md"}]}]}"#,
+        )
+        .unwrap();
+        assert!(!toggle_file_bookmark(&dir, "InGroup.md".into()).unwrap());
+        assert!(read_obsidian_bookmarks(&dir).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bookmark_toggle_leaves_heading_and_block_bookmarks_alone() {
-        // Obsidian stores heading/block bookmarks as type:"file" + subpath.
-        // Toggling the WHOLE file must not delete them.
-        let src = serde_json::json!({
-            "items": [
-                { "type": "file", "path": "Note.md", "subpath": "#Intro", "title": "Intro" },
-                { "type": "file", "path": "Note.md", "subpath": "#^abc123" }
-            ]
-        });
-        // No whole-file bookmark exists → toggle ADDS one, leaving both subpath entries.
-        let (v, on) = toggle_bookmark_in_value(src, "Note.md", "Note").unwrap();
-        assert!(on);
-        let items = v["items"].as_array().unwrap();
-        assert_eq!(items.len(), 3); // both heading/block kept + one whole-file added
-        assert!(items.iter().any(|it| it["subpath"] == "#Intro"));
-        assert!(items.iter().any(|it| it["subpath"] == "#^abc123"));
+        let dir = scratch_vault("bm-subpath");
+        fs::create_dir_all(dir.join(".obsidian")).unwrap();
+        fs::write(dir.join("Doc.md"), "# H\n\npara ^blk\n").unwrap();
+        fs::write(
+            dir.join(".obsidian/bookmarks.json"),
+            r##"{"items":[{"type":"file","path":"Doc.md","subpath":"#H"},{"type":"file","path":"Doc.md","subpath":"#^blk"}]}"##,
+        )
+        .unwrap();
+        assert!(toggle_file_bookmark(&dir, "Doc.md".into()).unwrap());
+        assert_eq!(read_obsidian_bookmarks(&dir).unwrap().len(), 3);
+        assert!(!toggle_file_bookmark(&dir, "Doc.md".into()).unwrap());
+        let remaining = read_obsidian_bookmarks(&dir).unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].subpath.as_deref(), Some("#H"));
+        assert_eq!(remaining[1].subpath.as_deref(), Some("#^blk"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1762,36 +2602,29 @@ mod tests {
 
     #[test]
     fn collect_bookmarks_flattens_groups_and_derives_titles() {
-        let json = serde_json::json!({
-            "items": [
-                { "type": "file", "path": "Note.md" },
-                { "type": "heading", "path": "Doc.md", "subpath": "#Intro", "title": "Custom" },
-                { "type": "search", "query": "todo" },
-                { "type": "group", "title": "Refs", "items": [
-                    { "type": "block", "path": "Other.md", "subpath": "#^abc" },
-                    { "type": "graph" }
+        let items: Vec<serde_json::Value> = serde_json::from_str(
+            r##"[
+                {"type": "file", "path": "Folder/Note.md"},
+                {"type": "group", "title": "Work", "items": [
+                    {"type": "file", "path": "A.md", "subpath": "#Sec", "title": "Custom"},
+                    {"type": "folder", "path": "Projects"},
+                    {"type": "search", "query": "tag:#todo"},
+                    {"type": "graph"}
                 ]}
-            ]
-        });
+            ]"##,
+        )
+        .unwrap();
         let mut out = Vec::new();
-        collect_bookmarks(json["items"].as_array().unwrap(), None, &mut out);
-        // group is flattened away; its two leaf children remain (graph included,
-        // disabled in the UI).
+        collect_bookmarks(&items, None, &mut out);
         assert_eq!(out.len(), 5);
-        // file: title derived from basename, no group
         assert_eq!(out[0].title, "Note");
         assert_eq!(out[0].group, None);
-        // explicit title wins
         assert_eq!(out[1].title, "Custom");
-        // search: derived title + query preserved
-        assert_eq!(out[2].title, "Search: todo");
-        assert_eq!(out[2].query.as_deref(), Some("todo"));
-        // nested block carries the group; title is basename + subpath
-        assert_eq!(out[3].title, "Other #^abc");
-        assert_eq!(out[3].group.as_deref(), Some("Refs"));
-        // a typeless/path-less graph bookmark falls back to its kind for a title
-        assert_eq!(out[4].kind, "graph");
-        assert_eq!(out[4].group.as_deref(), Some("Refs"));
+        assert_eq!(out[1].subpath.as_deref(), Some("#Sec"));
+        assert_eq!(out[1].group.as_deref(), Some("Work"));
+        assert_eq!(out[2].title, "Projects");
+        assert_eq!(out[3].title, "tag:#todo");
+        assert_eq!(out[4].title, "Graph");
     }
 
     #[test]
@@ -1804,6 +2637,571 @@ mod tests {
         atomic_write(&f, b"replaced").expect("overwrite failed");
         assert_eq!(fs::read_to_string(&f).unwrap(), "replaced");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn atomic_write_keeps_extended_attributes() {
+        use std::process::Command;
+        let root = scratch_vault("xattr");
+        let f = root.join("Tagged.md");
+        fs::write(&f, "one\n").unwrap();
+        let set = |k: &str, v: &str| assert!(Command::new("xattr").args(["-w", k, v]).arg(&f).status().unwrap().success());
+        let get = |k: &str| {
+            let out = Command::new("xattr").args(["-p", k]).arg(&f).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        set("com.apple.metadata:_kMDItemUserTags", "Red");
+        set("com.apple.LaunchServices.OpenWith", "Typora");
+        atomic_write(&f, b"two\n").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "two\n");
+        assert_eq!(get("com.apple.metadata:_kMDItemUserTags"), "Red");
+        assert_eq!(get("com.apple.LaunchServices.OpenWith"), "Typora");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_in_vault_gives_one_answer_outside_the_vault() {
+        let root = scratch_vault("oracle");
+        let outside = std::env::temp_dir();
+        for p in [
+            outside.join("basalt-no-such-dir-x9/note.md"),
+            outside.join("basalt-no-such-file-x9.md"),
+            root.join("../escape.md"),
+            PathBuf::from("/etc/hosts"),
+        ] {
+            assert_eq!(ensure_in_vault(&root, &p.to_string_lossy()).unwrap_err(), "path escapes vault", "{p:?}");
+        }
+        fs::create_dir_all(root.join("sub")).unwrap();
+        let inside = ensure_in_vault(&root, &root.join("sub/../a.md").to_string_lossy()).unwrap();
+        assert_eq!(inside, root.join("a.md"));
+        // A path through a symlinked parent of the vault still resolves inside it.
+        #[cfg(unix)]
+        {
+            let alias = std::env::temp_dir().join(format!("basalt-alias-{}", std::process::id()));
+            let _ = fs::remove_file(&alias);
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            assert_eq!(ensure_in_vault(&root, &alias.join("a.md").to_string_lossy()).unwrap(), root.join("a.md"));
+            let _ = fs::remove_file(&alias);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_keeps_owner() {
+        use std::os::unix::fs::MetadataExt;
+        let root = scratch_vault("owner");
+        let note = root.join("O.md");
+        fs::write(&note, "v1\n").unwrap();
+        // As root (the Docker server), the note belongs to someone else first.
+        let as_root = fs::metadata(&note).unwrap().uid() == 0;
+        if as_root {
+            std::os::unix::fs::chown(&note, Some(1000), Some(1000)).unwrap();
+        }
+        let before = fs::metadata(&note).unwrap();
+        write_note(&root, note.to_string_lossy().into(), "v2\n".into(), None).unwrap();
+        let after = fs::metadata(&note).unwrap();
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        if as_root {
+            assert_eq!(after.uid(), 1000);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn obsidian_config_reads_strict_line_breaks() {
+        let root = scratch_vault("cfg");
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        let strict = |root: &Path| serde_json::to_value(read_obsidian_config(root).unwrap()).unwrap()["strictLineBreaks"].clone();
+        assert_eq!(strict(&root), serde_json::Value::Null);
+        fs::write(root.join(".obsidian/app.json"), r#"{"strictLineBreaks": true, "promptDelete": false, "showLineNumber": true, "readableLineLength": false}"#).unwrap();
+        assert_eq!(strict(&root), serde_json::Value::Bool(true));
+        let cfg = serde_json::to_value(read_obsidian_config(&root).unwrap()).unwrap();
+        assert_eq!(cfg["promptDelete"], serde_json::Value::Bool(false));
+        assert_eq!(cfg["showLineNumber"], serde_json::Value::Bool(true));
+        assert_eq!(cfg["readableLineLength"], serde_json::Value::Bool(false));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn obsidian_config_opens_the_daily_note_only_with_daily_notes_on() {
+        let root = scratch_vault("cfg-open");
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        let open = |root: &Path| serde_json::to_value(read_obsidian_config(root).unwrap()).unwrap()["openBehavior"].clone();
+        fs::write(root.join(".obsidian/app.json"), r#"{"openBehavior": "daily"}"#).unwrap();
+        assert_eq!(open(&root), serde_json::Value::String("daily".into()));
+        fs::write(root.join(".obsidian/core-plugins.json"), r#"{"daily-notes": false}"#).unwrap();
+        assert_eq!(open(&root), serde_json::Value::Null);
+        fs::write(root.join(".obsidian/app.json"), r#"{"openBehavior": "file"}"#).unwrap();
+        assert_eq!(open(&root), serde_json::Value::String("file".into()));
+        fs::create_dir_all(root.join(".obsidian/plugins/templater-obsidian")).unwrap();
+        fs::write(root.join(".obsidian/plugins/templater-obsidian/data.json"), r#"{"trigger_on_file_creation": true, "templates_folder": "T"}"#).unwrap();
+        let cfg = serde_json::to_value(read_obsidian_config(&root).unwrap()).unwrap();
+        assert_eq!(cfg["templaterOnCreate"], serde_json::Value::Bool(true));
+        assert_eq!(cfg["templatesFolder"], serde_json::Value::String("T".into()));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn list_folders_includes_empty_ones_but_not_dot_folders() {
+        let root = scratch_vault("folders");
+        fs::create_dir_all(root.join("Empty")).unwrap();
+        fs::create_dir_all(root.join("A/B/C")).unwrap();
+        fs::create_dir_all(root.join(".obsidian/plugins")).unwrap();
+        fs::create_dir_all(root.join("A/.hidden")).unwrap();
+        fs::write(root.join("A/note.md"), "x").unwrap();
+        assert_eq!(list_folders(&root), vec!["A", "A/B", "A/B/C", "Empty"]);
+    }
+
+    #[test]
+    fn read_image_resolves_link_paths_as_obsidian_does() {
+        let root = scratch_vault("img");
+        let png = |rel: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"\x89PNG").unwrap();
+        };
+        png("A/Topic/assets/pic.png");
+        png("A/up.png");
+        png("Far/x/assets/two.png");
+        png("A/Topic/deeper/assets/two.png");
+        let ok = |t: &str, from: &str| read_image(&root, t.into(), from.into()).is_ok();
+        // A note moved out of Topic/ still finds `assets/pic.png` by the end of its path.
+        assert!(ok("assets/pic.png", "A/Moved.md"));
+        assert!(ok("assets/pic.png", "A/Topic/Note.md"));
+        assert!(ok("../up.png", "A/Topic/Note.md"));
+        assert!(ok("./assets/pic.png", "A/Topic/Note.md"));
+        assert!(ok("/A/up.png", "Elsewhere/N.md"));
+        assert!(!ok("/up.png", "A/N.md")); // a leading / means the vault root only
+        assert!(!ok("../../../etc/passwd", "A/N.md"));
+        assert!(!ok("../../up.png", "A/N.md")); // climbs above the vault
+        // The note's own folder wins over a shorter path elsewhere.
+        fs::write(root.join("Far/x/assets/two.png"), b"\x89PNGfar").unwrap();
+        let near = read_image(&root, "/A/Topic/deeper/assets/two.png".into(), "".into()).unwrap();
+        assert_eq!(read_image(&root, "assets/two.png".into(), "A/Topic/N.md".into()).unwrap(), near);
+        let far = read_image(&root, "/Far/x/assets/two.png".into(), "".into()).unwrap();
+        assert_eq!(read_image(&root, "assets/two.png".into(), "B/N.md".into()).unwrap(), far);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn create_note_writes_its_content_whole_and_never_over_a_file() {
+        let root = scratch_vault("create");
+        let made = create_note(&root, "Daily/Today".into(), "# Today\r\nfrom the template\r\n").unwrap();
+        assert_eq!(fs::read_to_string(&made).unwrap(), "# Today\nfrom the template\n");
+        fs::write(&made, "mine").unwrap();
+        assert_eq!(create_note(&root, "Daily/Today".into(), "again").unwrap_err(), "note already exists");
+        assert_eq!(fs::read_to_string(&made).unwrap(), "mine");
+        // No temp file is left behind either way.
+        let left: Vec<_> = fs::read_dir(root.join("Daily")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1);
+        // Nor over a file that turns up between the check and the write.
+        let path = root.join("Raced.md");
+        fs::write(&path, "theirs").unwrap();
+        assert_eq!(create_whole(&path, b"ours").unwrap_err(), "note already exists");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        // Made in place, a write that fails leaves nothing behind.
+        let half = root.join("Half.md");
+        let err = create_in_place(&half, |f| {
+            f.write_all(b"part")?;
+            Err(std::io::Error::other("disk full"))
+        });
+        assert!(err.unwrap_err().contains("disk full"));
+        assert!(!half.exists());
+        assert_eq!(create_in_place(&path, |_| Ok(())).unwrap_err(), "note already exists");
+        // Without hard links (FAT, some network drives) it's made in place, whole.
+        let fat = root.join("Fat.md");
+        let unsupported = |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+        create_whole_with(&fat, b"all of it", unsupported).unwrap();
+        assert_eq!(fs::read(&fat).unwrap(), b"all of it");
+        assert_eq!(create_whole_with(&fat, b"again", unsupported).unwrap_err(), "note already exists");
+        assert_eq!(fs::read(&fat).unwrap(), b"all of it");
+        let left = fs::read_dir(&root).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("basalt-tmp")).count();
+        assert_eq!(left, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn scratch_vault(tag: &str) -> PathBuf {
+        let n = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("basalt-core-{tag}-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn write_note_compare_and_swap() {
+        let root = scratch_vault("cas");
+        let note = root.join("N.md");
+        let p = || note.to_string_lossy().to_string();
+        fs::write(&note, "base\n").unwrap();
+
+        write_note(&root, p(), "mine\n".into(), Some("base\n".into())).unwrap();
+        assert_eq!(fs::read_to_string(&note).unwrap(), "mine\n");
+
+        // Someone else wrote after our last read: refuse, leave their text.
+        fs::write(&note, "theirs\n").unwrap();
+        let err = write_note(&root, p(), "mine again\n".into(), Some("mine\n".into())).unwrap_err();
+        assert_eq!(err, WRITE_CONFLICT);
+        assert_eq!(fs::read_to_string(&note).unwrap(), "theirs\n");
+
+        // Disk already holds what we're writing: not a conflict.
+        write_note(&root, p(), "theirs\n".into(), Some("stale\n".into())).unwrap();
+
+        // No expectation means an explicit overwrite (Keep mine).
+        write_note(&root, p(), "forced\n".into(), None).unwrap();
+        assert_eq!(fs::read_to_string(&note).unwrap(), "forced\n");
+
+        // Renamed or deleted since it was read: a save mustn't bring the old file
+        // back. The app keeps the text and asks; Keep mine writes it back.
+        fs::remove_file(&note).unwrap();
+        let err = write_note(&root, p(), "back\n".into(), Some("forced\n".into())).unwrap_err();
+        assert_eq!(err, WRITE_CONFLICT);
+        assert!(!note.exists());
+        write_note(&root, p(), "back\n".into(), None).unwrap();
+        assert_eq!(fs::read_to_string(&note).unwrap(), "back\n");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_writes_from_one_base_let_exactly_one_through() {
+        let root = scratch_vault("cas-race");
+        let note = root.join("R.md");
+        for round in 0..20 {
+            fs::write(&note, "base\n").unwrap();
+            let handles: Vec<_> = (0..8)
+                .map(|i| {
+                    let (root, path) = (root.clone(), note.to_string_lossy().to_string());
+                    std::thread::spawn(move || write_note(&root, path, format!("writer {i}\n"), Some("base\n".into())).is_ok())
+                })
+                .collect();
+            let wins = handles.into_iter().map(|h| h.join().unwrap()).filter(|ok| *ok).count();
+            assert_eq!(wins, 1, "round {round}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn write_note_compare_and_swap_ignores_line_endings() {
+        let root = scratch_vault("cas-crlf");
+        let note = root.join("W.md");
+        fs::write(&note, "a\r\nb\r\n").unwrap();
+        write_note(&root, note.to_string_lossy().into(), "a\nb\nc\n".into(), Some("a\nb\n".into())).unwrap();
+        assert_eq!(fs::read_to_string(&note).unwrap(), "a\r\nb\r\nc\r\n");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn write_canvas_and_base_compare_and_swap() {
+        let root = scratch_vault("cas-viewers");
+        let canvas = root.join("B.canvas");
+        let base = root.join("V.base");
+        fs::write(&canvas, "{\"nodes\":[]}").unwrap();
+        fs::write(&base, "views: []\n").unwrap();
+        let e1 = write_canvas(&root, canvas.to_string_lossy().into(), "{}".into(), Some("old".into())).unwrap_err();
+        let e2 = write_base(&root, base.to_string_lossy().into(), "x: 1\n".into(), Some("old".into())).unwrap_err();
+        assert_eq!((e1.as_str(), e2.as_str()), (WRITE_CONFLICT, WRITE_CONFLICT));
+        write_canvas(&root, canvas.to_string_lossy().into(), "{}".into(), Some("{\"nodes\":[]}".into())).unwrap();
+        assert_eq!(fs::read_to_string(&canvas).unwrap(), "{}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_can_be_renamed_to_a_name_starting_with_its_own() {
+        let root = scratch_vault("folder-prefix");
+        fs::create_dir_all(root.join("Notes/sub")).unwrap();
+        fs::write(root.join("Notes/sub/a.md"), "x").unwrap();
+        rename_folder(&root, "Notes".into(), "Notes old".into()).unwrap();
+        assert!(root.join("Notes old/sub/a.md").is_file());
+        assert!(rename_folder(&root, "Notes old".into(), "Notes old/inner".into()).is_err());
+        assert!(rename_folder(&root, "Notes old".into(), "notes OLD/inner".into()).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn bookmark_toggles_at_once_keep_every_bookmark() {
+        let dir = scratch_vault("bm-conc");
+        let paths: Vec<String> = (0..8).map(|i| format!("Note{i}.md")).collect();
+        for p in &paths {
+            fs::write(dir.join(p), "# x\n").unwrap();
+        }
+        std::thread::scope(|s| {
+            for p in &paths {
+                s.spawn(|| {
+                    assert!(toggle_file_bookmark(&dir, p.clone()).unwrap());
+                });
+            }
+        });
+        let list = read_obsidian_bookmarks(&dir).unwrap();
+        assert_eq!(list.len(), paths.len());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writes_never_replace_a_file_that_isnt_utf8() {
+        let root = scratch_vault("not-utf8");
+        let note = root.join("Lat.md");
+        let latin1 = b"# caf\xE9\n\nline\n".to_vec();
+        fs::write(&note, &latin1).unwrap();
+        let p: String = note.to_string_lossy().into();
+        let lossy = String::from_utf8_lossy(&latin1).to_string();
+        assert!(write_note(&root, p.clone(), "x".into(), Some(lossy)).is_err());
+        assert!(write_note(&root, p.clone(), "x".into(), None).is_err());
+        assert_eq!(fs::read(&note).unwrap(), latin1);
+        let canvas = root.join("C.canvas");
+        fs::write(&canvas, b"{\"t\":\"\xE9\"}").unwrap();
+        assert!(write_canvas(&root, canvas.to_string_lossy().into(), "{}".into(), None).is_err());
+        // A new note, and a UTF-8 one, still save.
+        write_note(&root, root.join("New.md").to_string_lossy().into(), "ok".into(), None).unwrap();
+        write_note(&root, root.join("New.md").to_string_lossy().into(), "ok 2".into(), Some("ok".into())).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_walkers_never_follow_symlinks() {
+        use std::os::unix::fs::symlink;
+        let root = scratch_vault("walk");
+        let outside = scratch_vault("walk-outside");
+        fs::create_dir_all(outside.join("emptyA/emptyB")).unwrap();
+        fs::write(outside.join("secret.txt"), "x").unwrap();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        symlink(&outside, root.join("sub/link")).unwrap();
+        fs::create_dir_all(root.join("loop/a")).unwrap();
+        symlink(root.join("loop"), root.join("loop/a/back")).unwrap();
+
+        assert_eq!(list_subfolders(&root, "sub".into()).unwrap(), Vec::<String>::new());
+        assert_eq!(list_subfolders(&root, "loop".into()).unwrap(), vec!["loop/a".to_string()]);
+        let foreign = list_foreign_files(&root, "sub".into()).unwrap();
+        assert!(foreign.iter().all(|f| !f.contains("secret")), "{foreign:?}");
+
+        // The symlink counts as content, so nothing outside is removed.
+        assert!(remove_empty_folder(&root, "sub".into()).is_err());
+        assert!(outside.join("emptyA/emptyB").is_dir());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_ops_refuse_a_symlink_alias_of_a_dot_folder() {
+        use std::os::unix::fs::symlink;
+        let root = scratch_vault("alias");
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        fs::write(root.join(".obsidian/app.json"), "{}").unwrap();
+        symlink(root.join(".obsidian"), root.join("obsalias")).unwrap();
+        assert!(rename_folder(&root, "obsalias".into(), "moved".into()).is_err());
+        assert!(delete_folder(&root, "obsalias".into()).is_err());
+        assert!(list_subfolders(&root, "obsalias".into()).is_err());
+        assert!(root.join(".obsidian/app.json").is_file());
+        assert!(!root.join("moved").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn atomic_write_keeps_permissions_and_creation_time() {
+        let root = scratch_vault("meta");
+        let note = root.join("M.md");
+        fs::write(&note, "v1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&note, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let before = fs::metadata(&note).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        write_note(&root, note.to_string_lossy().into(), "v2\n".into(), None).unwrap();
+        let after = fs::metadata(&note).unwrap();
+        assert_eq!(fs::read_to_string(&note).unwrap(), "v2\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(after.permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        assert_eq!(after.created().unwrap(), before.created().unwrap());
+        let _ = before;
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn trash_collision_keeps_the_extension() {
+        let root = scratch_vault("trash");
+        fs::create_dir_all(root.join(".trash")).unwrap();
+        fs::write(root.join(".trash/Board.canvas"), "{}").unwrap();
+        fs::write(root.join("Board.canvas"), "{\"nodes\":[]}").unwrap();
+        delete_note(&root, root.join("Board.canvas").to_string_lossy().into()).unwrap();
+        let names: Vec<String> = fs::read_dir(root.join(".trash")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.iter().all(|n| n.ends_with(".canvas")), "{names:?}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_change_to_a_notes_times_comes_through_as_stats_only() {
+        let root = scratch_vault("touch");
+        let note = root.join("Old.md");
+        fs::write(&note, "x").unwrap();
+        let (changed, rescan) = classify_change(&root, true, &[note.clone(), root.join("Folder"), root.join("pic.png")]);
+        assert!(!rescan);
+        assert_eq!(changed.len(), 1);
+        assert!(changed[0].stats_only && changed[0].size == 1 && changed[0].mtime > 0);
+        let (changed, _) = classify_change(&root, false, &[note]);
+        assert!(!changed[0].stats_only);
+        assert!(!serde_json::to_string(&changed[0]).unwrap().contains("statsOnly"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_with_a_dot_in_its_name_triggers_a_rescan() {
+        let root = scratch_vault("dotted");
+        let dir = root.join("Vol.2");
+        fs::create_dir_all(&dir).unwrap();
+        let (changed, rescan) = classify_change(&root, false, &[dir]);
+        assert!(changed.is_empty() && rescan);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn obsidian_snippets_report_whether_obsidian_enables_them() {
+        let root = scratch_vault("snips");
+        fs::create_dir_all(root.join(".obsidian/snippets")).unwrap();
+        fs::create_dir_all(root.join(".basalt/snippets")).unwrap();
+        fs::write(root.join(".obsidian/snippets/on.css"), "a{}").unwrap();
+        fs::write(root.join(".obsidian/snippets/off.css"), "b{}").unwrap();
+        fs::write(root.join(".basalt/snippets/mine.css"), "c{}").unwrap();
+        fs::write(root.join(".obsidian/appearance.json"), r#"{"enabledCssSnippets":["on"]}"#).unwrap();
+        let got: Vec<(String, bool, bool)> = list_css_snippets(&root)
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.name, s.from_obsidian, s.enabled_in_obsidian))
+            .collect();
+        assert_eq!(
+            got,
+            vec![("mine".into(), false, false), ("off".into(), true, false), ("on".into(), true, true)]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_vault_attachments_can_be_opened() {
+        let root = scratch_vault("open");
+        fs::write(root.join("doc.pdf"), "x").unwrap();
+        fs::write(root.join("run.command"), "x").unwrap();
+        fs::write(root.join("note.md"), "x").unwrap();
+        let p = |n: &str| root.join(n).to_string_lossy().to_string();
+        assert!(attachment_to_open(&root, &p("doc.pdf")).is_ok());
+        assert!(attachment_to_open(&root, &p("run.command")).is_err());
+        assert!(attachment_to_open(&root, &p("note.md")).is_err());
+        assert!(attachment_to_open(&root, "/bin/sh").is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn attachments_rename_keeping_their_extension() {
+        let root = scratch_vault("att-rename");
+        fs::write(root.join("pic.png"), "img").unwrap();
+        fs::write(root.join("taken.png"), "other").unwrap();
+        fs::write(root.join("note.md"), "x").unwrap();
+        let p = |n: &str| root.join(n).to_string_lossy().to_string();
+        let moved = rename_attachment(&root, p("pic.png"), "media/Photo".into()).unwrap();
+        assert!(moved.ends_with("media/Photo.png"));
+        assert_eq!(fs::read_to_string(root.join("media/Photo.png")).unwrap(), "img");
+        assert!(!root.join("pic.png").exists());
+        assert!(rename_attachment(&root, p("media/Photo.png"), "taken".into()).is_err());
+        assert_eq!(fs::read_to_string(root.join("taken.png")).unwrap(), "other");
+        assert!(rename_attachment(&root, p("media/Photo.png"), "../out".into()).is_err());
+        assert!(rename_attachment(&root, p("media/Photo.png"), ".obsidian/x".into()).is_err());
+        assert!(rename_attachment(&root, p("media/Photo.png"), "a#b".into()).is_err());
+        assert!(rename_attachment(&root, p("note.md"), "moved".into()).is_err());
+        assert!(root.join("note.md").is_file());
+        rename_attachment(&root, p("media/Photo.png"), "media/photo".into()).unwrap();
+        let names: Vec<String> = fs::read_dir(root.join("media"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["photo.png".to_string()]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn chunked_attachment_roundtrip_uniquifies_and_aborts() {
+        let root = scratch_vault("att-chunk");
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        fs::write(root.join(".obsidian/app.json"), r#"{"attachmentFolderPath":"Assets"}"#).unwrap();
+
+        let temp = begin_attachment(&root, "Rec.webm".into(), "Note.md".into()).unwrap();
+        assert!(temp.starts_with("Assets/.basalt-tmp-") && temp.ends_with(".tmp"), "{temp}");
+        append_attachment(&root, temp.clone(), "aGVsbG8=".into()).unwrap(); // "hello"
+        append_attachment(&root, temp.clone(), "IHdvcmxk".into()).unwrap(); // " world"
+        let first = finish_attachment(&root, temp.clone(), "Rec.webm".into(), "Note.md".into()).unwrap();
+        assert_eq!(first.rel, "Assets/Rec.webm");
+        assert_eq!(first.size, 11);
+        assert_eq!(fs::read(root.join("Assets/Rec.webm")).unwrap(), b"hello world");
+        assert!(!root.join(&temp).exists());
+
+        // Collision creates "Rec 1.webm" without overwriting the first.
+        let temp2 = begin_attachment(&root, "Rec.webm".into(), "Note.md".into()).unwrap();
+        append_attachment(&root, temp2.clone(), "dHdv".into()).unwrap(); // "two"
+        let second = finish_attachment(&root, temp2, "Rec.webm".into(), "Note.md".into()).unwrap();
+        assert_eq!(second.rel, "Assets/Rec 1.webm");
+        assert_eq!(fs::read(root.join("Assets/Rec.webm")).unwrap(), b"hello world");
+        assert_eq!(fs::read(root.join("Assets/Rec 1.webm")).unwrap(), b"two");
+
+        // Abort removes temp; security rejects traversal and non-temp paths.
+        let temp3 = begin_attachment(&root, "Rec.webm".into(), "Note.md".into()).unwrap();
+        abort_attachment(&root, temp3.clone()).unwrap();
+        assert!(!root.join(&temp3).exists());
+        assert!(append_attachment(&root, "../.basalt-tmp-1-0.tmp".into(), "YQ==".into()).is_err());
+        assert!(append_attachment(&root, "Assets/Rec.webm".into(), "YQ==".into()).is_err());
+        assert!(abort_attachment(&root, ".obsidian/.basalt-tmp-1-0.tmp".into()).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = root.parent().unwrap().join("outside-att.txt");
+            fs::write(&outside, "x").unwrap();
+            let link = root.join("Assets/.basalt-tmp-999-0.tmp");
+            symlink(&outside, &link).unwrap();
+            assert!(append_attachment(&root, "Assets/.basalt-tmp-999-0.tmp".into(), "YQ==".into()).is_err());
+            let _ = fs::remove_file(&outside);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn list_non_md_files_includes_data_files_and_skips_md_dotfiles_and_symlinks() {
+        let root = scratch_vault("non-md");
+        fs::create_dir_all(root.join("Attachments")).unwrap();
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        fs::write(root.join("Note.md"), "x").unwrap();
+        fs::write(root.join("Attachments/d.csv"), "a,b").unwrap();
+        fs::write(root.join("Attachments/a.zip"), "zip").unwrap();
+        fs::write(root.join("Attachments/t.txt"), "txt").unwrap();
+        fs::write(root.join("Attachments/pic.png"), "png").unwrap();
+        fs::write(root.join("Attachments/.DS_Store"), "ds").unwrap();
+        fs::write(root.join("Attachments/.secret"), "sec").unwrap();
+        fs::write(root.join(".obsidian/app.json"), "{}").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("Note.md"), root.join("Attachments/sym.csv")).unwrap();
+        }
+
+        let att_rels: Vec<String> = list_attachments(&root).into_iter().map(|a| a.rel).collect();
+        assert_eq!(att_rels, vec!["Attachments/pic.png".to_string()]);
+
+        let all_rels: Vec<String> = list_non_md_files(&root).into_iter().map(|a| a.rel).collect();
+        assert_eq!(
+            all_rels,
+            vec![
+                "Attachments/a.zip".to_string(),
+                "Attachments/d.csv".to_string(),
+                "Attachments/pic.png".to_string(),
+                "Attachments/t.txt".to_string(),
+            ]
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// Set BASALT_TEST_VAULT to a real vault path to exercise these on a
@@ -1833,5 +3231,135 @@ mod tests {
         if let Some(n) = notes.first() {
             ensure_in_vault(&root, &n.path).expect("existing note failed containment");
         }
+    }
+
+    #[test]
+    fn wrap_plugin_module_wraps_cjs_and_trailing_comment() {
+        let wrapped = wrap_plugin_module("my-plugin", "module.exports = { ok: true }; // comment");
+        assert!(wrapped.starts_with(
+            "const module = { exports: {} };\n\
+             const exports = module.exports;\n\
+             const require = (n) => globalThis.__basaltRequire(\"my-plugin\", n);\n"
+        ));
+        assert!(wrapped.contains("module.exports = { ok: true }; // comment\nexport default module.exports;\n"));
+    }
+
+    #[test]
+    fn parse_plugin_path_validates_segments_and_hash() {
+        let hash = sha256_hex(b"hello");
+        let valid = format!("/demo/{hash}.js");
+        assert_eq!(parse_plugin_path(&valid), Some(("demo", hash.as_str())));
+
+        assert_eq!(parse_plugin_path(&format!("demo/{hash}.js")), None);
+        assert_eq!(parse_plugin_path(&format!("/../{hash}.js")), None);
+        assert_eq!(parse_plugin_path(&format!("/%2e%2e/{hash}.js")), None);
+        assert_eq!(parse_plugin_path(&format!("/.hidden/{hash}.js")), None);
+        assert_eq!(parse_plugin_path(&format!("/demo/sub/{hash}.js")), None);
+        assert_eq!(parse_plugin_path(&format!("/demo/{hash}.mjs")), None);
+        assert_eq!(parse_plugin_path(&format!("/demo/{}", hash.to_uppercase() + ".js")), None);
+        assert_eq!(parse_plugin_path("/demo/abcd.js"), None);
+    }
+
+    #[test]
+    fn serve_plugin_module_checks_approval_hash_traversal_and_symlinks() {
+        let root = scratch_vault("serve-plugin");
+        let pdir = root.join(".basalt/plugins/demo");
+        fs::create_dir_all(&pdir).unwrap();
+        let code = "const { Plugin } = require(\"basalt\");\nmodule.exports = class extends Plugin {};";
+        fs::write(pdir.join("manifest.json"), r#"{"name":"Demo"}"#).unwrap();
+        fs::write(pdir.join("main.js"), code).unwrap();
+        let hash = sha256_hex(code.as_bytes());
+        let wrong_hash = sha256_hex(b"different");
+
+        let mut approved = ApprovedPlugins::default();
+        // Disabled/unapproved plugin fails.
+        assert!(serve_plugin_module(&root, &approved, "demo", &hash).is_err());
+
+        approved.approve("demo".into(), hash.clone()).unwrap();
+        let served = serve_plugin_module(&root, &approved, "demo", &hash).unwrap();
+        assert_eq!(served, wrap_plugin_module("demo", code));
+
+        // Wrong hash fails.
+        assert!(serve_plugin_module(&root, &approved, "demo", &wrong_hash).is_err());
+        // Traversal id fails.
+        assert!(serve_plugin_module(&root, &approved, "../demo", &hash).is_err());
+
+        // On-disk modification after approval fails even though hash was approved earlier.
+        fs::write(pdir.join("main.js"), "module.exports = { tampered: true };").unwrap();
+        assert!(serve_plugin_module(&root, &approved, "demo", &hash).is_err());
+        fs::write(pdir.join("main.js"), code).unwrap();
+
+        // Revoking disables serving.
+        approved.revoke("demo");
+        assert!(serve_plugin_module(&root, &approved, "demo", &hash).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = root.parent().unwrap().join(format!("outside-plugin-{}.js", std::process::id()));
+            fs::write(&outside, code).unwrap();
+
+            // Symlinked main.js is rejected by both serve_plugin_module and list_plugins.
+            let sym_dir = root.join(".basalt/plugins/symfile");
+            fs::create_dir_all(&sym_dir).unwrap();
+            fs::write(sym_dir.join("manifest.json"), r#"{"name":"SymFile"}"#).unwrap();
+            symlink(&outside, sym_dir.join("main.js")).unwrap();
+            let mut sym_approved = ApprovedPlugins::default();
+            sym_approved.approve("symfile".into(), hash.clone()).unwrap();
+            assert!(serve_plugin_module(&root, &sym_approved, "symfile", &hash).is_err());
+            let listed_ids: Vec<String> = list_plugins(&root).unwrap().into_iter().map(|p| p.id).collect();
+            assert_eq!(listed_ids, vec!["demo".to_string()]);
+
+            // Symlinked plugin directory is rejected.
+            let outside_dir = root.parent().unwrap().join(format!("outside-pdir-{}", std::process::id()));
+            fs::create_dir_all(&outside_dir).unwrap();
+            fs::write(outside_dir.join("main.js"), code).unwrap();
+            symlink(&outside_dir, root.join(".basalt/plugins/symdir")).unwrap();
+            sym_approved.approve("symdir".into(), hash.clone()).unwrap();
+            assert!(serve_plugin_module(&root, &sym_approved, "symdir", &hash).is_err());
+
+            // Symlinked .basalt/plugins directory is rejected.
+            let real_plugins = root.join(".basalt/plugins");
+            let moved_plugins = root.join(".basalt/plugins-real");
+            fs::rename(&real_plugins, &moved_plugins).unwrap();
+            symlink(&moved_plugins, &real_plugins).unwrap();
+            sym_approved.approve("demo".into(), hash.clone()).unwrap();
+            assert!(serve_plugin_module(&root, &sym_approved, "demo", &hash).is_err());
+            assert!(list_plugins(&root).unwrap().is_empty());
+
+            let _ = fs::remove_file(&outside);
+            let _ = fs::remove_dir_all(&outside_dir);
+        }
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_and_move_never_mkdir_or_write_through_symlink() {
+        use std::os::unix::fs::symlink;
+        let root = scratch_vault("sym-ancestors");
+        let outside = scratch_vault("sym-ancestors-outside");
+        symlink(&outside, root.join("sym")).unwrap();
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        symlink(root.join(".obsidian"), root.join("obs")).unwrap();
+        let existing_note = root.join("Exist.md");
+        fs::write(&existing_note, "hi\n").unwrap();
+        let existing_att = root.join("Pic.png");
+        fs::write(&existing_att, b"\x89PNG").unwrap();
+
+        assert!(create_note(&root, "sym/sub/Note".into(), "secret").is_err());
+        assert!(create_folder(&root, "sym/sub/dir".into()).is_err());
+        assert!(rename_note(&root, existing_note.to_string_lossy().into(), "sym/sub/Moved".into()).is_err());
+        assert!(rename_attachment(&root, existing_att.to_string_lossy().into(), "sym/sub/MovedImg".into()).is_err());
+        fs::write(root.join(".obsidian/app.json"), r#"{"attachmentFolderPath":"sym/sub"}"#).unwrap();
+        assert!(write_attachment(&root, "Att.png".into(), "aGk=".into(), "Exist.md".into()).is_err());
+        assert!(!outside.join("sub").exists());
+
+        assert!(create_note(&root, "obs/sub/Note".into(), "secret").is_err());
+        assert!(!root.join(".obsidian/sub").exists());
+
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
     }
 }

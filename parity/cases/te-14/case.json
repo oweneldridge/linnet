@@ -1,0 +1,10 @@
+{
+  "title": "Empty row and whitespace line inside a table",
+  "source": "https://github.github.com/gfm/#tables-extension-",
+  "obsidian": "1.14",
+  "tags": [
+    "table-end-rules",
+    "manual",
+    "round3"
+  ]
+}

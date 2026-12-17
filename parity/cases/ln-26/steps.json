@@ -1,0 +1,50 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "inside.md",
+    "at": {
+      "line": 0,
+      "ch": 6
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "after.md",
+    "at": {
+      "line": 0,
+      "ch": 6
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "left.md",
+    "at": {
+      "line": 0,
+      "ch": 6
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "outer.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "nested.md",
+    "at": {
+      "line": 0,
+      "ch": 8
+    },
+    "keys": "Enter"
+  }
+]

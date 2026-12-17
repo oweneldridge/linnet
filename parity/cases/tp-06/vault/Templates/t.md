@@ -1,0 +1,6 @@
+---
+aliases:
+  - X
+tags:
+  - c
+---

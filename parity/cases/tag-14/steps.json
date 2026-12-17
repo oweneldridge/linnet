@@ -1,0 +1,16 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "note",
+    "what": "tags",
+    "path": "A.md"
+  },
+  {
+    "do": "observe",
+    "name": "vault",
+    "what": "tags"
+  }
+]

@@ -1,0 +1,59 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "bullet.md",
+    "at": {
+      "line": 0,
+      "ch": 7
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "ticked.md",
+    "at": {
+      "line": 0,
+      "ch": 7
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "numbered.md",
+    "at": {
+      "line": 0,
+      "ch": 8
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "emptybullet.md",
+    "at": {
+      "line": 1,
+      "ch": 6
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "emptynumbered.md",
+    "at": {
+      "line": 1,
+      "ch": 7
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "midtext.md",
+    "at": {
+      "line": 0,
+      "ch": 7
+    },
+    "keys": "Enter"
+  }
+]

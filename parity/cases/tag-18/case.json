@@ -1,0 +1,9 @@
+{
+  "title": "Tag search case sensitivity",
+  "source": "https://help.obsidian.md/plugins/search",
+  "obsidian": "1.14",
+  "tags": [
+    "tags",
+    "cli"
+  ]
+}

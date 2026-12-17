@@ -1,0 +1,9 @@
+{
+  "title": "Plain line after a table without outer pipes",
+  "source": "https://help.obsidian.md/advanced-syntax",
+  "obsidian": "1.14",
+  "tags": [
+    "table-end-rules",
+    "manual"
+  ]
+}

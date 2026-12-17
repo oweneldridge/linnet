@@ -1,0 +1,23 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "type",
+    "path": "first.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "text": "x"
+  },
+  {
+    "do": "type",
+    "path": "middle.md",
+    "at": {
+      "line": 1,
+      "ch": 4
+    },
+    "text": "x"
+  }
+]

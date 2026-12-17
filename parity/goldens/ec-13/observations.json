@@ -1,0 +1,27 @@
+{
+  "N01": "",
+  "N01-words": {
+    "words": 2,
+    "characters": 13
+  },
+  "N02": "a %% b tail",
+  "N02-words": {
+    "words": 3,
+    "characters": 12
+  },
+  "N03": "a %% b tail",
+  "N03-words": {
+    "words": 4,
+    "characters": 14
+  },
+  "N04": "shown",
+  "N04-words": {
+    "words": 4,
+    "characters": 27
+  },
+  "N05": "%%b tail",
+  "N05-words": {
+    "words": 3,
+    "characters": 15
+  }
+}

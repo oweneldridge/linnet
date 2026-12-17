@@ -1,0 +1,9 @@
+{
+  "title": "Table in a quote or list, next line drops the prefix",
+  "source": "https://help.obsidian.md/callouts",
+  "obsidian": "1.14",
+  "tags": [
+    "table-end-rules",
+    "manual"
+  ]
+}

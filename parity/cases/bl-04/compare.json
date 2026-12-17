@@ -1,0 +1,6 @@
+{
+  "files": [
+    "**/*.base"
+  ],
+  "observations": "all"
+}

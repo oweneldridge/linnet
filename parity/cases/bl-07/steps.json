@@ -1,0 +1,5 @@
+[
+  {"do":"wait"},
+  {"do":"observe","name":"Host0","what":"reading-text","path":"Host0.md"},
+  {"do":"observe","name":"Host10","what":"reading-text","path":"Host10.md"}
+]

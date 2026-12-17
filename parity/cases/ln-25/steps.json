@@ -1,0 +1,140 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "heading.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "fence.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "rule.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "stars.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "div.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "comment.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "obscomment.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "table.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "math.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "bullet.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "lazy.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "cont.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "blankdelim.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "blankbullet.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "indented.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  }
+]

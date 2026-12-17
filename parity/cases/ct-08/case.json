@@ -1,0 +1,9 @@
+{
+  "title": "Rename and unknown canvas fields",
+  "source": "https://help.obsidian.md/plugins/canvas",
+  "obsidian": "1.14",
+  "tags": [
+    "canvas-text-card-rewrites",
+    "cli"
+  ]
+}

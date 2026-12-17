@@ -1,0 +1,6 @@
+views:
+  - type: list
+    name: L
+    order: [file.name, author, year]
+    groupBy: {property: note.year, direction: DESC}
+    groupOrder: [2001, 2003, 2002]

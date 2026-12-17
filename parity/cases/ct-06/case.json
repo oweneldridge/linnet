@@ -1,0 +1,14 @@
+{
+  "title": "Rename with automatic link updates off",
+  "source": "https://help.obsidian.md/settings",
+  "obsidian": "1.14",
+  "tags": [
+    "canvas-text-card-rewrites",
+    "manual"
+  ],
+  "settings": {
+    "app.json": {
+      "alwaysUpdateLinks": false
+    }
+  }
+}

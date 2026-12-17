@@ -1,0 +1,9 @@
+{
+  "title": "How a rename writes special characters in a Markdown link",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

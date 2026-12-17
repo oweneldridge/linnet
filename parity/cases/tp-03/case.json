@@ -1,0 +1,9 @@
+{
+  "title": "Same key with different text values",
+  "source": "https://help.obsidian.md/properties",
+  "obsidian": "1.14",
+  "tags": [
+    "template-property-merge",
+    "blocked"
+  ]
+}

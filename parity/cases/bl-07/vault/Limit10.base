@@ -1,0 +1,5 @@
+views:
+  - type: list
+    name: L
+    order: [file.name, author, year]
+    limit: 10

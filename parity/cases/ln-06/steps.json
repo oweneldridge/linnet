@@ -1,0 +1,14 @@
+[
+  {
+    "do": "key",
+    "path": "n.md",
+    "at": {
+      "line": 1,
+      "ch": 3
+    },
+    "keys": "Tab"
+  },
+  {
+    "do": "wait"
+  }
+]

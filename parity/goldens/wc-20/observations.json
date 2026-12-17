@@ -1,0 +1,26 @@
+{
+  "run": {
+    "words": 417,
+    "characters": 834
+  },
+  "each": {
+    "words": 30,
+    "characters": 45
+  },
+  "none": {
+    "words": 0,
+    "characters": 865
+  },
+  "controls": {
+    "words": 122,
+    "characters": 244
+  },
+  "feff": {
+    "words": 3,
+    "characters": 7
+  },
+  "bomfm": {
+    "words": 1,
+    "characters": 5
+  }
+}

@@ -1,0 +1,8 @@
+[
+  {
+    "do": "observe",
+    "name": "r",
+    "what": "reading-text",
+    "path": "Links.md"
+  }
+]

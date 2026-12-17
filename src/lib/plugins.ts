@@ -61,12 +61,20 @@ export interface FileCache {
 /** The concrete capabilities App wires into the host. Keeping the host UI- and
  * Tauri-agnostic makes it unit-testable and keeps the trust surface explicit. */
 export interface HostDeps {
+  /** A note's text as the app last saw it on disk, without a round trip
+   * (null when it doesn't hold it, e.g. a note over the index cap). */
+  cachedRead?: (rel: string) => string | null;
   /** Vault notes. `ctime`/`mtime` are epoch-ms (for Dataview-style file dates);
    * older callers may omit them. */
   getMarkdownFiles: () => { path: string; name: string; ctime?: number; mtime?: number }[];
+  /** Every file in the vault, notes and attachments (vault-relative paths). */
+  getFiles?: () => { path: string; ctime?: number; mtime?: number; size?: number }[];
+  /** Every folder in the vault (vault-relative paths). */
+  getFolders?: () => string[];
   readNote: (path: string) => Promise<string>;
   createNote: (path: string, content: string) => Promise<void>;
-  modifyNote: (path: string, content: string) => Promise<void>;
+  /** With `expected`, the write is refused unless the note still reads so. */
+  modifyNote: (path: string, content: string, expected?: string) => Promise<void>;
   /** Move a note (by vault-relative path) to the vault trash. */
   deleteNote: (path: string) => Promise<void>;
   /** Rename/move a note; `newPath` is a vault-relative path (with or without .md). */
@@ -76,14 +84,31 @@ export interface HostDeps {
   getActiveNotePath: () => string | null;
   openNote: (target: string) => void;
   vaultName: () => string;
+  /** The open vault's path; a plugin acts only on the vault it was loaded for. */
+  vaultPath?: () => string | null;
   savePluginData: (id: string, json: string) => Promise<void>;
   notice: (message: string, timeoutMs?: number) => void;
   /** Parsed metadata for a note (by vault-relative path), or null if unknown. */
   getFileCache: (path: string) => FileCache | null;
+  /** Obsidian's resolvedLinks: source note → the files it links to → count. */
+  resolvedLinks?: () => Record<string, Record<string, number>>;
+  /** Obsidian's unresolvedLinks: source note → names it links to that aren't
+   * in the vault → count. */
+  unresolvedLinks?: () => Record<string, Record<string, number>>;
   /** Insert text at the focused editor's caret (replacing any selection); place
    * the caret `caretOffset` chars into the inserted text. No-op if no editor.
    * Optional so older host wirings still satisfy the type. */
   insertAtCursor?: (text: string, caretOffset?: number) => void;
+  /** Open (creating if needed) the daily note for a date, using the vault's
+   * Daily notes settings: folder, date format and template. `folderIfUnset` is
+   * used only when the vault has no Daily notes settings. */
+  openDailyNote?: (date: Date, folderIfUnset?: string) => Promise<void>;
+  /** Whether the daily note for a date exists. */
+  hasDailyNote?: (date: Date, folderIfUnset?: string) => boolean;
+  /** Approve `(id, hash)` on the backend and return the module URL to import(). */
+  loadPluginModule?: (info: PluginInfo, hash: string, reloadSeq: number) => Promise<string>;
+  /** Revoke backend module-serving approval when unloading `id`. */
+  revokePluginModule?: (id: string) => Promise<void> | void;
   /** Re-render open editors/reading views after processors/commands change. */
   onRegistryChanged: () => void;
 }
@@ -98,7 +123,7 @@ export interface PluginCommand {
 }
 
 // Languages Basalt renders itself — a plugin can't shadow them.
-const RESERVED_LANGS = new Set(["mermaid", "dataview", "query", "basalt-query"]);
+const RESERVED_LANGS = new Set(["mermaid", "dataview", "query", "basalt-query", "base"]);
 
 const commands = new Map<string, PluginCommand>();
 const processors = new Map<string, { pluginId: string; fn: CodeBlockProcessor }>();
@@ -123,6 +148,14 @@ type Listener = (...args: unknown[]) => void;
 
 const vaultListeners = new Map<string, Set<Listener>>();
 const workspaceListeners = new Map<string, Set<Listener>>();
+// Live vault subscriptions per plugin and event ("id:event"), so the host can
+// tell whether a plugin will act on a note it makes.
+const listening = new Map<string, number>();
+
+/** Whether plugin `id` is subscribed to vault event `name` right now. */
+export function listensFor(id: string, name: VaultEventName): boolean {
+  return (listening.get(`${id}:${name}`) ?? 0) > 0;
+}
 
 function subscribe(map: Map<string, Set<Listener>>, name: string, cb: Listener): EventRef {
   let set = map.get(name);
@@ -223,7 +256,7 @@ export function installHost(d: HostDeps | null): void {
 interface LoadedPlugin {
   info: PluginInfo;
   instance: PluginInstance;
-  cleanups: (() => void)[];
+  ctx: PluginContext;
 }
 const loaded = new Map<string, LoadedPlugin>();
 
@@ -231,17 +264,56 @@ const loaded = new Map<string, LoadedPlugin>();
 export function isLoaded(id: string): boolean {
   return loaded.has(id);
 }
+// Plugins whose onload hasn't finished.
+const starting = new Set<string>();
+/** Whether a plugin is loaded and its onload has finished. */
+export function isStarted(id: string): boolean {
+  return loaded.has(id) && !starting.has(id);
+}
 export function loadedIds(): string[] {
   return [...loaded.keys()];
 }
 
 class PluginContext {
   cleanups: (() => void)[] = [];
-  constructor(public readonly info: PluginInfo) {}
+  /** Its event subscriptions, registered or not: none outlives it. */
+  subscriptions = new Set<() => void>();
+  /** Unloaded: its leftover timers and promises can't change the vault. */
+  stopped = false;
+  constructor(
+    public readonly info: PluginInfo,
+    public readonly vault: string | null,
+  ) {}
 }
+
+/** How long unloading waits for a plugin's onunload. */
+export const UNLOAD_WAIT_MS = 3000;
 
 /** The `basalt` module returned to plugins via require("basalt"). */
 function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
+  const here = () => !host.vaultPath || host.vaultPath() === ctx.vault;
+  const live = <T,>(act: () => Promise<T>): Promise<T> =>
+    ctx.stopped
+      ? Promise.reject(new Error(`Plugin ${ctx.info.id} is unloaded`))
+      : !here()
+        ? Promise.reject(new Error("Not done: Basalt opened another vault meanwhile"))
+        : act();
+  // What a stopped plugin, or one whose vault has gone, sees of the vault.
+  const seen = <T,>(none: T, get: () => T): T => (ctx.stopped || !here() ? none : get());
+  const ownName = host.vaultName();
+  // A handler that runs only in the plugin's own vault, and ends with it.
+  const listen = (map: Map<string, Set<Listener>>, name: string, cb: (...args: unknown[]) => void, ended?: () => void): EventRef => {
+    const ref = subscribe(map, name, (...args: unknown[]) => {
+      if (here()) cb(...args);
+    });
+    const off = () => {
+      if (!ctx.subscriptions.delete(off)) return;
+      ref.off();
+      ended?.();
+    };
+    ctx.subscriptions.add(off);
+    return { off };
+  };
   class Notice {
     constructor(message: string, timeoutMs = 4000) {
       host.notice(String(message), timeoutMs);
@@ -265,53 +337,134 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
     }
   }
 
+  // Files and folders shaped like Obsidian's TFile and TFolder.
+  const fileOf = (f: { path: string; ctime?: number; mtime?: number; size?: number }) => {
+    const name = f.path.split("/").pop() ?? f.path;
+    const dot = name.lastIndexOf(".");
+    return {
+      path: f.path,
+      name,
+      basename: dot > 0 ? name.slice(0, dot) : name,
+      extension: dot > 0 ? name.slice(dot + 1) : "",
+      stat: { ctime: f.ctime ?? 0, mtime: f.mtime ?? 0, size: f.size ?? 0 },
+    };
+  };
+  const allFiles = () => seen([], () => host.getFiles?.() ?? host.getMarkdownFiles().map((f) => ({ ...f, path: f.path }))).map(fileOf);
+  type Folder = { path: string; name: string; children: unknown[]; parent: Folder | null };
+  const allLoaded = () => {
+    const root: Folder = { path: "/", name: "", children: [], parent: null };
+    const folders = new Map<string, Folder>([["", root]]);
+    for (const rel of [...seen([], () => host.getFolders?.() ?? [])].sort()) {
+      folders.set(rel, { path: rel, name: rel.split("/").pop() ?? rel, children: [], parent: null });
+    }
+    const parentOf = (path: string) => folders.get(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "") ?? root;
+    for (const [rel, folder] of folders) {
+      if (!rel) continue;
+      folder.parent = parentOf(rel);
+      folder.parent.children.push(folder);
+    }
+    const files = allFiles().map((f) => {
+      const parent = parentOf(f.path);
+      const file = { ...f, parent };
+      parent.children.push(file);
+      return file;
+    });
+    return [...folders.values(), ...files];
+  };
+
   const app = {
     vault: {
-      getName: () => host.vaultName(),
-      getMarkdownFiles: () => host.getMarkdownFiles(),
+      getName: () => seen(ownName, () => host.vaultName()),
+      getMarkdownFiles: () => seen([], () => host.getMarkdownFiles()),
+      /** Every file, notes and attachments, as Obsidian's TFile. */
+      getFiles: () => allLoaded().filter((f) => !("children" in f)),
+      /** Every file and folder, the vault's root first, as Obsidian gives them. */
+      getAllLoadedFiles: () => allLoaded(),
       read: (file: { path: string } | string) =>
-        host.readNote(typeof file === "string" ? file : file.path),
-      create: (path: string, content: string) => host.createNote(path, content),
+        live(() => host.readNote(typeof file === "string" ? file : file.path)),
+      /** Obsidian's cachedRead: the app's copy when it has one, else a read. */
+      cachedRead: async (file: { path: string } | string) => {
+        const rel = typeof file === "string" ? file : file.path;
+        return live(async () => host.cachedRead?.(rel) ?? host.readNote(rel));
+      },
+      create: (path: string, content: string) => live(() => host.createNote(path, content)),
       modify: (file: { path: string } | string, content: string) =>
-        host.modifyNote(typeof file === "string" ? file : file.path, content),
+        live(() => host.modifyNote(typeof file === "string" ? file : file.path, content)),
+      /** Obsidian's process: change a note from its current text in one step;
+       * refused if the note changes between the read and the write. */
+      process: async (file: { path: string } | string, fn: (data: string) => string) => {
+        const rel = typeof file === "string" ? file : file.path;
+        const current = await live(() => host.readNote(rel));
+        const next = fn(current);
+        if (next !== current) await live(() => host.modifyNote(rel, next, current));
+        return next;
+      },
       delete: (file: { path: string } | string) =>
-        host.deleteNote(typeof file === "string" ? file : file.path),
+        live(() => host.deleteNote(typeof file === "string" ? file : file.path)),
       rename: (file: { path: string } | string, newPath: string) =>
-        host.renameNote(typeof file === "string" ? file : file.path, newPath),
-      createFolder: (path: string) => host.createFolder(path),
+        live(() => host.renameNote(typeof file === "string" ? file : file.path, newPath)),
+      createFolder: (path: string) => live(() => host.createFolder(path)),
       /** Subscribe to a vault event: create/delete/modify → (file); rename →
        * (file, oldPath). Pass the returned ref to plugin.registerEvent(). */
-      on: (name: VaultEventName, cb: (...args: unknown[]) => void): EventRef =>
-        subscribe(vaultListeners, name, cb),
+      on: (name: VaultEventName, cb: (...args: unknown[]) => void): EventRef => {
+        if (ctx.stopped) return { off: () => {} };
+        const key = `${ctx.info.id}:${name}`;
+        // Its own handler each time, so subscribing twice runs it twice (as in
+        // Obsidian) and each off() ends one subscription.
+        listening.set(key, (listening.get(key) ?? 0) + 1);
+        return listen(vaultListeners, name, cb, () => listening.set(key, (listening.get(key) ?? 1) - 1));
+      },
     },
+    /** Daily notes as the vault's Daily notes settings define them. Absent on
+     * hosts that don't provide them. */
+    dailyNotes:
+      host.openDailyNote && host.hasDailyNote
+        ? {
+            open: (date: Date, folderIfUnset?: string) => live(() => host.openDailyNote!(date, folderIfUnset)),
+            has: (date: Date, folderIfUnset?: string) => seen(false, () => host.hasDailyNote!(date, folderIfUnset)),
+          }
+        : undefined,
     metadataCache: {
       /** Parsed metadata for a note (accepts a `{path}` or a rel string). */
       getFileCache: (file: { path: string } | string): FileCache | null =>
-        host.getFileCache(typeof file === "string" ? file : file.path),
+        seen(null, () => host.getFileCache(typeof file === "string" ? file : file.path)),
+      /** Each note's resolved links, as Obsidian's `resolvedLinks`. */
+      get resolvedLinks(): Record<string, Record<string, number>> {
+        return seen({}, () => host.resolvedLinks?.() ?? {});
+      },
+      /** Each note's links to files that aren't there, as Obsidian's `unresolvedLinks`. */
+      get unresolvedLinks(): Record<string, Record<string, number>> {
+        return seen({}, () => host.unresolvedLinks?.() ?? {});
+      },
     },
     workspace: {
       getActiveFile: () => {
-        const p = host.getActiveNotePath();
+        const p = seen(null, () => host.getActiveNotePath());
         return p ? { path: p } : null;
       },
-      openLinkText: (target: string) => host.openNote(target),
+      openLinkText: (target: string) => {
+        if (!ctx.stopped && here()) host.openNote(target);
+      },
       /** The focused editor (Obsidian-shaped: `activeEditor.editor`), or null.
        * The editor exposes replaceSelection + a Basalt insertAtCursor that can
        * place the caret inside the inserted text. */
       get activeEditor() {
-        return host.getActiveNotePath() ? { editor } : null;
+        return seen(null, () => host.getActiveNotePath()) ? { editor } : null;
       },
       /** Subscribe to a workspace event: file-open → (file|null);
        * active-leaf-change → (file|null). */
       on: (name: WorkspaceEventName, cb: (...args: unknown[]) => void): EventRef =>
-        subscribe(workspaceListeners, name, cb),
+        ctx.stopped ? { off: () => {} } : listen(workspaceListeners, name, cb), // each its own, as vault.on
     },
   };
 
   const editor = {
-    replaceSelection: (text: string) => host.insertAtCursor?.(String(text)),
-    insertAtCursor: (text: string, caretOffset?: number) =>
-      host.insertAtCursor?.(String(text), caretOffset),
+    replaceSelection: (text: string) => {
+      if (!ctx.stopped && here()) host.insertAtCursor?.(String(text));
+    },
+    insertAtCursor: (text: string, caretOffset?: number) => {
+      if (!ctx.stopped && here()) host.insertAtCursor?.(String(text), caretOffset);
+    },
   };
 
   class Plugin {
@@ -319,12 +472,14 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
     manifest = ctx.info;
     /** Register a command in the palette; auto-removed on unload. */
     addCommand(cmd: { id: string; name: string; callback: () => void }) {
+      if (ctx.stopped) return;
       const id = `${ctx.info.id}:${cmd.id}`;
       commands.set(id, { id, name: cmd.name, callback: cmd.callback });
       ctx.cleanups.push(() => commands.delete(id));
       host.onRegistryChanged();
     }
     registerMarkdownCodeBlockProcessor(lang: string, fn: CodeBlockProcessor) {
+      if (ctx.stopped) return;
       const key = lang.toLowerCase();
       if (RESERVED_LANGS.has(key)) {
         host.notice(`Plugin ${ctx.info.id}: "${key}" is a built-in block and can't be overridden`);
@@ -337,6 +492,7 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
       host.onRegistryChanged();
     }
     registerEditorExtension(ext: Extension) {
+      if (ctx.stopped) return;
       const entry = { pluginId: ctx.info.id, ext };
       editorExtensions.push(entry);
       ctx.cleanups.push(() => {
@@ -347,6 +503,7 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
     }
     /** Register a settings panel shown under this plugin in Settings. */
     addSettingTab(tab: SettingTab) {
+      if (ctx.stopped) return;
       settingTabs.set(ctx.info.id, tab);
       ctx.cleanups.push(() => {
         if (settingTabs.get(ctx.info.id) === tab) settingTabs.delete(ctx.info.id);
@@ -355,6 +512,7 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
     }
     /** Add a ribbon icon (an emoji/text glyph + tooltip) that runs `callback`. */
     addRibbonIcon(icon: string, title: string, callback: () => void) {
+      if (ctx.stopped) return;
       const entry: RibbonItem = { pluginId: ctx.info.id, icon, title, callback };
       ribbonItems.push(entry);
       ctx.cleanups.push(() => {
@@ -366,6 +524,7 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
     /** Register a custom right-panel view (shown as an extra tab). `mount` fills
      * the given container and may return a cleanup run when the view hides. */
     registerView(id: string, name: string, mount: (container: HTMLElement) => (() => void) | void) {
+      if (ctx.stopped) return;
       const view: PluginView = { pluginId: ctx.info.id, id, name, mount };
       pluginViews.set(id, view);
       ctx.cleanups.push(() => {
@@ -377,6 +536,7 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
     addStatusBarItem(): HTMLElement {
       const el = document.createElement("span");
       el.className = "status-bar-item plugin-status-item";
+      if (ctx.stopped) return el;
       const entry = { pluginId: ctx.info.id, el };
       statusBarItems.push(entry);
       ctx.cleanups.push(() => {
@@ -389,19 +549,23 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
     }
     /** Register an arbitrary cleanup run on unload. */
     register(cleanup: () => void) {
-      ctx.cleanups.push(cleanup);
+      if (ctx.stopped) cleanup();
+      else ctx.cleanups.push(cleanup);
     }
     /** Track an event subscription so it's removed on unload. */
     registerEvent(ref: EventRef) {
-      ctx.cleanups.push(() => ref.off());
+      if (ctx.stopped) ref.off();
+      else ctx.cleanups.push(() => ref.off());
     }
     /** Add a DOM listener that's removed on unload. */
     registerDomEvent(el: EventTarget, type: string, cb: (ev: Event) => void) {
+      if (ctx.stopped) return;
       el.addEventListener(type, cb);
       ctx.cleanups.push(() => el.removeEventListener(type, cb));
     }
     /** Start an interval cleared on unload; returns the id. */
     registerInterval(cb: () => void, ms: number): number {
+      if (ctx.stopped) return 0;
       const id = setInterval(cb, ms) as unknown as number;
       ctx.cleanups.push(() => clearInterval(id));
       return id;
@@ -417,25 +581,80 @@ function makeBasaltApi(ctx: PluginContext, host: HostDeps) {
     async saveData(data: unknown): Promise<void> {
       const json = JSON.stringify(data ?? null);
       ctx.info.data = json;
-      await host.savePluginData(ctx.info.id, json);
+      await live(() => host.savePluginData(ctx.info.id, json));
     }
   }
 
   return { Plugin, Notice, PluginSettingTab, app };
 }
 
-/** Execute a plugin's main.js in a CommonJS wrapper and return its export. */
-function evalPluginModule(ctx: PluginContext, host: HostDeps): PluginModule {
-  const api = makeBasaltApi(ctx, host);
-  const require = (name: string) => {
-    if (name === "basalt") return api;
-    throw new Error(`Plugin ${ctx.info.id}: require("${name}") is not available`);
+type BasaltApi = ReturnType<typeof makeBasaltApi>;
+const activeApis = new Map<string, { ctx: PluginContext; api: BasaltApi }>();
+let loadSeq = 0;
+
+declare global {
+  var __basaltRequire: ((id: string, name: string) => BasaltApi) | undefined;
+}
+
+function ensureBasaltRequire(): void {
+  globalThis.__basaltRequire = (id: string, name: string): BasaltApi => {
+    if (name !== "basalt") {
+      throw new Error(`Plugin ${id}: require("${name}") is not available`);
+    }
+    const entry = activeApis.get(id);
+    if (!entry) {
+      throw new Error(`Plugin ${id}: host API is not available`);
+    }
+    return entry.api;
   };
-  const module: { exports: unknown } = { exports: {} };
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  const fn = new Function("module", "exports", "require", "basalt", ctx.info.code);
-  fn(module, module.exports, require, api);
-  return module.exports as PluginModule;
+}
+ensureBasaltRequire();
+
+/** Wrap a CommonJS plugin's main.js source as an ES module with a default export. */
+export function wrapPluginModule(id: string, code: string): string {
+  return (
+    `const module = { exports: {} };\n` +
+    `const exports = module.exports;\n` +
+    `const require = (n) => globalThis.__basaltRequire(${JSON.stringify(id)}, n);\n` +
+    `${code}\n` +
+    `export default module.exports;\n`
+  );
+}
+
+function toBase64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+export function appendReloadVersion(url: string, seq: number): string {
+  if (url.startsWith("blob:") || url.startsWith("data:")) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}v=${seq}`;
+}
+
+/** Import a plugin's main.js as an ES module and return its default export. */
+async function importPluginModule(
+  ctx: PluginContext,
+  host: HostDeps,
+  precomputedHash?: string,
+): Promise<PluginModule | null> {
+  ensureBasaltRequire();
+  const hash = precomputedHash ?? (await codeHash(ctx.info.code));
+  if (ctx.stopped) return null;
+  const seq = ++loadSeq;
+  let url: string;
+  if (host.loadPluginModule) {
+    const base = await host.loadPluginModule(ctx.info, hash, seq);
+    if (ctx.stopped) return null;
+    url = appendReloadVersion(base, seq);
+  } else {
+    const wrapped = `${wrapPluginModule(ctx.info.id, ctx.info.code)}// basalt-load:${seq}\n`;
+    url = `data:text/javascript;base64,${toBase64Utf8(wrapped)}`;
+  }
+  const ns = (await import(/* @vite-ignore */ url)) as { default?: PluginModule };
+  if (ctx.stopped) return null;
+  return (ns.default ?? {}) as PluginModule;
 }
 
 function instantiate(mod: PluginModule, ctx: PluginContext): PluginInstance {
@@ -450,48 +669,87 @@ function instantiate(mod: PluginModule, ctx: PluginContext): PluginInstance {
   return mod as PluginInstance;
 }
 
-/** Load and start a single plugin. ATOMIC: if evaluating/instantiating/onload
+/** Load and start a single plugin. ATOMIC: if importing/instantiating/onload
  * throws, everything the plugin registered before failing is rolled back and it
  * is NOT left in the loaded set. Throws on failure (caller reports). */
-export async function loadPlugin(info: PluginInfo): Promise<void> {
+export async function loadPlugin(info: PluginInfo, precomputedHash?: string): Promise<void> {
   if (!deps) throw new Error("plugin host not installed");
   if (loaded.has(info.id)) return;
-  const ctx = new PluginContext(info);
-  const entry: LoadedPlugin = { info, instance: {}, cleanups: ctx.cleanups };
+  const host = deps;
+  const ctx = new PluginContext(info, host.vaultPath?.() ?? null);
+  const entry: LoadedPlugin = { info, instance: {}, ctx };
+  activeApis.set(info.id, { ctx, api: makeBasaltApi(ctx, host) });
   loaded.set(info.id, entry);
+  starting.add(info.id);
   try {
-    const mod = evalPluginModule(ctx, deps);
+    const mod = await importPluginModule(ctx, host, precomputedHash);
+    if (mod === null || ctx.stopped) return;
     entry.instance = instantiate(mod, ctx);
     await entry.instance.onload?.();
   } catch (e) {
+    if (ctx.stopped) return;
     await unloadPlugin(info.id); // undo any partial registrations
     throw e;
+  } finally {
+    const cur = loaded.get(info.id);
+    if (!cur || cur.ctx === ctx) starting.delete(info.id);
+    if (ctx.stopped && activeApis.get(info.id)?.ctx === ctx) {
+      activeApis.delete(info.id);
+    }
   }
-  deps.onRegistryChanged();
+  if (!ctx.stopped) host.onRegistryChanged();
 }
 
+// Unloads under way, so unloading everything waits for them too.
+const unloading = new Set<Promise<void>>();
+
 /** Stop and unregister a plugin. Never throws. */
-export async function unloadPlugin(id: string): Promise<void> {
+export function unloadPlugin(id: string): Promise<void> {
   const lp = loaded.get(id);
-  if (!lp) return;
+  if (!lp) return Promise.resolve();
   loaded.delete(id);
+  const run = stop(id, lp);
+  unloading.add(run);
+  void run.then(() => unloading.delete(run));
+  return run;
+}
+
+async function stop(id: string, lp: LoadedPlugin): Promise<void> {
+  let revoke: Promise<unknown> | undefined;
+  if (deps?.revokePluginModule && !loaded.has(id)) {
+    try {
+      revoke = Promise.resolve(deps.revokePluginModule(id)).catch(() => {});
+    } catch {
+      /* never throw */
+    }
+  }
+  if (!lp.instance.onunload) lp.ctx.stopped = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await lp.instance.onunload?.();
+    // One that never finishes doesn't hold up the rest, or a vault switch.
+    await Promise.race([lp.instance.onunload?.(), new Promise((r) => (timer = setTimeout(r, UNLOAD_WAIT_MS)))]);
   } catch (e) {
     console.error(`Plugin ${id} onunload failed:`, e);
+  } finally {
+    clearTimeout(timer);
   }
-  for (const c of lp.cleanups.splice(0).reverse()) {
+  lp.ctx.stopped = true;
+  if (activeApis.get(id)?.ctx === lp.ctx) activeApis.delete(id);
+  for (const off of [...lp.ctx.subscriptions]) off();
+  for (const c of lp.ctx.cleanups.splice(0).reverse()) {
     try {
       c();
     } catch (e) {
       console.error(`Plugin ${id} cleanup failed:`, e);
     }
   }
+  if (revoke) await revoke;
   deps?.onRegistryChanged();
 }
 
 export async function unloadAll(): Promise<void> {
   for (const id of [...loaded.keys()]) await unloadPlugin(id);
+  await Promise.all(unloading);
 }
 
 // ---------------------------------------------------------------------------
@@ -517,3 +775,338 @@ export function saveEnabled(vault: string, ids: string[]): void {
     /* quota — non-fatal */
   }
 }
+
+// A plugin is enabled for the code the user agreed to run: its main.js hash is
+// recorded on enable, and changed code (a sync peer replacing the file) stays
+// off until the user turns it on again.
+const hashesKey = (vault: string) => `basalt.plugins.hashes.${vault}`;
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+/** Synchronous FIPS 180-4 SHA-256 hex digest over UTF-8 bytes (used when
+ * WebCrypto is unavailable over plain HTTP and in synchronous mocks). */
+export function sha256Hex(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) | 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) | 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) | 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) | 0;
+    }
+    h0 = (h0 + a) | 0;
+    h1 = (h1 + b) | 0;
+    h2 = (h2 + c) | 0;
+    h3 = (h3 + d) | 0;
+    h4 = (h4 + e) | 0;
+    h5 = (h5 + f) | 0;
+    h6 = (h6 + g) | 0;
+    h7 = (h7 + h) | 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((x) => (x >>> 0).toString(16).padStart(8, "0")).join("");
+}
+
+export async function codeHash(code: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const buf = await subtle.digest("SHA-256", new TextEncoder().encode(code));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return sha256Hex(code);
+}
+
+function loadHashes(vault: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(hashesKey(vault));
+    const v = raw ? (JSON.parse(raw) as unknown) : {};
+    return v && typeof v === "object" ? (v as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveHashes(vault: string, hashes: Record<string, string>): void {
+  try {
+    localStorage.setItem(hashesKey(vault), JSON.stringify(hashes));
+  } catch {
+    /* quota, non-fatal */
+  }
+}
+
+/** Record the code the user just enabled, returning its SHA-256 hash. */
+export async function rememberPluginCode(vault: string, info: PluginInfo): Promise<string> {
+  const hashes = loadHashes(vault);
+  const h = await codeHash(info.code);
+  hashes[info.id] = h;
+  saveHashes(vault, hashes);
+  return h;
+}
+
+/** Split the enabled plugins into those safe to run and those whose code
+ * changed since they were enabled (which get switched off). A plugin enabled
+ * before hashes were recorded is trusted once and recorded now. */
+export async function vetEnabledPlugins(
+  vault: string,
+  infos: PluginInfo[],
+): Promise<{ run: PluginInfo[]; changed: PluginInfo[]; hashes: Record<string, string> }> {
+  const enabled = new Set(loadEnabled(vault));
+  const hashes = loadHashes(vault);
+  const run: PluginInfo[] = [];
+  const changed: PluginInfo[] = [];
+  const vettedHashes: Record<string, string> = {};
+  for (const info of infos) {
+    if (!enabled.has(info.id)) continue;
+    const h = await codeHash(info.code);
+    if (hashes[info.id] === undefined || hashes[info.id] === h) {
+      hashes[info.id] = h;
+      vettedHashes[info.id] = h;
+      run.push(info);
+    } else {
+      changed.push(info);
+      enabled.delete(info.id);
+    }
+  }
+  saveHashes(vault, hashes);
+  if (changed.length) saveEnabled(vault, [...enabled]);
+  return { run, changed, hashes: vettedHashes };
+}
+
+// Code-block languages that execute arbitrary JavaScript embedded in notes.
+// Each distinct block source hash requires explicit approval on this device
+// before running on render.
+const GATED_BLOCK_LANGS = new Set(["dataviewjs"]);
+const trustedBlocksKey = (vault: string) => `basalt.plugins.trustedBlocks.${vault}`;
+const blockHashCache = new Map<string, string>();
+let trustRev = 0;
+
+export function isGatedBlockLang(lang: string): boolean {
+  return GATED_BLOCK_LANGS.has(lang.toLowerCase());
+}
+
+export function normalizeBlockSource(source: string): string {
+  return source.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+}
+
+/** Monotonic counter bumped whenever per-vault trusted block hashes change. */
+export function trustedBlocksVersion(): number {
+  return trustRev;
+}
+
+export function loadTrustedBlockHashes(vault: string): string[] {
+  if (!vault) return [];
+  try {
+    const raw = localStorage.getItem(trustedBlocksKey(vault));
+    const arr = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTrustedBlockHashes(vault: string, hashes: string[]): void {
+  if (!vault) return;
+  try {
+    const key = trustedBlocksKey(vault);
+    const unique = [...new Set(hashes)];
+    if (unique.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(unique));
+  } catch {
+    /* quota, non-fatal */
+  }
+}
+
+export async function blockSourceHash(source: string): Promise<string> {
+  const norm = normalizeBlockSource(source);
+  const cached = blockHashCache.get(norm);
+  if (cached !== undefined) return cached;
+  const h = await codeHash(norm);
+  if (blockHashCache.size >= 2048) blockHashCache.clear();
+  blockHashCache.set(norm, h);
+  return h;
+}
+
+export async function isTrustedBlock(vault: string, source: string): Promise<boolean> {
+  if (!vault) return false;
+  const h = await blockSourceHash(source);
+  return loadTrustedBlockHashes(vault).includes(h);
+}
+
+export async function trustBlockSource(vault: string, source: string): Promise<string> {
+  const h = await blockSourceHash(source);
+  if (vault) {
+    const existing = loadTrustedBlockHashes(vault);
+    if (!existing.includes(h)) saveTrustedBlockHashes(vault, [...existing, h]);
+  }
+  trustRev++;
+  deps?.onRegistryChanged();
+  return h;
+}
+
+export function clearTrustedBlocks(vault: string): void {
+  if (!vault) return;
+  saveTrustedBlockHashes(vault, []);
+  trustRev++;
+  deps?.onRegistryChanged();
+}
+
+/** Render a plugin-registered code block into `el`. Returns false if no
+ * processor is registered for `lang`. Gated languages (e.g. dataviewjs) prompt
+ * for per-block approval on this device before executing unless already
+ * trusted for the open vault. */
+export function renderPluginBlock(
+  lang: string,
+  source: string,
+  el: HTMLElement,
+  ctx: { notePath: string },
+  errorClass: string,
+): boolean {
+  const fn = codeBlockProcessor(lang);
+  if (!fn) return false;
+  const invoke = () => {
+    el.classList?.remove(errorClass);
+    try {
+      fn(source, el, ctx);
+    } catch (e) {
+      el.classList?.add(errorClass);
+      el.textContent = `Plugin block error: ${e instanceof Error ? e.message : e}`;
+    }
+  };
+  if (!isGatedBlockLang(lang)) {
+    invoke();
+    return true;
+  }
+
+  const vault = deps?.vaultPath?.() ?? "";
+  const cached = blockHashCache.get(normalizeBlockSource(source));
+  if (vault && cached && loadTrustedBlockHashes(vault).includes(cached)) {
+    invoke();
+    return true;
+  }
+
+  let cancelled = false;
+  void blockSourceHash(source).then((h) => {
+    if (cancelled || ("isConnected" in el && el.isConnected === false)) return;
+    if (vault && loadTrustedBlockHashes(vault).includes(h)) {
+      invoke();
+      return;
+    }
+
+    const gate = document.createElement("div");
+    gate.className = "plugin-block-gate";
+    gate.setAttribute?.("role", "region");
+    gate.setAttribute?.("aria-label", `${lang} block requires approval`);
+
+    const msg = document.createElement("div");
+    msg.className = "plugin-block-gate-msg";
+    msg.textContent = `This ${lang} block hasn't been approved on this device. Note scripts run with full vault access.`;
+
+    const actions = document.createElement("div");
+    actions.className = "plugin-block-gate-actions";
+
+    const trustBtn = document.createElement("button");
+    trustBtn.type = "button";
+    trustBtn.className = "plugin-block-trust";
+    trustBtn.textContent = "Run & trust";
+
+    const onceBtn = document.createElement("button");
+    onceBtn.type = "button";
+    onceBtn.className = "plugin-block-once";
+    onceBtn.textContent = "Run once";
+
+    trustBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation?.();
+      cancelled = true;
+      trustBtn.disabled = true;
+      onceBtn.disabled = true;
+      void trustBlockSource(vault, source).then(() => {
+        // Without a host re-render loop, run directly in this element.
+        if (!deps || !vault) {
+          if (!("isConnected" in el) || el.isConnected !== false) {
+            el.replaceChildren();
+            invoke();
+          }
+        }
+      });
+    });
+
+    onceBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation?.();
+      cancelled = true;
+      el.replaceChildren();
+      invoke();
+    });
+
+    actions.append(trustBtn, onceBtn);
+
+    const preview = document.createElement("details");
+    preview.className = "plugin-block-preview";
+    const summary = document.createElement("summary");
+    summary.textContent = "Show code";
+    const pre = document.createElement("pre");
+    const code = document.createElement("code");
+    code.textContent = source;
+    pre.appendChild(code);
+    preview.append(summary, pre);
+
+    gate.append(msg, actions, preview);
+    el.replaceChildren(gate);
+  });
+
+  return true;
+}
+

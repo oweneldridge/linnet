@@ -1,0 +1,41 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "tab.md",
+    "at": {
+      "line": 1,
+      "ch": 4
+    },
+    "keys": "Shift-Tab"
+  },
+  {
+    "do": "key",
+    "path": "sp2.md",
+    "at": {
+      "line": 1,
+      "ch": 5
+    },
+    "keys": "Shift-Tab"
+  },
+  {
+    "do": "key",
+    "path": "sp4.md",
+    "at": {
+      "line": 1,
+      "ch": 7
+    },
+    "keys": "Shift-Tab"
+  },
+  {
+    "do": "key",
+    "path": "deep.md",
+    "at": {
+      "line": 2,
+      "ch": 5
+    },
+    "keys": "Shift-Tab"
+  }
+]

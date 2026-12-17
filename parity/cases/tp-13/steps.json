@@ -1,0 +1,20 @@
+[
+  {
+    "do": "command",
+    "name": "Templates: Insert template",
+    "path": "empty.md",
+    "note": "Before this step, turn on the Templates core plugin and set Template folder location to Templates. The settings file key is unconfirmed, so this is done by hand. In the picker, choose the template t."
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "command",
+    "name": "Templates: Insert template",
+    "path": "cmt.md",
+    "note": "In the picker, choose the template t."
+  },
+  {
+    "do": "wait"
+  }
+]

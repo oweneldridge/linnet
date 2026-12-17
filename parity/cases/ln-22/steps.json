@@ -1,0 +1,23 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "middle.md",
+    "at": {
+      "line": 1,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "jump.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  }
+]

@@ -58,6 +58,10 @@ describe("parseQuery", () => {
   it("parses TABLE WITHOUT ID, LIST expr, TASK, GROUP BY, FLATTEN", () => {
     expect(parseQuery("TABLE WITHOUT ID file.name").withoutId).toBe(true);
     expect(parseQuery("LIST file.link").listExpr).toBe("file.link");
+    expect(parseQuery("TABLEX nonsense FROM").error).toMatch(/Unknown query type: "TABLEX"/);
+    expect(parseQuery("LISTING").error).toMatch(/Unknown query type/);
+    expect(parseQuery("TASKS").error).toMatch(/Unknown query type/);
+    expect(parseQuery("table file.name").error).toBeUndefined();
     expect(parseQuery("TASK WHERE !checked").kind).toBe("TASK");
     expect(parseQuery("LIST GROUP BY status").groupBy).toBe("status");
     const fl = parseQuery("LIST FROM #x FLATTEN file.tags AS tag");
@@ -354,5 +358,109 @@ describe("review fixes (DoS + correctness)", () => {
     expect(ev('contains(xs, "Apple")', c)).toBe(true);
     expect(ev('contains(xs, "apple")', c)).toBe(false);
     expect(ev('icontains(xs, "apple")', c)).toBe(true);
+  });
+
+  it("supports file.inlinks, file.outlinks, and file.aliases via callbacks and fallbacks", () => {
+    const qa = row({ path: "QA.md", basename: "QA", properties: { aliases: ["qa-alias", "qa-2"] } });
+    const qb = row({ path: "QB.md", basename: "QB", backlinks: () => ["QA.md"] });
+    const qc = row({ path: "QC.md", basename: "QC", properties: { alias: "single-a, single-b" } });
+    const withCallbacks = runQuery(
+      parseQuery("TABLE length(file.inlinks) AS In, length(file.outlinks) AS Out, file.aliases AS Al SORT file.name ASC"),
+      {
+        rows: [qa, qb, qc],
+        selfPath: "QA.md",
+        tasksOf: () => [],
+        inlinksOf: (p) =>
+          p === "QB.md"
+            ? [new LinkVal("QA.md", "QA")]
+            : p === "QC.md"
+              ? [new LinkVal("QA.md", "QA"), new LinkVal("QB.md", "QB")]
+              : [],
+        outlinksOf: (p) =>
+          p === "QA.md"
+            ? [new LinkVal("QB.md", "QB"), new LinkVal("QC.md", "QC")]
+            : p === "QB.md"
+              ? [new LinkVal("QC.md", "QC")]
+              : [],
+        aliasesOf: (p) => (p === "QA.md" ? ["qa-alias", "qa-2"] : []),
+      },
+    );
+    expect(withCallbacks.rows.map((r) => [r.row.basename, ...r.cells])).toEqual([
+      ["QA", 0, 2, ["qa-alias", "qa-2"]],
+      ["QB", 1, 1, []],
+      ["QC", 2, 0, []],
+    ]);
+
+    const whereInlinks = runQuery(parseQuery("LIST WHERE length(file.inlinks) > 0"), {
+      rows: [qa, qb, qc],
+      selfPath: "QA.md",
+      tasksOf: () => [],
+    });
+    expect(whereInlinks.rows.map((r) => r.row.basename)).toEqual(["QB"]);
+
+    const containsOut = runQuery(parseQuery("LIST WHERE contains(file.outlinks, [[QC]])"), {
+      rows: [qa, qb, qc],
+      selfPath: "QA.md",
+      tasksOf: () => [],
+      outlinksOf: (p) => (p === "QA.md" ? [new LinkVal("QC.md", "QC")] : []),
+    });
+    expect(containsOut.rows.map((r) => r.row.basename)).toEqual(["QA"]);
+    expect(evalQueryExpr("file.aliases", ctx(qc))).toEqual(["single-a", "single-b"]);
+  });
+
+  it("FROM outgoing([[X]]) resolves notes X links to (callback and fallback)", () => {
+    const qa = row({ path: "QA.md", basename: "QA", linkKeys: ["qb", "qc"] });
+    const qb = row({ path: "QB.md", basename: "QB", linkKeys: ["qc"] });
+    const qc = row({ path: "QC.md", basename: "QC", linkKeys: [] });
+    const rFallback = runQuery(parseQuery("LIST FROM outgoing([[QA]]) SORT file.name ASC"), {
+      rows: [qa, qb, qc],
+      selfPath: "Q.md",
+      tasksOf: () => [],
+    });
+    expect(rFallback.rows.map((r) => r.row.basename)).toEqual(["QB", "QC"]);
+
+    const rCombo = runQuery(parseQuery("LIST FROM outgoing([[QA]]) and -outgoing([[QB]]) SORT file.name ASC"), {
+      rows: [qa, qb, qc],
+      selfPath: "Q.md",
+      tasksOf: () => [],
+      outgoingFrom: (t) =>
+        t === "QA" ? new Set(["QB.md", "QC.md"]) : t === "QB" ? new Set(["QC.md"]) : new Set(),
+    });
+    expect(rCombo.rows.map((r) => r.row.basename)).toEqual(["QB"]);
+  });
+
+  it("supports startswith/endswith and collects runtime unknown-function errors", () => {
+    const qa = row({ path: "QA.md", basename: "QA" });
+    const ob = row({ path: "Other.md", basename: "Other" });
+    expect(evalQueryExpr('startswith("Alpha", "Al")', ctx())).toBe(true);
+    expect(evalQueryExpr('startswith("Alpha", "Be")', ctx())).toBe(false);
+    expect(evalQueryExpr('endswith("Alpha", "pha")', ctx())).toBe(true);
+    expect(evalQueryExpr('endswith("Alpha", "ph")', ctx())).toBe(false);
+
+    const ok = runQuery(parseQuery('LIST WHERE startswith(file.name, "Q")'), {
+      rows: [qa, ob],
+      selfPath: "QA.md",
+      tasksOf: () => [],
+    });
+    expect(ok.rows.map((r) => r.row.basename)).toEqual(["QA"]);
+    expect(ok.errors).toEqual([]);
+
+    const bad = runQuery(parseQuery("LIST WHERE bogusfn(file.name)"), {
+      rows: [qa, ob],
+      selfPath: "QA.md",
+      tasksOf: () => [],
+    });
+    expect(bad.rows).toEqual([]);
+    expect(bad.errors.some((e) => /unknown function bogusfn\(\)/.test(e))).toBe(true);
+  });
+});
+
+describe("extractTasks", () => {
+  it("skips checkboxes inside code fences and frontmatter", () => {
+    const doc = ["---", "todo: \"- [ ] not a task\"", "---", "- [ ] real", "```markdown", "- [ ] example only", "```", "- [x] done"].join("\n");
+    expect(extractTasks(doc, "N.md").map((t) => [t.text, t.line])).toEqual([
+      ["real", 3],
+      ["done", 7],
+    ]);
   });
 });

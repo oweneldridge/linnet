@@ -1,0 +1,9 @@
+{
+  "title": "A rename to a name with a lone % and a space, and one like an escape",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

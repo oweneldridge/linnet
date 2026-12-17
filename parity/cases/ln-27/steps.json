@@ -1,0 +1,41 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "zero.md",
+    "at": {
+      "line": 0,
+      "ch": 5
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "width.md",
+    "at": {
+      "line": 0,
+      "ch": 6
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "nines.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "big.md",
+    "at": {
+      "line": 0,
+      "ch": 12
+    },
+    "keys": "Enter"
+  }
+]

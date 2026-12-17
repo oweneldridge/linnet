@@ -1,0 +1,16 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-artificial-intelligence",
+    "what": "backlinks",
+    "path": "Artificial Intelligence.md"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved",
+    "what": "unresolved"
+  }
+]

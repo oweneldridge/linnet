@@ -1,0 +1,41 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "first.md",
+    "at": {
+      "line": 0,
+      "ch": 0
+    },
+    "keys": "Mod-Shift-k"
+  },
+  {
+    "do": "key",
+    "path": "five.md",
+    "at": {
+      "line": 0,
+      "ch": 0
+    },
+    "keys": "Mod-Shift-k"
+  },
+  {
+    "do": "key",
+    "path": "last.md",
+    "at": {
+      "line": 2,
+      "ch": 0
+    },
+    "keys": "Mod-Shift-k"
+  },
+  {
+    "do": "key",
+    "path": "parent.md",
+    "at": {
+      "line": 0,
+      "ch": 0
+    },
+    "keys": "Mod-Shift-k"
+  }
+]

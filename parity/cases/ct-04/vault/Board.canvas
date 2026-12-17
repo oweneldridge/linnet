@@ -1,0 +1,25 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "file",
+      "x": 0,
+      "y": 0,
+      "width": 400,
+      "height": 200,
+      "file": "Target.md",
+      "subpath": "#Heading"
+    },
+    {
+      "id": "n2",
+      "type": "file",
+      "x": 500,
+      "y": 0,
+      "width": 400,
+      "height": 200,
+      "file": "Target.md",
+      "subpath": "#^blk1"
+    }
+  ],
+  "edges": []
+}

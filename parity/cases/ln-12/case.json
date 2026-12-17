@@ -1,0 +1,9 @@
+{
+  "title": "Enter in a list with mixed delimiters",
+  "source": "https://spec.commonmark.org/0.31.2/#lists",
+  "obsidian": "1.14",
+  "tags": [
+    "list-renumbering",
+    "manual"
+  ]
+}

@@ -3,6 +3,7 @@ import {
   parseProperties,
   parseBase,
   serializeBase,
+  listOptions,
   validateExpr,
   asFlatFilter,
   fromFlat,
@@ -746,5 +747,242 @@ describe("validateExpr", () => {
   it("flags an unknown top-level function", () => {
     expect(validateExpr("frobnicate(1)")).toMatch(/unknown function/);
     expect(validateExpr("date(now())")).toBeNull(); // known fns nest fine
+  });
+});
+
+describe("Bases vocabulary added in Obsidian 1.9 to 1.10", () => {
+  it("median and stddev on lists", () => {
+    const c = mkCtx({
+      properties: {
+        odd: [10, 2, 4],
+        even: [10, 1, 2, 4],
+        single: [7],
+        empty: [],
+        mixed: [null, "skip", 9, 3, 5, "42"],
+        samples: [2, 4, 4, 4, 5, 5, 7, 9],
+        one: [42],
+        nonNumeric: ["nope", null, true],
+      },
+    });
+    expect(ev("odd.median()", c)).toBe(4);
+    expect(ev("even.median()", c)).toBe(3);
+    expect(ev("single.median()", c)).toBe(7);
+    expect(ev("empty.median()", c)).toBeNull();
+    expect(ev("mixed.median()", c)).toBe(5);
+    expect(ev("samples.stddev()", c)).toBe(2);
+    expect(ev("one.stddev()", c)).toBe(0);
+    expect(ev("empty.stddev()", c)).toBeNull();
+    expect(ev("nonNumeric.stddev()", c)).toBeNull();
+  });
+  it("file.backlinks and file.embeds come from the row's accessors", () => {
+    const ctx = mkCtx({ backlinks: () => ["Daily/2026-10-03", "Index"], embeds: () => ["pic.png"] });
+    expect(ev("file.backlinks.length", ctx)).toBe(2);
+    expect(toText(ev("file.backlinks", ctx))).toContain("Index");
+    expect(toText(ev("file.embeds", ctx))).toContain("pic.png");
+    expect(ev("file.backlinks.length", mkCtx())).toBe(0);
+  });
+  it("a Stddev and Median table summary", () => {
+    const def = parseBase(`views:
+  - type: table
+    name: Stats
+    order: [score]
+    summaries:
+      score: Stddev
+`)!;
+    const rows = [2, 4, 4, 4, 5, 5, 7, 9].map((score, i) =>
+      row({ path: `N${i}.md`, name: `N${i}.md`, basename: `N${i}`, properties: { score } }),
+    );
+    expect(runView(def, def.views[0], rows, { nowMs: NOW }).summary).toEqual(["2"]);
+
+    const medDef = parseBase(`views:
+  - type: table
+    name: Stats
+    order: [score]
+    summaries:
+      score: Median
+`)!;
+    expect(runView(medDef, medDef.views[0], rows, { nowMs: NOW }).summary).toEqual(["4.5"]);
+    expect(runView(def, def.views[0], rows.slice(0, 1), { nowMs: NOW }).summary).toEqual(["0"]);
+    expect(runView(def, def.views[0], [], { nowMs: NOW }).summary).toBeNull();
+  });
+});
+
+describe("this (the file a base is shown for)", () => {
+  const alpha = row({ path: "Projects/Alpha.md", name: "Alpha.md", basename: "Alpha", folder: "Projects", properties: { status: "active", "due-date": "2026-10-10" } });
+  const withThis = (over: Partial<BaseRow> = {}) => ({ ...mkCtx(over), thisRow: alpha });
+  it("reads the embedding file's name and properties", () => {
+    expect(ev("this.file.name", withThis())).toBe("Alpha.md");
+    expect(ev("this.file.folder", withThis())).toBe("Projects");
+    expect(ev("this.status", withThis())).toBe("active");
+    expect(ev('this["due-date"]', withThis())).toBe("2026-10-10");
+  });
+  it("is null when the base isn't shown for a file", () => {
+    expect(ev("this", mkCtx())).toBeNull();
+    expect(ev("this.file.name", mkCtx())).toBeNull();
+  });
+  it("filters rows that link to the embedding note", () => {
+    const def = parseBase("filters: 'file.hasLink(this.file)'\nviews:\n  - type: table\n    order: [file.name]\n")!;
+    const rows = [
+      row({ path: "A.md", name: "A.md", basename: "A", linkKeys: ["alpha", "projects/alpha"] }),
+      row({ path: "B.md", name: "B.md", basename: "B", linkKeys: ["beta"] }),
+      row({ path: "C.md", name: "C.md", basename: "C", linkKeys: ["projects/alpha"] }),
+    ];
+    const res = runView(def, def.views[0], rows, { nowMs: NOW, thisRow: alpha });
+    expect(res.rows.map((r) => r.row.path)).toEqual(["A.md", "C.md"]);
+    expect(runView(def, def.views[0], rows, { nowMs: NOW }).total).toBe(0);
+  });
+});
+
+describe("groupOrder (Obsidian 1.14)", () => {
+  const src = "views:\n  - type: table\n    name: T\n    groupBy:\n      property: status\n      direction: ASC\n    groupOrder:\n      - todo\n      - done\n";
+  it("is kept while the view still groups by the same property", () => {
+    const def = parseBase(src)!;
+    const out = serializeBase({ ...def, views: [{ ...def.views[0], limit: 5 }] });
+    expect(out).toContain("groupOrder");
+  });
+  it("is dropped when the group property changes or grouping is removed", () => {
+    const def = parseBase(src)!;
+    const regrouped = serializeBase({ ...def, views: [{ ...def.views[0], groupBy: { property: "owner", direction: "ASC" } }] });
+    expect(regrouped).not.toContain("groupOrder");
+    const ungrouped = serializeBase({ ...def, views: [{ ...def.views[0], groupBy: undefined }] });
+    expect(ungrouped).not.toContain("groupOrder");
+  });
+});
+
+describe("list view options", () => {
+  const parseFirst = (yaml: string) => {
+    const def = parseBase(yaml);
+    if (!def) throw new Error("Expected parsed BaseDef");
+    expect(def.views).toHaveLength(1);
+    return listOptions(def.views[0]);
+  };
+
+  it("defaults to bullet markers, no indent, and comma-space separator", () => {
+    expect(parseFirst("views:\n  - type: list\n    name: L\n")).toEqual({
+      markers: "bullet",
+      indent: false,
+      separator: ", ",
+    });
+  });
+
+  it("reads markers, indentProperties, and separator from parsed YAML", () => {
+    expect(
+      parseFirst(`views:
+  - type: list
+    name: L
+    markers: number
+    indentProperties: true
+    separator: " / "
+`),
+    ).toEqual({
+      markers: "number",
+      indent: true,
+      separator: " / ",
+    });
+
+    expect(
+      parseFirst(`views:
+  - type: list
+    name: L
+    markers: numbers
+    indentProperties: "yes"
+`),
+    ).toEqual({
+      markers: "number",
+      indent: false,
+      separator: ", ",
+    });
+
+    expect(
+      parseFirst(`views:
+  - type: list
+    name: L
+    markers: none
+    separator: " "
+`),
+    ).toEqual({
+      markers: "none",
+      indent: false,
+      separator: " ",
+    });
+  });
+
+  it("falls back to defaults on unknown markers or empty separator", () => {
+    expect(
+      parseFirst(`views:
+  - type: list
+    name: L
+    markers: dashed
+    separator: ""
+`),
+    ).toEqual({
+      markers: "bullet",
+      indent: false,
+      separator: ", ",
+    });
+
+    expect(
+      parseFirst(`views:
+  - type: list
+    name: L
+    markers: bullets
+`),
+    ).toEqual({
+      markers: "bullet",
+      indent: false,
+      separator: ", ",
+    });
+  });
+
+  it("preserves list options across parseBase and serializeBase", () => {
+    const yaml = `views:
+  - type: list
+    name: L
+    markers: number
+    indentProperties: true
+    separator: " | "
+`;
+    const def = parseBase(yaml);
+    if (!def) throw new Error("Expected parsed BaseDef");
+    const saved = serializeBase(def);
+    const reparsed = parseBase(saved);
+    if (!reparsed) throw new Error("Expected re-parsed BaseDef");
+    expect(listOptions(reparsed.views[0])).toEqual({
+      markers: "number",
+      indent: true,
+      separator: " | ",
+    });
+  });
+});
+
+describe("serializeBase keeps views it didn't change", () => {
+  const src = [
+    "views:",
+    "  - type: table",
+    "    name: First",
+    "  # the second view",
+    "  - type: cards",
+    "    name: Second",
+    "    order: [file.name, status] # flow style",
+    "    limit: 5",
+    "",
+  ].join("\n");
+  const second = ["  # the second view", "  - type: cards", "    name: Second", "    order: [file.name, status] # flow style"];
+
+  it("editing one view leaves the others byte for byte", () => {
+    const def = parseBase(src)!;
+    const out = serializeBase({ ...def, views: def.views.map((v, i) => (i === 0 ? { ...v, limit: 3 } : v)) });
+    for (const line of second) expect(out).toContain(line);
+    expect(parseBase(out)!.views[0].limit).toBe(3);
+  });
+
+  it("deleting or adding a view keeps the rest", () => {
+    const def = parseBase(src)!;
+    const dropped = serializeBase({ ...def, views: def.views.slice(1) });
+    expect(dropped).toContain("order: [file.name, status] # flow style");
+    expect(parseBase(dropped)!.views.map((v) => v.name)).toEqual(["Second"]);
+    const added = serializeBase({ ...def, views: [...def.views, { type: "list", name: "Third" }] });
+    for (const line of second) expect(added).toContain(line);
+    expect(parseBase(added)!.views.map((v) => v.name)).toEqual(["First", "Second", "Third"]);
   });
 });

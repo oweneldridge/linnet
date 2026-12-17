@@ -1,0 +1,6 @@
+{
+	"nodes":[
+		{"id":"n1","type":"group","x":0,"y":0,"width":600,"height":400,"label":"[[Target]]","background":"img2.png"}
+	],
+	"edges":[]
+}

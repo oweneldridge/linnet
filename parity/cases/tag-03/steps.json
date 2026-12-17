@@ -1,0 +1,23 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "before",
+    "what": "tags"
+  },
+  {
+    "do": "rename",
+    "path": "A.md",
+    "to": "Z.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "after",
+    "what": "tags"
+  }
+]

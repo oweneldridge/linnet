@@ -1,0 +1,9 @@
+{
+  "title": "Wikilink starting with ../ and climbing past the root",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

@@ -21,8 +21,7 @@ export interface TemplateCtx {
   ctime: number;
   /** "Now" in ms — injectable for tests. */
   now: number;
-  /** Default `{{date}}` / `{{time}}` formats from the vault's core Templates
-   * settings (`.obsidian/templates.json`); Obsidian's own defaults when unset. */
+  /** Formats for {{date}} and {{time}}. Unset uses YYYY-MM-DD and HH:mm, per the Templates help page. */
   dateFormat?: string;
   timeFormat?: string;
   /** Resolve a `tp.system.prompt(...)`; return null = user cancelled. */

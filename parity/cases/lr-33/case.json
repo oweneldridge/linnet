@@ -1,0 +1,9 @@
+{
+  "title": "Rename rewrites each link form",
+  "source": "https://help.obsidian.md/manage-notes",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

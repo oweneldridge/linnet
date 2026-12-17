@@ -1,0 +1,9 @@
+{
+  "title": "Which ASCII punctuation escapes hide their backslash",
+  "source": "https://spec.commonmark.org/0.31.2/#backslash-escapes",
+  "obsidian": "1.14",
+  "tags": [
+    "escape-comment-display",
+    "manual"
+  ]
+}

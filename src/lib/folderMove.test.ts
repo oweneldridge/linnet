@@ -1,195 +1,154 @@
-// Regression tests for the single-pass folder-move link rewrite. These use the
-// REAL VaultIndex resolver against a hand-built mini-vault, so they exercise the
-// exact decision the app makes: rewrite ONLY the links whose resolution the move
-// changed, leaving intra-folder and still-resolving links untouched. This is a
-// shared-vault write path — the bugs here silently break links.
 import { describe, expect, it } from "vitest";
-import { VaultIndex } from "./vaultIndex";
-import { folderMoveMapper, rewriteLinks, type FolderMoveCtx } from "./rename";
-import type { LinkFormat } from "./rename";
 import { resolveAttachment } from "./attachments";
-import type { VaultNote } from "./vault";
+import {
+  folderMoveMapper,
+  linkTargetFor,
+  linkTargetForFormat,
+  relativeLinkTarget,
+  rewriteLinks,
+  type FolderMoveCtx,
+} from "./rename";
+import type { Attachment, VaultNote } from "./vault";
+import { VaultIndex } from "./vaultIndex";
 
-const note = (rel: string, content = ""): VaultNote => ({
-  path: `/v/${rel}`,
-  rel,
-  name: rel.split("/").pop()!.replace(/\.md$/, ""),
-  content,
-});
+function makeNote(rel: string, content = ""): VaultNote {
+  return {
+    path: `/v/${rel}`,
+    rel,
+    name: rel.split("/").pop()!.replace(/\.md$/i, ""),
+    content,
+  };
+}
 
-/** Simulate moving folder `from`→`to` and rewrite `source`'s links. Returns the
- * new content (or the original if nothing changed). */
-function moveAndRewrite(
+function makeAtt(rel: string): Attachment {
+  return {
+    path: `/v/${rel}`,
+    rel,
+    name: rel.split("/").pop()!,
+  };
+}
+
+function runFolderMove(
   preNotes: VaultNote[],
-  from: string,
-  to: string,
-  sourceRel: string,
-  format: LinkFormat = "shortest",
-): string {
-  const swap = (rel: string) => (rel.startsWith(`${from}/`) ? to + rel.slice(from.length) : rel);
-  const movedNewPathByOld = new Map<string, string>();
-  const postNotes = preNotes.map((n) => {
-    if (!n.rel.startsWith(`${from}/`)) return n;
-    const nrel = swap(n.rel);
-    const np = `/v/${nrel}`;
-    movedNewPathByOld.set(n.path, np);
-    return { ...n, rel: nrel, path: np, name: nrel.split("/").pop()!.replace(/\.md$/, "") };
-  });
-  const preIndex = new VaultIndex();
-  preIndex.build(preNotes);
-  const postIndex = new VaultIndex();
-  postIndex.build(postNotes);
+  postNotes: VaultNote[],
+  moveNoteMap: Map<string, string>,
+  opts: {
+    format?: "shortest" | "relative" | "absolute";
+    preAtts?: Attachment[];
+    postAtts?: Attachment[];
+    moveAttMap?: Map<string, string>;
+  } = {},
+) {
+  const preIdx = new VaultIndex();
+  preIdx.build(preNotes);
+  const postIdx = new VaultIndex();
+  postIdx.build(postNotes);
+  const relPre = new Map([...preNotes, ...(opts.preAtts ?? [])].map((f) => [f.path, f.rel]));
+  const relPost = new Map([...postNotes, ...(opts.postAtts ?? [])].map((f) => [f.path, f.rel]));
   const postByPath = new Map(postNotes.map((n) => [n.path, n]));
+  const postAttByPath = new Map((opts.postAtts ?? []).map((a) => [a.path, a]));
   const ctx: FolderMoveCtx = {
-    resolvePre: (raw, f) => preIndex.resolve(raw, f),
-    resolvePost: (raw, f) => postIndex.resolve(raw, f),
-    movedNewPathByOld,
+    resolvePre: (raw, from) => preIdx.resolveFromRel(raw, relPre.get(from) ?? null),
+    resolvePost: (raw, from) => postIdx.resolveFromRel(raw, relPost.get(from) ?? null),
+    movedNewPathByOld: moveNoteMap,
     noteAt: (p) => postByPath.get(p),
     nameTaken: (name, except) =>
       postNotes.some((n) => n.path !== except && n.name.toLowerCase() === name.toLowerCase()),
-    format,
-  };
-  const srcPre = preNotes.find((n) => n.rel === sourceRel)!;
-  const srcPost = postNotes.find((n) => n.path === (movedNewPathByOld.get(srcPre.path) ?? srcPre.path))!;
-  const mapper = folderMoveMapper(ctx, srcPre.path, srcPost.path, srcPost.rel);
-  return rewriteLinks(srcPost.content, mapper) ?? srcPost.content;
-}
-
-describe("folder-move link rewrite (shortest format)", () => {
-  it("leaves a bare link to a moved note alone (name unchanged → still resolves)", () => {
-    const notes = [note("proj/a.md", "see [[b]]"), note("proj/b.md"), note("top.md")];
-    // move proj → archive/proj; a's bare [[b]] still resolves (both moved together)
-    expect(moveAndRewrite(notes, "proj", "archive/proj", "proj/a.md")).toBe("see [[b]]");
-  });
-
-  it("leaves an intra-folder relative link untouched (moved as a unit)", () => {
-    const notes = [note("proj/a.md", "see [[./b]]"), note("proj/b.md")];
-    expect(moveAndRewrite(notes, "proj", "archive/proj", "proj/a.md")).toBe("see [[./b]]");
-  });
-
-  it("leaves a folder-qualified link that still suffix-resolves to the moved note", () => {
-    const notes = [note("top.md", "see [[proj/b]]"), note("proj/b.md")];
-    // Obsidian resolves `proj/b` by path SUFFIX, so it still reaches
-    // archive/proj/b.md after the move — no rewrite needed (and none made).
-    const out = moveAndRewrite(notes, "proj", "archive/proj", "top.md");
-    expect(out).toBe("see [[proj/b]]");
-    const post = [note("top.md", out), note("archive/proj/b.md")];
-    const idx = new VaultIndex();
-    idx.build(post);
-    expect(idx.resolve("proj/b", "/v/top.md")).toBe("/v/archive/proj/b.md");
-  });
-
-  it("rewrites a ROOT-ANCHORED link that breaks (exact rel, not suffix)", () => {
-    const notes = [note("top.md", "see [[/proj/b]]"), note("proj/b.md")];
-    const out = moveAndRewrite(notes, "proj", "archive/proj", "top.md");
-    expect(out).not.toBe("see [[/proj/b]]"); // /proj/b.md no longer exists → rewritten
-    const target = /\[\[([^\]]+)\]\]/.exec(out)![1];
-    const post = [note("top.md", out), note("archive/proj/b.md")];
-    const idx = new VaultIndex();
-    idx.build(post);
-    expect(idx.resolve(target, "/v/top.md")).toBe("/v/archive/proj/b.md");
-  });
-
-  it("rewrites a link that would now MIS-resolve to a same-named unmoved note", () => {
-    // A second proj/b outside the moved folder: after the move, [[proj/b]] from
-    // top could suffix-match the unmoved deep/proj/b instead → must rewrite.
-    const notes = [note("top.md", "see [[proj/b]]"), note("proj/b.md"), note("deep/proj/b.md")];
-    const out = moveAndRewrite(notes, "proj", "aa/proj", "top.md");
-    const target = /\[\[([^\]]+)\]\]/.exec(out)![1];
-    const post = [note("top.md", out), note("aa/proj/b.md"), note("deep/proj/b.md")];
-    const idx = new VaultIndex();
-    idx.build(post);
-    expect(idx.resolve(target, "/v/top.md")).toBe("/v/aa/proj/b.md"); // the moved one
-  });
-
-  it("rewrites a relative link that pointed OUT of the moved folder", () => {
-    // proj/a links to a sibling OUTSIDE proj via ../top; after moving proj deeper
-    // that relative path breaks and must be rewritten to still reach top.
-    const notes = [note("proj/a.md", "up [[../top]]"), note("top.md")];
-    const out = moveAndRewrite(notes, "proj", "archive/proj", "proj/a.md");
-    const post = [note("archive/proj/a.md", out), note("top.md")];
-    const idx = new VaultIndex();
-    idx.build(post);
-    const target = /\[\[([^\]]+)\]\]/.exec(out)![1];
-    expect(idx.resolve(target, "/v/archive/proj/a.md")).toBe("/v/top.md");
-  });
-
-});
-
-describe("folder-move link rewrite (absolute format)", () => {
-  it("rewrites a broken root-anchored link to the moved note's full path", () => {
-    const notes = [note("top.md", "see [[/proj/b]]"), note("proj/b.md")];
-    const out = moveAndRewrite(notes, "proj", "archive/proj", "top.md", "absolute");
-    expect(out).toContain("archive/proj/b");
-  });
-});
-
-/** Move helper that also rewrites ATTACHMENT-referencing links. */
-function moveWithAtts(
-  preNotes: VaultNote[],
-  atts: { rel: string }[],
-  from: string,
-  to: string,
-  sourceRel: string,
-): string {
-  const swap = (rel: string) => (rel.startsWith(`${from}/`) ? to + rel.slice(from.length) : rel);
-  const preAtts = atts.map((a) => ({ path: `/v/${a.rel}`, rel: a.rel, name: a.rel.split("/").pop()! }));
-  const postAtts = preAtts.map((a) =>
-    a.rel.startsWith(`${from}/`) ? { ...a, rel: swap(a.rel), path: `/v/${swap(a.rel)}` } : a,
-  );
-  const movedAttNewPathByOld = new Map<string, string>();
-  for (const a of preAtts) if (a.rel.startsWith(`${from}/`)) movedAttNewPathByOld.set(a.path, `/v/${swap(a.rel)}`);
-  const postAttByPath = new Map(postAtts.map((a) => [a.path, a]));
-  const preIndex = new VaultIndex();
-  preIndex.build(preNotes);
-  const postNotes = preNotes.map((n) =>
-    n.rel.startsWith(`${from}/`) ? { ...n, rel: swap(n.rel), path: `/v/${swap(n.rel)}` } : n,
-  );
-  const postIndex = new VaultIndex();
-  postIndex.build(postNotes);
-  const ctx: FolderMoveCtx = {
-    resolvePre: (raw, f) => preIndex.resolve(raw, f),
-    resolvePost: (raw, f) => postIndex.resolve(raw, f),
-    movedNewPathByOld: new Map(),
-    noteAt: () => undefined,
-    nameTaken: () => false,
-    format: "shortest",
-    resolveAttPre: (raw) => resolveAttachment(preAtts, raw)?.path ?? null,
-    resolveAttPost: (raw) => resolveAttachment(postAtts, raw)?.path ?? null,
-    movedAttNewPathByOld,
+    format: opts.format ?? "shortest",
+    resolveAttPre: (raw, from, lit) =>
+      resolveAttachment(opts.preAtts ?? [], raw, relPre.get(from) ?? null, lit)?.path ?? null,
+    resolveAttPost: (raw, from, lit) =>
+      resolveAttachment(opts.postAtts ?? [], raw, relPost.get(from) ?? null, lit)?.path ?? null,
+    movedAttNewPathByOld: opts.moveAttMap,
     attAt: (p) => postAttByPath.get(p),
     attNameTaken: (name, except) =>
-      postAtts.some((a) => a.path !== except && a.name.toLowerCase() === name.toLowerCase()),
+      (opts.postAtts ?? []).some((a) => a.path !== except && a.name.toLowerCase() === name.toLowerCase()),
   };
-  const src = preNotes.find((n) => n.rel === sourceRel)!;
-  const srcPost = postNotes.find((n) => n.path === (n.rel === sourceRel ? src.path : n.path))!;
-  const mapper = folderMoveMapper(ctx, src.path, srcPost.path, srcPost.rel);
-  return rewriteLinks(src.content, mapper) ?? src.content;
+  return ctx;
 }
 
-describe("folder-move attachment link rewrite", () => {
-  it("rewrites a folder-qualified embed to a moved attachment on a RENAME", () => {
-    // proj → newproj: the folder segment changes, so `proj/pic.png` no longer
-    // suffix-resolves; the embed must be rewritten to reach newproj/pic.png.
-    const out = moveWithAtts([note("top.md", "![[proj/pic.png]]")], [{ rel: "proj/pic.png" }], "proj", "newproj", "top.md");
-    expect(out).not.toBe("![[proj/pic.png]]");
-    expect(out).toContain("pic.png");
+describe("folderMoveMapper and own links on move (ol-02..11)", () => {
+  it("ol-02: disambiguates bare link when destination folder shadows the name", () => {
+    const pre = [makeNote("Docs/Note.md", "[[Sibling]]"), makeNote("Docs/Sibling.md"), makeNote("Other/Sibling.md")];
+    const movedNote = makeNote("Other/Note.md", "[[Sibling]]");
+    const post = [movedNote, pre[1], pre[2]];
+    const ctx = runFolderMove(pre, post, new Map([["/v/Docs/Note.md", "/v/Other/Note.md"]]));
+    const mapper = folderMoveMapper(ctx, "/v/Docs/Note.md", "/v/Other/Note.md", "Other/Note.md");
+    expect(rewriteLinks("[[Sibling]]", mapper)).toBe("[[Docs/Sibling]]");
   });
 
-  it("leaves a bare attachment embed alone (name still resolves)", () => {
-    const out = moveWithAtts([note("top.md", "![[pic.png]]")], [{ rel: "proj/pic.png" }], "proj", "newproj", "top.md");
-    expect(out).toBe("![[pic.png]]");
+  it("ol-03..08, ol-10: keeps own links unchanged when they still resolve post-move under every format", () => {
+    const pre = [
+      makeNote("Docs/Note.md"),
+      makeNote("Docs/Sibling.md", "# H\n\ntext ^id"),
+      makeNote("Root.md"),
+      makeNote("Docs/Deep/Leaf.md"),
+      makeNote("Docs/My Sibling.md"),
+    ];
+    const moved = makeNote("Other/Note.md");
+    const post = [moved, ...pre.slice(1)];
+    const preAtts = [makeAtt("Docs/pic.png")];
+    const moveMap = new Map([["/v/Docs/Note.md", "/v/Other/Note.md"]]);
+
+    for (const format of ["shortest", "relative", "absolute"] as const) {
+      const ctx = runFolderMove(pre, post, moveMap, { format, preAtts, postAtts: preAtts });
+      const mapper = folderMoveMapper(ctx, "/v/Docs/Note.md", "/v/Other/Note.md", "Other/Note.md");
+      const doc = [
+        "[[Sibling]] [[Root]] [[Deep/Leaf]]",
+        "[t](Sibling.md) [t](../Root.md) [t](Docs/Deep/Leaf.md) [t](My%20Sibling.md)",
+        "![[pic.png]] ![[Docs/pic.png]] ![[Sibling#H]] ![alt](pic.png) ![[pic.png|100]]",
+        "[[Sibling#H|shown]] [[Sibling#^id]] [t](Sibling.md#H)",
+        '---\nlink: "[[Sibling]]"\n---',
+      ].join("\n");
+      expect(rewriteLinks(doc, mapper), format).toBeNull();
+    }
   });
 
-  it("leaves a folder-qualified embed alone on a MOVE (suffix survives)", () => {
-    // proj → archive/proj keeps `proj` in the path, so `proj/pic.png` still resolves.
-    const out = moveWithAtts(
-      [note("top.md", "![[proj/pic.png]]")],
-      [{ rel: "proj/pic.png" }],
-      "proj",
-      "archive/proj",
-      "top.md",
+  it("ol-09: rewrites broken folder-qualified self-link while leaving bare self-link alone", () => {
+    const pre = [makeNote("Docs/Note.md")];
+    const post = [makeNote("Other/Note.md")];
+    const ctx = runFolderMove(pre, post, new Map([["/v/Docs/Note.md", "/v/Other/Note.md"]]));
+    const mapper = folderMoveMapper(ctx, "/v/Docs/Note.md", "/v/Other/Note.md", "Other/Note.md");
+    expect(rewriteLinks("# H\n\n[[#H]] [[Note#H]] [[Docs/Note]] [t](#H)", mapper)).toBe(
+      "# H\n\n[[#H]] [[Note#H]] [[Note]] [t](#H)",
     );
-    expect(out).toBe("![[proj/pic.png]]");
+  });
+
+  it("ol-11: leaves unresolved links unchanged on move", () => {
+    const pre = [makeNote("Docs/Note.md")];
+    const post = [makeNote("Other/Note.md")];
+    const ctx = runFolderMove(pre, post, new Map([["/v/Docs/Note.md", "/v/Other/Note.md"]]));
+    const mapper = folderMoveMapper(ctx, "/v/Docs/Note.md", "/v/Other/Note.md", "Other/Note.md");
+    expect(rewriteLinks("[[Missing]] [[Docs/Missing]] [t](Missing.md)", mapper)).toBeNull();
+  });
+
+  it("rewrites moved attachment links and extensionless Markdown links on folder move (Bug #4)", () => {
+    const pre = [makeNote("Root.md"), makeNote("Docs/Old Note.md")];
+    const post = [makeNote("Root.md"), makeNote("Archive/Old Note.md")];
+    const preAtts = [makeAtt("Docs/img.png")];
+    const postAtts = [makeAtt("Archive/img.png")];
+    const ctx = runFolderMove(
+      pre,
+      post,
+      new Map([["/v/Docs/Old Note.md", "/v/Archive/Old Note.md"]]),
+      {
+        format: "relative",
+        preAtts,
+        postAtts,
+        moveAttMap: new Map([["/v/Docs/img.png", "/v/Archive/img.png"]]),
+      },
+    );
+    const mapper = folderMoveMapper(ctx, "/v/Root.md", "/v/Root.md", "Root.md");
+    expect(rewriteLinks("[x](Docs/Old%20Note) and ![p](Docs/img.png)", mapper)).toBe(
+      "[x](Archive/Old%20Note.md) and ![p](Archive/img.png)",
+    );
+  });
+
+  it("computes shortest, relative, and absolute formats consistently", () => {
+    expect(linkTargetFor("a/b/Note.md", false)).toBe("Note");
+    expect(linkTargetFor("a/b/Note.md", true)).toBe("a/b/Note");
+    expect(relativeLinkTarget("a/Src.md", "a/Target")).toBe("Target");
+    expect(relativeLinkTarget("a/Src.md", "a/Target", () => false)).toBe("./Target");
+    expect(linkTargetForFormat("absolute", "a/b/Note", false, "c/S.md")).toBe("a/b/Note");
   });
 });

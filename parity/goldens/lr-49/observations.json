@@ -1,0 +1,18 @@
+{
+  "backlinks-1": [],
+  "backlinks-2": [],
+  "unresolved": [
+    [
+      "Src.md",
+      "A/../Target"
+    ],
+    [
+      "Src.md",
+      "A/./Target"
+    ],
+    [
+      "Src.md",
+      "A//Target"
+    ]
+  ]
+}

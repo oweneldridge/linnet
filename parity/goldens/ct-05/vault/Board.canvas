@@ -1,0 +1,13 @@
+{
+	"nodes":[
+		{"id":"n1","type":"text","x":0,"y":0,"width":400,"height":200,"text":"[[Renamed]]"},
+		{"id":"n2","type":"text","x":500,"y":0,"width":400,"height":200,"text":"[[Renamed|alias]]"},
+		{"id":"n3","type":"text","x":1000,"y":0,"width":400,"height":200,"text":"[[Renamed#Heading]]"},
+		{"id":"n4","type":"text","x":1500,"y":0,"width":400,"height":200,"text":"[[Renamed#^blk1]]"},
+		{"id":"n5","type":"text","x":2000,"y":0,"width":400,"height":200,"text":"![[Renamed]]"},
+		{"id":"n6","type":"text","x":2500,"y":0,"width":400,"height":200,"text":"[text](Renamed.md)"},
+		{"id":"n7","type":"text","x":3000,"y":0,"width":400,"height":200,"text":"[text](Target%20x.md)"},
+		{"id":"n8","type":"text","x":3500,"y":0,"width":400,"height":200,"text":"Target"}
+	],
+	"edges":[]
+}

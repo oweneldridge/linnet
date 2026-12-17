@@ -1,0 +1,14 @@
+{
+  "backlinks-1": [
+    [
+      "Sub/Note.md",
+      1
+    ]
+  ],
+  "unresolved": [
+    [
+      "Sub/Note.md",
+      "./Target"
+    ]
+  ]
+}

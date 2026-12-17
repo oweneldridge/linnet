@@ -1,0 +1,25 @@
+{
+  "reading": "alias a\\*b a]b t t No\\te",
+  "unresolved": [
+    [
+      "Note.md",
+      "No\\te"
+    ],
+    [
+      "Note.md",
+      "Note\\2"
+    ]
+  ],
+  "backlinks-note": [
+    [
+      "Note.md",
+      2
+    ]
+  ],
+  "backlinks-note2": [
+    [
+      "Note.md",
+      2
+    ]
+  ]
+}

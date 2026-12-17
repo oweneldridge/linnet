@@ -1,0 +1,35 @@
+[
+  {
+    "do": "create",
+    "path": "B/Target.md",
+    "content": "x"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "create",
+    "path": "A/Target.md",
+    "content": "x"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-a",
+    "what": "backlinks",
+    "path": "A/Target.md"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-b",
+    "what": "backlinks",
+    "path": "B/Target.md"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved",
+    "what": "unresolved"
+  }
+]

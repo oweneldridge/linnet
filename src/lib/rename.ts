@@ -3,11 +3,17 @@
 // filesystem rename, then read-modify-write each affected source FROM DISK.
 import {
   encodeMdPath,
-  internalMdHref,
+  internalFileHref,
+  internalLinkTarget,
   mdLinkRegexGlobal,
   proseMask,
   targetPathPart,
   wikilinkRegex,
+  yamlEscape,
+  yamlLinkAt,
+  type YamlLine,
+  yamlValueLines,
+  yamlUnescape,
 } from "./markdown";
 
 const INLINE_CODE_RE = /`[^`\n]*`/g;
@@ -17,13 +23,29 @@ const INLINE_CODE_RE = /`[^`\n]*`/g;
 // parser agree on every match. The three groups span the match exactly, which
 // the masked-offset splicing below relies on.
 const MD_PARTS =
-  /^(!?\[(?:[^\][\n]|\[[^\][\n]*\])*\]\(\s*)(<[^>]+>|(?:[^()\s]|\([^()\s]*\))+)((?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\))$/;
+  /^(!?\[(?:\\.|[^\\\][\n]|\[[^\][\n]*\])*\]\(\s*)(<[^>]+>|(?:[^()\s]|\([^()\s]*\))+)((?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\))$/;
+
+/** Maps a link target to its new path part, or null to leave it. `literal`
+ * means `raw` is a whole file path whose `#` is part of the name (a markdown
+ * link to `a%23b.png`), not a heading. */
+export type LinkMapper = (raw: string, literal?: boolean) => string | null;
+
+/** A Markdown link with no file extension, which names a note. */
+function noteHref(href: string): { path: string; fragment: string } | null {
+  const hashAt = href.indexOf("#");
+  if (hashAt === 0) return null;
+  const rawPath = hashAt < 0 ? href : href.slice(0, hashAt);
+  const path = internalLinkTarget(rawPath);
+  if (!path) return null;
+  return { path, fragment: hashAt < 0 ? "" : href.slice(hashAt) };
+}
 
 /** Rewrite internal markdown-style links on a single (code-masked) line. */
 function rewriteMdLine(
   original: string,
   masked: string,
-  mapTarget: (rawTarget: string) => string | null,
+  mapTarget: LinkMapper,
+  yaml: YamlLine = false,
 ): string | null {
   const re = mdLinkRegexGlobal();
   let m: RegExpExecArray | null;
@@ -33,19 +55,32 @@ function rewriteMdLine(
   while ((m = re.exec(masked))) {
     const parts = MD_PARTS.exec(m[0]);
     if (!parts) continue;
-    let urlToken = parts[2];
+    const ctx = yaml ? yamlLinkAt(original, m.index, m[0].length, yaml) : null;
+    if (ctx && !ctx.ok) continue;
+    let urlToken = yamlUnescape(parts[2], ctx?.quote ?? null);
     const angled = urlToken.startsWith("<") && urlToken.endsWith(">");
     const href = angled ? urlToken.slice(1, -1) : urlToken;
-    const internal = internalMdHref(href);
+    const internal = internalFileHref(href) ?? noteHref(href);
     if (!internal) continue;
-    const newPathPart = mapTarget(internal.path + internal.fragment);
+    const hasExt = /\.[a-z0-9]{1,10}$/i.test(internal.path);
+    // A file name with # can only be a markdown link's (as %23); no note can
+    // be linked by such a name.
+    const literal = internal.path.includes("#");
+    if (literal && /\.md$/i.test(internal.path)) continue;
+    const newPathPart = literal ? mapTarget(internal.path, true) : mapTarget(internal.path + internal.fragment);
     if (newPathPart === null) continue;
-    // A raw fragment with whitespace/parens is only valid inside <…>; keep the
-    // angle form there (raw path, the way angled hrefs are authored).
+    // Note targets come back without `.md`; attachment targets keep their extension.
+    // A note link written without one gets one when it's rewritten.
+    const newPath = !hasExt || /\.md$/i.test(internal.path) ? `${newPathPart}.md` : newPathPart;
+    // An angled link stays angled, with the raw path, as Obsidian keeps it,
+    // when that path reads back as itself (no `#` in the name, no `%XX`).
+    const raw = newPath + internal.fragment;
+    const back = angled && !/[<>\n]/.test(raw) ? internalFileHref(raw) : null;
     urlToken =
-      angled && /[\s()]/.test(internal.fragment)
-        ? `<${newPathPart}.md${internal.fragment}>`
-        : encodeMdPath(`${newPathPart}.md`) + internal.fragment;
+      back?.path === newPath
+        ? `<${raw}>`
+        : encodeMdPath(newPath) + internal.fragment;
+    urlToken = yamlEscape(urlToken, ctx?.quote ?? null);
     // `parts` matched the code-MASKED copy: splice the prefix (link text) and
     // tail (title + close) from `original` BY OFFSET — the mask is
     // length-preserving — so inline code inside them survives on disk.
@@ -64,35 +99,44 @@ function rewriteMdLine(
 /**
  * Rewrite every wikilink/embed in `content` whose target `mapTarget` maps to a
  * new path part. The `#heading`/`^block` suffix and `|alias` are preserved.
- * Skipped — exactly matching how links are EXTRACTED, so a rewrite can never
- * touch text the backlinks pane didn't show: fenced code blocks, frontmatter,
+ * Skipped, exactly matching how links are EXTRACTED so a rewrite can never
+ * touch text the backlinks pane didn't show: fenced code blocks, YAML comments
  * and inline code spans (matches are found against a code-masked copy of the
- * line and spliced back into the original). Returns null when nothing changed.
+ * line and spliced back into the original). Frontmatter property values are
+ * rewritten with their YAML quoting kept valid. Returns null when unchanged.
  */
-export function rewriteLinks(
-  content: string,
-  mapTarget: (rawTarget: string) => string | null,
-): string | null {
+export function rewriteLinks(content: string, mapTarget: LinkMapper): string | null {
   const lines = content.split("\n");
   const prose = proseMask(lines);
+  const yamlLines = yamlValueLines(lines);
   let changed = false;
+  const re = wikilinkRegex();
   for (let i = 0; i < lines.length; i++) {
-    if (!prose[i]) continue;
+    // Property values hold links too (Obsidian rewrites them on rename).
+    const yaml = yamlLines[i];
+    if ((!prose[i] && !yaml) || !lines[i].includes("[")) continue;
     const original = lines[i];
     // Mask inline code with same-length blanks; offsets stay identical, so
     // matches found in the masked copy splice cleanly into the original.
-    const masked = original.replace(INLINE_CODE_RE, (m) => " ".repeat(m.length));
-    const re = wikilinkRegex();
+    const masked = yaml ? original : original.replace(INLINE_CODE_RE, (m) => " ".repeat(m.length));
+    re.lastIndex = 0;
     let m: RegExpExecArray | null;
     let out = "";
     let last = 0;
     while ((m = re.exec(masked))) {
-      const raw = m[1].trim();
+      const ctx = yaml ? yamlLinkAt(original, m.index, m[0].length, yaml) : null;
+      if (ctx && !ctx.ok) continue;
+      const quote = ctx?.quote ?? null;
       const alias = m[2];
+      // `[[Note\|alias]]` in a table: the backslash escapes the pipe, it isn't
+      // part of the name. It stays in the suffix sliced from the original below.
+      let raw = m[1].trim();
+      if (alias !== undefined && raw.endsWith("\\")) raw = raw.slice(0, -1).trimEnd();
       const pathPart = targetPathPart(raw);
       if (!pathPart) continue; // [[#heading]] self-ref
-      const newPathPart = mapTarget(raw);
-      if (newPathPart === null) continue;
+      const mapped = mapTarget(yamlUnescape(raw, quote));
+      if (mapped === null) continue;
+      const newPathPart = yamlEscape(mapped, quote);
       // m matched the code-MASKED copy; the suffix (#heading / ^block) and
       // alias are re-emitted, so slice them from `original` BY OFFSET (the
       // mask is length-preserving) — else inline code in them would be
@@ -119,119 +163,144 @@ export function rewriteLinks(
     if (last > 0) lines[i] = out + original.slice(last);
     // Second pass: markdown-style internal links on the (possibly updated) line.
     const current = lines[i];
-    const maskedNow = current.replace(INLINE_CODE_RE, (mm) => " ".repeat(mm.length));
-    const mdRewritten = rewriteMdLine(current, maskedNow, mapTarget);
+    const maskedNow = yaml ? current : current.replace(INLINE_CODE_RE, (mm) => " ".repeat(mm.length));
+    const mdRewritten = rewriteMdLine(current, maskedNow, mapTarget, yaml);
     if (mdRewritten !== null) {
       lines[i] = mdRewritten;
       changed = true;
     }
   }
-  return changed ? lines.join("\n") : null;
+  // A link written back as it was isn't a change: the note stays untouched.
+  const out = lines.join("\n");
+  return changed && out !== content ? out : null;
 }
 
 /**
- * The link text Obsidian would write for a renamed note: the bare name when
- * the basename is unique in the vault, else the folder-qualified path.
- * `newRel` is vault-relative without `.md`; `basenameTaken` is true when
- * another note (not the renamed one) shares the new basename.
+ * Vault link target for a renamed/moved note under Obsidian\x27s "shortest"
+ * rule: bare name when unique, vault-relative folder path when shadowed.
  */
 export function linkTargetFor(newRel: string, basenameTaken: boolean): string {
-  const base = newRel.split("/").pop() ?? newRel;
-  return basenameTaken ? newRel : base;
+  const clean = newRel.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\.md$/i, "");
+  if (basenameTaken) return clean;
+  const slash = clean.lastIndexOf("/");
+  return slash < 0 ? clean : clean.slice(slash + 1);
 }
 
 export type LinkFormat = "shortest" | "relative" | "absolute";
 
-/** A `./`/`../` link from the note at `fromRel` (with .md) to `toRelNoExt`. */
-export function relativeLinkTarget(fromRel: string, toRelNoExt: string): string {
-  const fromParts = fromRel.split("/").slice(0, -1);
-  const toParts = toRelNoExt.split("/");
+function splitRelParts(rel: string): string[] {
+  return rel.replace(/\\/g, "/").replace(/^\/+/, "").split("/").filter(Boolean);
+}
+
+/**
+ * Compute a relative link target from `fromRel` (note path with `.md`) to
+ * `toRelNoExt` (extension-stripped note path or attachment path). Matches
+ * Obsidian\x27s rule: uses bare subpath (`B`, `sub/Leaf`) in the same folder or
+ * deeper unless `reaches` reports that a root note shadows it, in which case
+ * `./` is prepended.
+ */
+export function relativeLinkTarget(
+  fromRel: string,
+  toRelNoExt: string,
+  reaches?: (text: string) => boolean,
+): string {
+  const fromParts = splitRelParts(fromRel);
+  const fromDir = fromParts.slice(0, -1);
+  const toParts = splitRelParts(toRelNoExt);
+
   let common = 0;
-  while (
-    common < fromParts.length &&
-    common < toParts.length - 1 &&
-    fromParts[common] === toParts[common]
-  ) {
+  while (common < fromDir.length && common < toParts.length - 1 && fromDir[common] === toParts[common]) {
     common++;
   }
-  const ups = fromParts.length - common;
-  const rest = toParts.slice(common);
-  if (ups === 0) return `./${rest.join("/")}`;
-  return [...Array(ups).fill(".."), ...rest].join("/");
+  const up = fromDir.length - common;
+  const down = toParts.slice(common);
+  const rel = [...Array<string>(up).fill(".."), ...down].join("/");
+  if (up === 0 && reaches && !reaches(rel)) {
+    return `./${rel}`;
+  }
+  return rel;
 }
 
-/** The link text to write for `toRelNoExt` under an Obsidian newLinkFormat. */
+/** Format a target path according to Obsidian\x27s `newLinkFormat` setting. */
 export function linkTargetForFormat(
   format: LinkFormat,
-  toRelNoExt: string,
+  newRelNoExt: string,
   basenameTaken: boolean,
-  fromRel: string | null,
+  fromRel?: string | null,
+  reaches?: (text: string) => boolean,
 ): string {
-  if (format === "absolute") return toRelNoExt;
-  if (format === "relative" && fromRel) return relativeLinkTarget(fromRel, toRelNoExt);
-  return linkTargetFor(toRelNoExt, basenameTaken);
+  const norm = newRelNoExt.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (format === "absolute") return norm;
+  if (format === "relative" && fromRel !== undefined && fromRel !== null) {
+    return relativeLinkTarget(fromRel, norm, reaches);
+  }
+  return linkTargetFor(norm, basenameTaken);
 }
 
-/** Context for a single-pass folder move's link rewrite. The resolvers answer
- * "what note does this link text point to" in the PRE- and POST-move vault
- * (both share the SAME content — only paths moved). The optional `att*` fields
- * mirror this for ATTACHMENTS (image/PDF/etc. targets), which the note index
- * doesn't cover — needed because a folder RENAME changes the folder segment, so
- * a folder-qualified `![[proj/pic.png]]` stops resolving once proj is renamed. */
+/** Context for a single-pass folder or attachment move link rewrite. */
 export interface FolderMoveCtx {
   resolvePre: (raw: string, fromPath: string) => string | null;
   resolvePost: (raw: string, fromPath: string) => string | null;
-  /** oldPath → newPath for every note the move relocated. */
   movedNewPathByOld: Map<string, string>;
-  /** The post-move note at a path (rel + name), or undefined. */
   noteAt: (path: string) => { rel: string; name: string } | undefined;
-  /** Whether another note (≠ exceptPath) shares `name` in the post-move vault. */
   nameTaken: (name: string, exceptPath: string) => boolean;
   format: LinkFormat;
-  // --- attachments (optional) ---
-  resolveAttPre?: (raw: string) => string | null;
-  resolveAttPost?: (raw: string) => string | null;
+  resolveAttPre?: (raw: string, fromPath: string, literal?: boolean) => string | null;
+  resolveAttPost?: (raw: string, fromPath: string, literal?: boolean) => string | null;
   movedAttNewPathByOld?: Map<string, string>;
   attAt?: (path: string) => { rel: string; name: string } | undefined;
   attNameTaken?: (name: string, exceptPath: string) => boolean;
 }
 
-/** Build the per-source link mapper for a folder move. It rewrites EXACTLY the
- * links whose resolution the move changed (the resolver decides — so relative /
- * absolute / bare / alias forms are handled uniformly; a link that still
- * resolves to its intended note, e.g. an intra-folder relative link or a bare
- * shortest link, is left untouched). `sourceOldPath`/`sourcePostPath` are the
- * source note's pre/post paths; `sourcePostRel` seeds the relative format. */
+/**
+ * Per-file link mapper for folder moves (specs/own-links-on-move.md, ol-02..11):
+ * leaves links alone whenever they still resolve to the same destination after
+ * the move, and rewrites only links whose target moved or resolution broke.
+ */
 export function folderMoveMapper(
   ctx: FolderMoveCtx,
-  sourceOldPath: string,
-  sourcePostPath: string,
-  sourcePostRel: string,
-): (raw: string) => string | null {
-  return (raw: string): string | null => {
-    const destOld = ctx.resolvePre(raw, sourceOldPath);
-    if (destOld) {
-      const destPost = ctx.movedNewPathByOld.get(destOld) ?? destOld;
-      if (ctx.resolvePost(raw, sourcePostPath) === destPost) return null; // still resolves
-      const dest = ctx.noteAt(destPost);
-      if (!dest) return null;
-      return linkTargetForFormat(
-        ctx.format,
-        dest.rel.replace(/\.md$/i, ""),
-        ctx.nameTaken(dest.name, destPost),
-        sourcePostRel,
-      );
+  oldFromPath: string,
+  newFromPath: string,
+  newFromRel: string,
+): LinkMapper {
+  return (raw, literal = false) => {
+    if (!literal) {
+      const preNote = ctx.resolvePre(raw, oldFromPath);
+      if (preNote !== null) {
+        const expected = ctx.movedNewPathByOld.get(preNote) ?? preNote;
+        const postNote = ctx.resolvePost(raw, newFromPath);
+        if (postNote === expected) return null;
+        const dest = ctx.noteAt(expected);
+        if (!dest) return null;
+        const destRelNoExt = dest.rel.replace(/\.md$/i, "");
+        const taken = ctx.nameTaken(dest.name, expected);
+        return linkTargetForFormat(
+          ctx.format,
+          destRelNoExt,
+          taken,
+          newFromRel,
+          (t) => ctx.resolvePost(t, newFromPath) === expected,
+        );
+      }
     }
-    // Not a note target — maybe an attachment (image/PDF/audio/video) that moved.
-    if (ctx.resolveAttPre && ctx.resolveAttPost && ctx.movedAttNewPathByOld && ctx.attAt && ctx.attNameTaken) {
-      const attOld = ctx.resolveAttPre(raw);
-      if (!attOld) return null;
-      const attPost = ctx.movedAttNewPathByOld.get(attOld) ?? attOld;
-      if (ctx.resolveAttPost(raw) === attPost) return null; // still resolves
-      const att = ctx.attAt(attPost);
-      if (!att) return null;
-      // Attachments keep their extension — pass the full rel as the "toRel".
-      return linkTargetForFormat(ctx.format, att.rel, ctx.attNameTaken(att.name, attPost), sourcePostRel);
+
+    if (ctx.resolveAttPre && ctx.resolveAttPost && ctx.attAt) {
+      const preAtt = ctx.resolveAttPre(raw, oldFromPath, literal);
+      if (preAtt !== null) {
+        const expectedAtt = ctx.movedAttNewPathByOld?.get(preAtt) ?? preAtt;
+        const postAtt = ctx.resolveAttPost(raw, newFromPath, literal);
+        if (postAtt === expectedAtt) return null;
+        const att = ctx.attAt(expectedAtt);
+        if (!att) return null;
+        const taken = ctx.attNameTaken?.(att.name, expectedAtt) ?? true;
+        return linkTargetForFormat(
+          ctx.format,
+          att.rel,
+          taken,
+          newFromRel,
+          (t) => ctx.resolveAttPost!(t, newFromPath, literal) === expectedAtt,
+        );
+      }
     }
     return null;
   };

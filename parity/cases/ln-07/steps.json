@@ -1,0 +1,26 @@
+[
+  {
+    "do": "key",
+    "path": "n.md",
+    "at": {
+      "line": 1,
+      "ch": 6
+    },
+    "keys": "Shift-Tab"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "n2.md",
+    "at": {
+      "line": 2,
+      "ch": 6
+    },
+    "keys": "Shift-Tab"
+  },
+  {
+    "do": "wait"
+  }
+]

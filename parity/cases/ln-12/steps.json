@@ -1,0 +1,14 @@
+[
+  {
+    "do": "type",
+    "path": "n.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "text": "\nx"
+  },
+  {
+    "do": "wait"
+  }
+]

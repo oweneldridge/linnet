@@ -1,0 +1,3 @@
+[
+  {"do":"observe","name":"T","what":"words","path":"T.txt","note":"Open T.txt in the app and read the word and character counts. If the app cannot open the file or shows no count, say so at the prompt."}
+]

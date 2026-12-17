@@ -1,0 +1,15 @@
+[
+  {
+    "do": "rename",
+    "path": "Target.md",
+    "to": "Renamed.md",
+    "note": "Check that Automatically update internal links shows off in Settings before renaming."
+  },
+  {
+    "do": "answer",
+    "button": "Do not update"
+  },
+  {
+    "do": "wait"
+  }
+]

@@ -1,0 +1,20 @@
+[
+  {
+    "do": "observe",
+    "name": "first",
+    "what": "reading-text",
+    "path": "first.md"
+  },
+  {
+    "do": "observe",
+    "name": "t-html",
+    "what": "reading-text",
+    "path": "t-html.md"
+  },
+  {
+    "do": "observe",
+    "name": "t-break",
+    "what": "reading-text",
+    "path": "t-break.md"
+  }
+]

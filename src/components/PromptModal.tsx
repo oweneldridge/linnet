@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Modal } from "./Modal";
 
 interface Props {
   title: string;
@@ -28,12 +29,13 @@ export function PromptModal({ title, defaultValue, confirmLabel, onConfirm, onCl
   };
 
   return (
-    <div className="palette-overlay" onMouseDown={onClose}>
+    <Modal className="palette-overlay" label={title} onClose={onClose}>
       <div className="prompt" onMouseDown={(e) => e.stopPropagation()}>
         <div className="prompt-title">{title}</div>
         <input
           ref={inputRef}
           className="prompt-input"
+          aria-label={title}
           value={value}
           onChange={(e) => setValue(e.currentTarget.value)}
           onKeyDown={(e) => {
@@ -55,6 +57,6 @@ export function PromptModal({ title, defaultValue, confirmLabel, onConfirm, onCl
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

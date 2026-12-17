@@ -1,0 +1,13 @@
+{
+  "r": "Note Note Note x Note%20x",
+  "unresolved": [
+    [
+      "Links.md",
+      "Note  x"
+    ],
+    [
+      "Links.md",
+      "Note%20x"
+    ]
+  ]
+}

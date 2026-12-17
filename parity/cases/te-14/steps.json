@@ -1,0 +1,20 @@
+[
+  {
+    "do": "observe",
+    "name": "first",
+    "what": "reading-text",
+    "path": "first.md"
+  },
+  {
+    "do": "observe",
+    "name": "t",
+    "what": "reading-text",
+    "path": "t.md"
+  },
+  {
+    "do": "observe",
+    "name": "t2",
+    "what": "reading-text",
+    "path": "t2.md"
+  }
+]

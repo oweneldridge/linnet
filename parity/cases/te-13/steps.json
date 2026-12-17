@@ -1,0 +1,14 @@
+[
+  {
+    "do": "observe",
+    "name": "t-quote",
+    "what": "reading-text",
+    "path": "t-quote.md"
+  },
+  {
+    "do": "observe",
+    "name": "t-list",
+    "what": "reading-text",
+    "path": "t-list.md"
+  }
+]

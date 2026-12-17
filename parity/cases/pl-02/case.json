@@ -1,0 +1,9 @@
+{
+  "title": "Unquoted link in a text property",
+  "source": "https://help.obsidian.md/properties",
+  "obsidian": "1.14",
+  "tags": [
+    "property-link-scope",
+    "cli"
+  ]
+}

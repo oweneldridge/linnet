@@ -14,3 +14,40 @@ const ICONS: Record<string, string> = {
 export function calloutIcon(type: string): string {
   return ICONS[type.toLowerCase()] ?? "🗒️";
 }
+
+// Built-in callout types and aliases from help:Editing and formatting/Callouts.md,
+// mapped to Basalt's 7 colour groups (a Basalt choice until a computed-colour probe runs).
+const CALLOUT_COLOR_GROUP: ReadonlyMap<string, string> = new Map([
+  ["note", "blue"],
+  ["info", "blue"],
+  ["todo", "blue"],
+  ["abstract", "cyan"],
+  ["summary", "cyan"],
+  ["tldr", "cyan"],
+  ["tip", "cyan"],
+  ["hint", "cyan"],
+  ["important", "cyan"],
+  ["success", "green"],
+  ["check", "green"],
+  ["done", "green"],
+  ["question", "orange"],
+  ["help", "orange"],
+  ["faq", "orange"],
+  ["warning", "orange"],
+  ["caution", "orange"],
+  ["attention", "orange"],
+  ["failure", "red"],
+  ["fail", "red"],
+  ["missing", "red"],
+  ["danger", "red"],
+  ["error", "red"],
+  ["bug", "red"],
+  ["example", "purple"],
+  ["quote", "gray"],
+  ["cite", "gray"],
+]);
+
+/** Color group for a callout type (case-insensitive; unknown types fall back to note). */
+export function calloutColor(type: string): string {
+  return CALLOUT_COLOR_GROUP.get(type.toLowerCase()) ?? "blue";
+}

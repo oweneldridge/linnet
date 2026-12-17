@@ -4,7 +4,8 @@
 //
 // Wired in via Vite `resolve.alias` in vite.harness.config.ts, which points
 // @tauri-apps/api/{core,event,window} and plugin-dialog at this module.
-import type { VaultNote, Attachment, ObsidianConfig } from "../lib/vault";
+import type { VaultNote, Attachment, ObsidianConfig, PluginInfo } from "../lib/vault";
+import { sha256Hex, wrapPluginModule } from "../lib/plugins";
 
 const VAULT = "/mock/vault";
 const now = 1_700_000_000_000;
@@ -38,12 +39,52 @@ const canvasContent = JSON.stringify({
 const BASE_PATH = `${VAULT}/Notes.base`;
 const baseContent = "views:\n  - type: table\n    name: All notes\n    order:\n      - file.name\n";
 const bookmarks: { type: string; path?: string; title?: string }[] = [];
+const pendingUploads = new Map<string, { chunks: string[] }>();
+let uploadSeq = 0;
+function decodedB64Size(chunks: string[]): number {
+  return chunks.reduce((sum, b64) => {
+    const clean = b64.replace(/\s+/g, "");
+    const pad = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+    return sum + Math.max(0, Math.floor((clean.length * 3) / 4) - pad);
+  }, 0);
+}
 const files = new Map<string, string>([
   [CANVAS_PATH, canvasContent],
   [BASE_PATH, baseContent],
 ]);
+// A test can add files before the app loads via page.addInitScript:
+// window.__mockExtraFiles = { "Note.md": "...", "Other.base": "..." }.
+const extra = (globalThis as { __mockExtraFiles?: Record<string, string> }).__mockExtraFiles ?? {};
+for (const [rel, content] of Object.entries(extra)) {
+  if (/\.md$/i.test(rel)) seed(rel, content);
+  else files.set(`${VAULT}/${rel}`, content);
+}
+
+const knownPlugins = new Map<string, PluginInfo>();
+const mockPluginUrls = new Map<string, string>();
+
+// A test can slow a command down or answer it itself, from the page:
+// window.__mockHook = async (cmd, args) => { ...; return { result } } (or nothing).
+type Hook = (cmd: string, args: Record<string, unknown>) => Promise<{ result: unknown } | void> | void;
 
 export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const hook = (globalThis as { __mockHook?: Hook }).__mockHook;
+  const res = hook
+    ? Promise.resolve(hook(cmd, args ?? {})).then((r) => (r ? (r.result as T) : invokeNow<T>(cmd, args)))
+    : invokeNow<T>(cmd, args);
+  if (cmd === "list_plugins") {
+    return res.then((list) => {
+      if (Array.isArray(list)) {
+        knownPlugins.clear();
+        for (const p of list as PluginInfo[]) knownPlugins.set(p.id, p);
+      }
+      return list;
+    });
+  }
+  return res;
+}
+
+function invokeNow<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const a = args ?? {};
   const ok = <R>(v: R) => Promise.resolve(v as unknown as T);
   switch (cmd) {
@@ -57,6 +98,10 @@ export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<
     case "write_canvas":
     case "write_base": {
       const path = String(a.path);
+      const current = files.get(path) ?? notes.get(path)?.content;
+      if (typeof a.expected === "string" && (current === undefined || (current !== a.expected && current !== a.content))) {
+        return Promise.reject("Changed on disk since Basalt last read it");
+      }
       if (files.has(path)) files.set(path, String(a.content));
       const n = notes.get(path);
       if (n) n.content = String(a.content);
@@ -65,11 +110,13 @@ export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<
     case "create_note": {
       const name = String(a.name);
       const rel = name.endsWith(".md") ? name : `${name}.md`;
-      seed(rel, `# ${name.replace(/\.md$/i, "")}\n\n`);
+      seed(rel, a.content === undefined ? "" : String(a.content));
       return ok(`${VAULT}/${rel}`);
     }
     case "rename_note":
       return ok(`${VAULT}/${String(a.newName)}.md`);
+    case "rename_attachment":
+      return ok(`${VAULT}/${String(a.newName)}${/\.[^./]+$/.exec(String(a.path))?.[0] ?? ""}`);
     case "read_obsidian_config":
       return ok(config);
     case "read_obsidian_import":
@@ -85,10 +132,13 @@ export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<
       });
 
     case "list_attachments":
-      return ok([
-        { path: CANVAS_PATH, rel: "Board.canvas", name: "Board.canvas", mtime: now, ctime: now, size: canvasContent.length },
-        { path: BASE_PATH, rel: "Notes.base", name: "Notes.base", mtime: now, ctime: now, size: baseContent.length },
-      ] as Attachment[]);
+    case "list_non_md_files":
+      return ok(
+        [...files].map(([path, content]) => {
+          const rel = path.slice(VAULT.length + 1);
+          return { path, rel, name: rel.split("/").pop() ?? rel, mtime: now, ctime: now, size: content.length };
+        }) as Attachment[],
+      );
     case "read_obsidian_bookmarks":
       return ok(bookmarks.slice());
     case "toggle_file_bookmark": {
@@ -122,6 +172,8 @@ export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<
             '    this.addCommand({ id: "meta", name: "Dump Ideas metadata", callback: () => { globalThis.__ideasMeta = this.app.metadataCache.getFileCache("Ideas.md"); } });',
             '    this.registerView("demo-view", "Demo View", (el) => { el.textContent = "demo-view-content"; return () => { globalThis.__demoViewClosed = true; }; });',
             '    this.addCommand({ id: "vrename", name: "Vault rename Ideas", callback: () => { this.app.vault.rename("Ideas.md", "IdeasViaPlugin"); } });',
+            '    this.addCommand({ id: "vmodify", name: "Vault modify Gamma", callback: () => { this.app.vault.modify("Gamma.md", "# Gamma\\nmodified by plugin\\n"); } });',
+            '    this.addCommand({ id: "vcreate", name: "Vault create a note", callback: () => { this.app.vault.create("Made By Plugin.md", "é\\nx"); } });',
             '    this.registerEvent(this.app.vault.on("modify", () => {}));',
             "  }",
             "};",
@@ -129,14 +181,44 @@ export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<
         },
       ]);
     case "list_css_snippets":
+      // One snippet of each kind; the CSS is a harmless custom property tests can read.
+      return ok([
+        { name: "mine", css: ":root{--probe-mine:1}", fromObsidian: false, enabledInObsidian: false },
+        { name: "obs-on", css: ":root{--probe-obs-on:1}", fromObsidian: true, enabledInObsidian: true },
+        { name: "obs-off", css: ":root{--probe-obs-off:1}", fromObsidian: true, enabledInObsidian: false },
+      ]);
     case "list_subfolders":
     case "list_foreign_files":
+    case "list_folders":
       return ok([]);
     case "read_image":
       return ok("");
     case "write_attachment": {
       const name = String(a.name);
       return ok({ path: `${VAULT}/${name}`, rel: name, name, mtime: now, ctime: now, size: 0 });
+    }
+    case "begin_attachment": {
+      const tempRel = `.basalt-tmp-mock-${++uploadSeq}.tmp`;
+      pendingUploads.set(tempRel, { chunks: [] });
+      return ok(tempRel);
+    }
+    case "append_attachment": {
+      const up = pendingUploads.get(String(a.tempRel));
+      if (!up) return Promise.reject("Unknown attachment upload");
+      up.chunks.push(String(a.dataB64 ?? ""));
+      return ok(undefined);
+    }
+    case "finish_attachment": {
+      const tempRel = String(a.tempRel);
+      const up = pendingUploads.get(tempRel);
+      if (!up) return Promise.reject("Unknown attachment upload");
+      pendingUploads.delete(tempRel);
+      const name = String(a.name);
+      return ok({ path: `${VAULT}/${name}`, rel: name, name, mtime: now, ctime: now, size: decodedB64Size(up.chunks) });
+    }
+    case "abort_attachment": {
+      pendingUploads.delete(String(a.tempRel));
+      return ok(undefined);
     }
     case "open_new_window": {
       // Can't spawn a real window in the harness — record the call so tests can
@@ -147,6 +229,39 @@ export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<
     }
     case "take_pending_deep_link":
       return ok(null); // the harness never launches via a basalt:// URL
+    case "approve_plugin": {
+      const id = String(a.id ?? "");
+      const hash = String(a.hash ?? "");
+      const p = knownPlugins.get(id);
+      if (!p || sha256Hex(p.code) !== hash) {
+        return Promise.reject(new Error(`Plugin ${id}: hash mismatch or unknown plugin`));
+      }
+      const prev = mockPluginUrls.get(id);
+      if (prev) URL.revokeObjectURL(prev);
+      const url = URL.createObjectURL(new Blob([wrapPluginModule(id, p.code)], { type: "text/javascript" }));
+      mockPluginUrls.set(id, url);
+      return ok(url);
+    }
+    case "revoke_plugin": {
+      const id = String(a.id ?? "");
+      const prev = mockPluginUrls.get(id);
+      if (prev) {
+        URL.revokeObjectURL(prev);
+        mockPluginUrls.delete(id);
+      }
+      return ok(undefined);
+    }
+    case "set_approved_plugins": {
+      const list = Array.isArray(a.plugins) ? (a.plugins as { id: string; hash: string }[]) : [];
+      const keep = new Set(list.map((p) => p.id));
+      for (const [id, url] of mockPluginUrls) {
+        if (!keep.has(id)) {
+          URL.revokeObjectURL(url);
+          mockPluginUrls.delete(id);
+        }
+      }
+      return ok(undefined);
+    }
     // Fire-and-forget / no-op side effects.
     case "start_watching":
     case "debug_log":
@@ -156,7 +271,10 @@ export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<
     case "delete_folder":
     case "remove_empty_folder":
     case "rename_folder":
+    case "open_attachment":
     case "export_file":
+    case "register_quit_guard":
+    case "respond_quit":
       return ok(undefined);
     default:
       // Surface anything unmocked so tests fail loudly rather than hang.
@@ -165,10 +283,15 @@ export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<
   }
 }
 
-// @tauri-apps/api/event
-export function listen(): Promise<() => void> {
-  return Promise.resolve(() => {});
+// @tauri-apps/api/event. A test sends an event (a watcher change, say) with
+// window.__mockEmit("vault-changed", [...]).
+const listeners = new Map<string, ((e: { payload: unknown }) => void)[]>();
+export function listen(name: string, cb: (e: { payload: unknown }) => void): Promise<() => void> {
+  listeners.set(name, [...(listeners.get(name) ?? []), cb]);
+  return Promise.resolve(() => listeners.set(name, (listeners.get(name) ?? []).filter((f) => f !== cb)));
 }
+(globalThis as { __mockEmit?: (name: string, payload: unknown) => void }).__mockEmit = (name, payload) =>
+  (listeners.get(name) ?? []).forEach((f) => f({ payload }));
 
 // @tauri-apps/api/window
 export function getCurrentWindow() {
@@ -188,8 +311,10 @@ export function open() {
 export function save() {
   return Promise.resolve(`${VAULT}/export.md`);
 }
+// A test answers with window.__mockConfirm = () => false.
 export function confirm() {
-  return Promise.resolve(true);
+  const answer = (globalThis as { __mockConfirm?: () => boolean }).__mockConfirm;
+  return Promise.resolve(answer ? answer() : true);
 }
 export function ask() {
   return Promise.resolve(true);
@@ -199,7 +324,9 @@ export function message() {
 }
 
 // @tauri-apps/plugin-opener
-export function openUrl() {
+export function openUrl(url?: string) {
+  const w = globalThis as unknown as { __openedUrls?: string[] };
+  if (url && w.__openedUrls) w.__openedUrls.push(url);
   return Promise.resolve();
 }
 export function openPath() {

@@ -1,0 +1,10 @@
+[
+  {
+    "do": "rename",
+    "path": "My Note.md",
+    "to": "New (v2).md"
+  },
+  {
+    "do": "wait"
+  }
+]

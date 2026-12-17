@@ -1,0 +1,23 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "undo.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "undo.md",
+    "at": {
+      "line": 0,
+      "ch": 4
+    },
+    "keys": "Mod-z"
+  }
+]

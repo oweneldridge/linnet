@@ -1,0 +1,9 @@
+{
+  "title": "A dot path from a root note with the only copy in a folder",
+  "source": "https://help.obsidian.md/links",
+  "obsidian": "1.14",
+  "tags": [
+    "link-resolver",
+    "cli"
+  ]
+}

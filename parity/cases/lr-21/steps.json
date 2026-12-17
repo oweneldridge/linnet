@@ -1,0 +1,22 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-sub-other-target",
+    "what": "backlinks",
+    "path": "Sub/Other/Target.md"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-other-target",
+    "what": "backlinks",
+    "path": "Other/Target.md"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved",
+    "what": "unresolved"
+  }
+]

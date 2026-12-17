@@ -1,0 +1,41 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "key",
+    "path": "tab.md",
+    "at": {
+      "line": 1,
+      "ch": 5
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "sp2.md",
+    "at": {
+      "line": 1,
+      "ch": 6
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "sp3.md",
+    "at": {
+      "line": 1,
+      "ch": 7
+    },
+    "keys": "Enter"
+  },
+  {
+    "do": "key",
+    "path": "sp4.md",
+    "at": {
+      "line": 1,
+      "ch": 8
+    },
+    "keys": "Enter"
+  }
+]

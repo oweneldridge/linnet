@@ -1,14 +1,21 @@
 // Tests for vault-wide link rewriting on rename — the riskiest text surgery in
 // the app: it edits OTHER notes' content, so every preserved detail matters.
 import { describe, expect, it } from "vitest";
-import { linkTargetFor, rewriteLinks } from "./rename";
-import { targetPathPart } from "./markdown";
+import { linkTargetFor, linkTargetForFormat, relativeLinkTarget, rewriteLinks } from "./rename";
+import { internalFileHref, targetPathPart, yamlEscape, yamlUnescape, yamlValueLines } from "./markdown";
+import { VaultIndex } from "./vaultIndex";
+import type { VaultNote } from "./vault";
 
-// A mapper that renames targets whose path part matches `oldName`.
+// A mapper that renames targets whose path part matches `oldName` (markdown
+// links arrive with their .md extension).
 const renameMap = (oldName: string, newName: string) => (raw: string) =>
-  targetPathPart(raw).toLowerCase() === oldName.toLowerCase() ? newName : null;
+  targetPathPart(raw).replace(/\.md$/i, "").toLowerCase() === oldName.toLowerCase() ? newName : null;
 
 describe("rewriteLinks", () => {
+  it("returns null when every link it maps comes out the same", () => {
+    const same = (raw: string) => targetPathPart(raw).replace(/\.md$/i, "");
+    expect(rewriteLinks("[[Ideas|mine]] [[Ideas#Later]] ![[Ideas]] [i](Ideas.md)\n", same)).toBeNull();
+  });
   it("rewrites a plain wikilink", () => {
     expect(rewriteLinks("see [[Old]] here", renameMap("Old", "New"))).toBe("see [[New]] here");
   });
@@ -55,6 +62,59 @@ describe("rewriteLinks", () => {
       ["---", "up: [[Old]]", "---", "```", "[[Old]]", "```", "real [[New]]"].join("\n"),
     );
   });
+  it("rewrites links that are a whole quoted property value", () => {
+    const doc = [
+      "---",
+      'up: "[[Old]]"',
+      "see:",
+      '  - "[[Old#Goals|goals]]"',
+      '  - "[[Other]]"',
+      'flow: ["[[Old]]", "[[Other]]"]',
+      "note: met about [[Old]] today",
+      'mid: "see [[Old]]"',
+      "ref: '[text](Old.md)'",
+      "---",
+      "body [[Old]]",
+    ].join("\n");
+    expect(rewriteLinks(doc, renameMap("Old", "New"))).toBe(
+      [
+        "---",
+        'up: "[[New]]"',
+        "see:",
+        '  - "[[New#Goals|goals]]"',
+        '  - "[[Other]]"',
+        'flow: ["[[New]]", "[[Other]]"]',
+        "note: met about [[Old]] today",
+        'mid: "see [[Old]]"',
+        "ref: '[text](New.md)'",
+        "---",
+        "body [[New]]",
+      ].join("\n"),
+    );
+  });
+  it("keeps YAML quoting valid when the new name has a quote character", () => {
+    const doc = ["---", "a: '[[Old]]'", 'b: "[[Old]]"', "---"].join("\n");
+    expect(rewriteLinks(doc, renameMap("Old", "Owen's \"Q\""))).toBe(
+      ["---", "a: '[[Owen''s \"Q\"]]'", 'b: "[[Owen\'s \\"Q\\"]]"', "---"].join("\n"),
+    );
+  });
+  it("matches an escaped quote in a single-quoted property link", () => {
+    const doc = ["---", "a: '[[Owen''s]]'", "---"].join("\n");
+    expect(rewriteLinks(doc, renameMap("Owen's", "Mine"))).toBe(["---", "a: '[[Mine]]'", "---"].join("\n"));
+  });
+  it("leaves links in block-scalar property text alone, as Obsidian does", () => {
+    const doc = ["---", "summary: |", "  see [[Old]]", "  [[Old]] again", "next: x", "---"].join("\n");
+    expect(rewriteLinks(doc, renameMap("Old", "New"))).toBeNull();
+  });
+  it("leaves YAML comments and unquoted nested-list values alone", () => {
+    const doc = ["---", "up: [[Old]]", "- [[Old]]", "x: 1 # [[Old]]", "# [[Old]]", "---"].join("\n");
+    expect(rewriteLinks(doc, renameMap("Old", "New"))).toBeNull();
+  });
+  it("keeps the escaped pipe of a table-cell link", () => {
+    expect(rewriteLinks("| [[Old\\|x]] | [[Old#H\\|y]] |", renameMap("Old", "New"))).toBe(
+      "| [[New\\|x]] | [[New#H\\|y]] |",
+    );
+  });
   it("rewrites multiple links on one line independently", () => {
     expect(rewriteLinks("[[Old]] then [[Other]] then [[Old|x]]", renameMap("Old", "New"))).toBe(
       "[[New]] then [[Other]] then [[New|x]]",
@@ -89,7 +149,7 @@ describe("markdown-style link rewriting", () => {
     const map = (raw: string) =>
       targetPathPart(raw).toLowerCase() === "old note.md" ? "Renamed" : null;
     expect(rewriteLinks("[x](Old%20Note.md)", map)).toBe("[x](Renamed.md)");
-    expect(rewriteLinks("[x](<Old Note.md>)", map)).toBe("[x](Renamed.md)");
+    expect(rewriteLinks("[x](<Old Note.md>)", map)).toBe("[x](<Renamed.md>)");
   });
   it("rewrites image-embed form and leaves externals/code spans alone", () => {
     const map = (raw: string) =>
@@ -111,17 +171,73 @@ describe("markdown-style link rewriting", () => {
     expect(rewriteLinks("[see [1]](Old.md)", map)).toBe("[see [1]](New.md)");
     expect(rewriteLinks("[![alt](img.png)](Old.md)", map)).toBe("[![alt](img.png)](New.md)");
   });
-  it("keeps the angle form when the fragment needs it (spaces/parens)", () => {
+  it("keeps the angle form, with the raw path, as Obsidian does", () => {
     const map = (raw: string) =>
       targetPathPart(raw).toLowerCase() === "old.md" ? "New" : null;
     expect(rewriteLinks("see [t](<Old.md#My Heading>) here", map)).toBe(
       "see [t](<New.md#My Heading>) here",
     );
     expect(rewriteLinks("[t](<Old.md#a(b)>)", map)).toBe("[t](<New.md#a(b)>)");
-    // A safe fragment still un-angles and percent-encodes like Obsidian.
     const spaced = (raw: string) =>
-      targetPathPart(raw).toLowerCase() === "old note.md" ? "Renamed" : null;
-    expect(rewriteLinks("[x](<Old Note.md#Sec>)", spaced)).toBe("[x](Renamed.md#Sec)");
+      targetPathPart(raw).toLowerCase() === "old note.md" ? "Renamed Note" : null;
+    expect(rewriteLinks("[x](<Old Note.md#Sec>)", spaced)).toBe("[x](<Renamed Note.md#Sec>)");
+    expect(rewriteLinks("[x](Old%20Note.md)", spaced)).toBe("[x](Renamed%20Note.md)");
+    // A path an angled link can't hold is encoded instead.
+    const odd = (raw: string) => (targetPathPart(raw).toLowerCase() === "old.md" ? "a>b" : null);
+    expect(rewriteLinks("[x](<Old.md>)", odd)).toBe("[x](a%3Eb.md)");
+    const nl = (raw: string) => (targetPathPart(raw).toLowerCase() === "old.md" ? "a\nb" : null);
+    expect(rewriteLinks("[x](<Old.md>)", nl)).toBe("[x](a%0Ab.md)");
+    const spacedOld = (raw: string) => (targetPathPart(raw).toLowerCase() === "old.md" ? "New Note" : null);
+    expect(rewriteLinks("[a](<Old.md#a\\>b>)", spacedOld)).toBe("[a](New%20Note.md#a\\>b)");
+  });
+
+  it("encodes a path that wouldn't read back as itself in angle brackets", () => {
+    const hrefOf = (out: string | null) => internalFileHref(/\]\(<?([^>)]*)>?\)/.exec(out ?? "")![1]);
+    // A file named with # (linked as %23) stays one file name.
+    const lit = (raw: string, literal?: boolean) => (literal && raw === "a#b.png" ? "c#d.png" : null);
+    const a = rewriteLinks("[x](<a%23b.png>)", lit);
+    expect(a).toBe("[x](c%23d.png)");
+    expect(hrefOf(a)).toEqual({ path: "c#d.png", fragment: "" });
+    const toHash = (raw: string) => (targetPathPart(raw) === "pic.png" ? "a#b.png" : null);
+    expect(hrefOf(rewriteLinks("[x](<pic.png>)", toHash))).toEqual({ path: "a#b.png", fragment: "" });
+    // A name that looks like an escape isn't decoded into another name.
+    const pct = (raw: string) => (targetPathPart(raw) === "Old.md" ? "Rate %41" : null);
+    const b = rewriteLinks("[x](<Old.md>)", pct);
+    expect(b).toBe("[x](Rate%20%2541.md)");
+    expect(hrefOf(b)?.path).toBe("Rate %41.md");
+    // lr-57: braces are written as they are.
+    const braces = (raw: string) => (targetPathPart(raw) === "Old.md" ? "{y}" : null);
+    expect(rewriteLinks("[x](Old.md)", braces)).toBe("[x]({y}.md)");
+    // A bare % that isn't an escape reads back fine, so it stays angled.
+    const bare = (raw: string) => (targetPathPart(raw) === "Old.md" ? "100% done" : null);
+    expect(rewriteLinks("[x](<Old.md#Sec>)", bare)).toBe("[x](<100% done.md#Sec>)");
+  });
+});
+
+describe("relative links that a vault path would capture", () => {
+  const vnote = (rel: string): VaultNote => ({ path: `/v/${rel}`, rel, name: rel.split("/").pop()!.replace(/\.md$/, ""), content: "" });
+  const at = (rels: string[]) => {
+    const i = new VaultIndex();
+    i.build(rels.map(vnote));
+    return (from: string, to: string) => (text: string) => i.resolveFromRel(text, from) === `/v/${to}`;
+  };
+
+  it("keeps ./ when a root note has the bare path, as the link must still find its note", () => {
+    const reaches = at(["projects/A.md", "projects/Done.md", "Done.md", "projects/sub/Leaf.md", "sub/Leaf.md"]);
+    expect(relativeLinkTarget("projects/A.md", "projects/Done", reaches("projects/A.md", "projects/Done.md"))).toBe("./Done");
+    expect(relativeLinkTarget("projects/A.md", "projects/sub/Leaf", reaches("projects/A.md", "projects/sub/Leaf.md"))).toBe("./sub/Leaf");
+    expect(linkTargetForFormat("relative", "projects/Done", false, "projects/A.md", reaches("projects/A.md", "projects/Done.md"))).toBe("./Done");
+  });
+
+  it("writes the bare path, as Obsidian 1.14 does, when it finds the note", () => {
+    const reaches = at(["projects/A.md", "projects/Done.md", "projects/sub/Leaf.md", "other/Done.md", "x/sub/Leaf.md"]);
+    expect(relativeLinkTarget("projects/A.md", "projects/Done", reaches("projects/A.md", "projects/Done.md"))).toBe("Done");
+    expect(relativeLinkTarget("projects/A.md", "projects/sub/Leaf", reaches("projects/A.md", "projects/sub/Leaf.md"))).toBe("sub/Leaf");
+  });
+
+  it("climbs to a root note named like the note's own folder", () => {
+    expect(relativeLinkTarget("p/A.md", "p")).toBe("../p");
+    expect(relativeLinkTarget("p/q/A.md", "p/q")).toBe("../q");
   });
 });
 
@@ -146,5 +262,133 @@ describe("inline code inside link parts survives rewriting", () => {
     expect(rewriteLinks("[[Old#My `code` heading]]", renameMap("Old", "New"))).toBe(
       "[[New#My `code` heading]]",
     );
+  });
+});
+
+describe("block scalars in properties", () => {
+  const note = [
+    "---",
+    "summary: |",
+    '  "[[A]]"',
+    "",
+    '  more "[[A]]"',
+    "notes:",
+    "  - >-",
+    '    "[[A]]"',
+    'up: "[[A]]"',
+    "---",
+    '"[[A]]" in the body',
+  ].join("\n");
+
+  it("marks only lines that can hold a property value", () => {
+    expect(yamlValueLines(note.split("\n"))).toEqual([false, false, false, false, false, false, false, false, true, false, false]);
+  });
+
+  it("rewrites the property link but not the block scalar text", () => {
+    const out = rewriteLinks(note, renameMap("A", "B"))!;
+    expect(out.split("\n")).toEqual([
+      "---",
+      "summary: |",
+      '  "[[A]]"',
+      "",
+      '  more "[[A]]"',
+      "notes:",
+      "  - >-",
+      '    "[[A]]"',
+      'up: "[[B]]"',
+      "---",
+      '"[[B]]" in the body',
+    ]);
+  });
+});
+
+describe("block scalar detection edge cases", () => {
+  it("a comment or a sibling key doesn't hide property links; |2- headers count", () => {
+    const lines = [
+      "---",
+      "related: # format: |",
+      '  - "[[A]]"',
+      "items:",
+      "  - note: |",
+      "      text",
+      '    up: "[[A]]"',
+      "poem: |2-",
+      '    "[[A]]"',
+      "---",
+    ];
+    expect(yamlValueLines(lines)).toEqual([false, false, true, false, false, false, true, false, false, false]);
+    const out = rewriteLinks(lines.join("\n"), renameMap("A", "B"))!;
+    expect(out).toContain('  - "[[B]]"');
+    expect(out).toContain('    up: "[[B]]"');
+    expect(out).toContain('    "[[A]]"\n---');
+  });
+});
+
+describe("property links, from recorded cases", () => {
+  const backlinks = (src: string) => {
+    const idx = new VaultIndex();
+    idx.build([
+      { path: "/v/Src.md", rel: "Src.md", name: "Src", content: src },
+      { path: "/v/Target.md", rel: "Target.md", name: "Target", content: "x" },
+    ]);
+    return idx.linkCounts().resolved["Src.md"]?.["Target.md"] ?? 0;
+  };
+
+  it.each([
+    ["pl-01 a quoted link", '---\nlink: "[[Target]]"\n---', 1],
+    ["pl-02 an unquoted link", "---\nlink: [[Target]]\n---", 0],
+    ["pl-03 double and single quotes in a list", "---\nl:\n  - \"[[Target]]\"\n  - '[[Target]]'\n---", 2],
+    ["pl-04 unquoted in a list, quoted in a flow list", '---\nblock:\n  - [[Target]]\nflow: ["[[Target]]", [[Target]]]\n---', 1],
+    ["pl-05 links in a longer value", '---\ndesc: "see [[Target]] and [[Target]] again"\n---', 0],
+    ["pl-06 display text and subpaths", '---\nshown: "[[Target|T]]"\nheading: "[[Target#H]]"\nblock: "[[Target#^b]]"\n---', 3],
+    ["pl-07 Markdown link counts, embed and URL don't", '---\nmd: "[t](Target.md)"\nembed: "![[Target]]"\nurl: https://example.com\n---', 1],
+    ["pl-08 nested YAML", '---\nmeta:\n  up: "[[Target]]"\n  more:\n    - "[[Target]]"\nrows:\n  - id: "[[Target]]"\n---', 3],
+    ["pl-10 block and multi-line scalars", "---\ndesc: |\n  see [[Target]]\ndesc2: >\n  see [[Target]]\nplain: see\n  [[Target]]\n---", 0],
+    ["pl-11 reserved properties", '---\naliases:\n  - "[[Target]]"\ncssclasses:\n  - "[[Target]]"\n---', 2],
+    ["a quoted link in a comment", '---\n# "[[Target]]"\nk: 1 # "[[Target]]"\n---', 0],
+    ["a quoted link in a block scalar", '---\nd: |\n  "[[Target]]"\ne: 1\n---', 0],
+    ["a quoted link in plain text", '---\nd: a "[[Target]]"\n---', 0],
+    ["a plain continuation line", '---\nd: a\n  "[[Target]]"\n---', 0],
+    ["a multi-line flow list", '---\nd: [\n  "[[Target]]",\n  "[[Target]]"\n]\n---', 2],
+    ["a key named with a link", '---\n"[[Target]]": 1\n---', 0],
+    ["a value after a block scalar", '---\nd: |\n  text\ne: "[[Target]]"\n---', 1],
+    ["a property outside the frontmatter", 'k: "x"\n---\nl: y\n---', 0],
+  ])("%s", (_name, src, count) => {
+    expect(backlinks(src)).toBe(count);
+  });
+
+  it("pl-13 rewrites a quoted link, list item and nested value on rename", () => {
+    const src = '---\nlink: "[[Target]]"\nlist:\n  - "[[Target]]"\nmeta:\n  up: "[[Target]]"\n---';
+    expect(rewriteLinks(src, (t) => (t === "Target" ? "Renamed" : null))).toBe(
+      '---\nlink: "[[Renamed]]"\nlist:\n  - "[[Renamed]]"\nmeta:\n  up: "[[Renamed]]"\n---',
+    );
+  });
+
+  it("pl-14 rewrites a link with a subpath and display text", () => {
+    expect(rewriteLinks('---\nl2: "[[Target#H|shown]]"\n---', renameMap("Target", "Renamed"))).toBe(
+      '---\nl2: "[[Renamed#H|shown]]"\n---',
+    );
+  });
+
+  it("escapes a new target for its quote", () => {
+    expect(yamlEscape('a"b\\c', '"')).toBe('a\\"b\\\\c');
+    expect(yamlEscape("it's", "'")).toBe("it''s");
+    expect(yamlUnescape('a\\"b\\\\c', '"')).toBe('a"b\\c');
+    expect(yamlUnescape("it''s", "'")).toBe("it's");
+    expect(yamlEscape("a'b", null)).toBe("a'b");
+  });
+
+  it("rewrites extensionless Markdown links [x](Old%20Note) and preserves encoded #fragments (Bug #4)", () => {
+    const map = (raw: string) =>
+      targetPathPart(raw).toLowerCase() === "old note" ? "New Note" : null;
+    expect(rewriteLinks("[x](Old%20Note)", map)).toBe("[x](New%20Note.md)");
+    expect(rewriteLinks("[x](Old%20Note#My%20Sec)", map)).toBe("[x](New%20Note.md#My%20Sec)");
+    expect(rewriteLinks("[x](<Old Note>)", map)).toBe("[x](<New Note.md>)");
+  });
+
+  it("rewrites Markdown links whose link text contains escaped brackets or backslashes", () => {
+    const map = renameMap("Note", "Renamed");
+    expect(rewriteLinks("[see \\] here](Note.md)", map)).toBe("[see \\] here](Renamed.md)");
+    expect(rewriteLinks("[a \\[1\\] \\\\](Note.md)", map)).toBe("[a \\[1\\] \\\\](Renamed.md)");
   });
 });

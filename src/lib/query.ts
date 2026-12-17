@@ -23,6 +23,7 @@ import {
   type BaseRow,
   type CellPart,
 } from "./bases";
+import { proseMask } from "./markdown";
 
 export type { Val, CellPart, BaseRow };
 export { DateVal, DurVal, LinkVal };
@@ -340,7 +341,7 @@ export function parseQuery(src: string): Query {
   try {
     const { head, clauses } = splitClauses(src);
     const headUp = head.toUpperCase();
-    if (headUp.startsWith("TABLE")) {
+    if (/^TABLE\b/.test(headUp)) {
       q.kind = "TABLE";
       let rest = head.slice(5).trim();
       if (/^WITHOUT\s+ID\b/i.test(rest)) {
@@ -348,9 +349,9 @@ export function parseQuery(src: string): Query {
         rest = rest.replace(/^WITHOUT\s+ID\b/i, "").trim();
       }
       q.columns = rest ? splitTopComma(rest).map(parseColumn) : [];
-    } else if (headUp.startsWith("TASK")) {
+    } else if (/^TASK\b/.test(headUp)) {
       q.kind = "TASK";
-    } else if (headUp.startsWith("LIST")) {
+    } else if (/^LIST\b/.test(headUp)) {
       q.kind = "LIST";
       const rest = head.slice(4).trim();
       if (rest && !/^WITHOUT\s+ID$/i.test(rest)) q.listExpr = rest;
@@ -663,7 +664,11 @@ const TASK_RE = /^(\s*)[-*+]\s+\[(.)\]\s+(.*)$/;
 export function extractTasks(content: string, path: string): Task[] {
   const out: Task[] = [];
   const lines = content.split("\n");
+  // Checkboxes inside code fences or frontmatter aren't tasks (Dataview reads
+  // list items, which never include them), and toggling one would edit code.
+  const prose = proseMask(lines);
   for (let i = 0; i < lines.length; i++) {
+    if (!prose[i]) continue;
     const m = TASK_RE.exec(lines[i].replace(/\r$/, ""));
     if (!m) continue;
     const text = m[3];
@@ -691,6 +696,9 @@ export interface QueryCtx {
   /** The note the query BLOCK lives in (for `this`). */
   self: BaseRow;
   tasksOf: (path: string) => Task[];
+  inlinksOf?: (path: string) => LinkVal[];
+  outlinksOf?: (path: string) => LinkVal[];
+  aliasesOf?: (path: string) => string[];
   /** FLATTEN/GROUP scoped variables. */
   vars?: Map<string, Val>;
   steps?: { n: number };
@@ -757,6 +765,22 @@ function fileField(row: BaseRow, name: string, ctx: QueryCtx): Val {
       return row.tags.map((t) => "#" + t);
     case "tasks":
       return ctx.tasksOf(row.path).map(taskToVal);
+    case "inlinks":
+      if (ctx.inlinksOf) return ctx.inlinksOf(row.path);
+      return row.backlinks
+        ? row.backlinks().map((p) => new LinkVal(p, p.split("/").pop()?.replace(/\.md$/i, "") ?? p))
+        : [];
+    case "outlinks":
+      return ctx.outlinksOf ? ctx.outlinksOf(row.path) : [];
+    case "aliases": {
+      if (ctx.aliasesOf) return ctx.aliasesOf(row.path);
+      const raw = fmField(row.properties, "aliases") ?? fmField(row.properties, "alias");
+      if (Array.isArray(raw)) return raw.map((x) => valText(x)).filter(Boolean);
+      if (typeof raw === "string" && raw.trim()) {
+        return raw.split(",").map((s) => s.trim()).filter(Boolean);
+      }
+      return [];
+    }
     case "starred":
       return false;
     default:
@@ -1018,6 +1042,14 @@ function callQ(name: string, argAsts: QAst[], ctx: QueryCtx): Val {
       const hay = ci ? valText(a).toLowerCase() : valText(a);
       return hay.includes(ci ? valText(b).toLowerCase() : valText(b));
     }
+    case "startswith": {
+      const [a, b] = args();
+      return valText(a).startsWith(valText(b));
+    }
+    case "endswith": {
+      const [a, b] = args();
+      return valText(a).endsWith(valText(b));
+    }
     case "sum": {
       const [v] = args();
       const list = Array.isArray(v) ? v : [v];
@@ -1212,26 +1244,33 @@ export function evalQueryExpr(src: string, ctx: QueryCtx): Val {
 // FROM resolution + execution.
 
 /** Does a row satisfy the FROM source? */
-function matchesFrom(node: FromNode, row: BaseRow, incomingByTarget: Map<string, Set<string>>): boolean {
+function matchesFrom(
+  node: FromNode,
+  row: BaseRow,
+  incomingByTarget: Map<string, Set<string>>,
+  outgoingByTarget: Map<string, Set<string>>,
+): boolean {
   switch (node.t) {
     case "tag":
       return row.tags.some((t) => t === node.tag || t.startsWith(node.tag + "/"));
     case "folder":
       return node.folder === "" || row.folder === node.folder || row.folder.startsWith(node.folder + "/");
-    case "link": {
-      if (node.dir === "out") {
-        const key = node.target.replace(/\.md$/i, "").toLowerCase();
-        return row.linkKeys.includes(key) || row.linkKeys.includes(key.split("/").pop() ?? key);
-      }
+    case "link":
+      if (node.dir === "out") return outgoingByTarget.get(node.target)?.has(row.path) ?? false;
       // incoming: this row links TO the target — per-target set of source paths
       return incomingByTarget.get(node.target)?.has(row.path) ?? false;
-    }
     case "and":
-      return matchesFrom(node.l, row, incomingByTarget) && matchesFrom(node.r, row, incomingByTarget);
+      return (
+        matchesFrom(node.l, row, incomingByTarget, outgoingByTarget) &&
+        matchesFrom(node.r, row, incomingByTarget, outgoingByTarget)
+      );
     case "or":
-      return matchesFrom(node.l, row, incomingByTarget) || matchesFrom(node.r, row, incomingByTarget);
+      return (
+        matchesFrom(node.l, row, incomingByTarget, outgoingByTarget) ||
+        matchesFrom(node.r, row, incomingByTarget, outgoingByTarget)
+      );
     case "not":
-      return !matchesFrom(node.e, row, incomingByTarget);
+      return !matchesFrom(node.e, row, incomingByTarget, outgoingByTarget);
   }
 }
 
@@ -1268,6 +1307,11 @@ export interface RunQueryOpts {
   tasksOf: (path: string) => Task[];
   /** For incoming-link FROM: given a target, the set of note paths linking to it. */
   incomingTo?: (target: string) => Set<string>;
+  /** For outgoing([[target]]) FROM: the set of note paths `target` links to. */
+  outgoingFrom?: (target: string) => Set<string>;
+  inlinksOf?: (path: string) => LinkVal[];
+  outlinksOf?: (path: string) => LinkVal[];
+  aliasesOf?: (path: string) => string[];
 }
 
 const ID_HEADER = "File";
@@ -1281,6 +1325,22 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
       seen.add(m);
       errors.push(m);
     }
+  };
+  const cached = <V,>(fn: ((path: string) => V) | undefined): ((path: string) => V) | undefined => {
+    if (!fn) return undefined;
+    const m = new Map<string, V>();
+    return (p: string) => {
+      if (m.has(p)) return m.get(p)!;
+      const v = fn(p);
+      m.set(p, v);
+      return v;
+    };
+  };
+  const memoOpts: RunQueryOpts = {
+    ...opts,
+    inlinksOf: cached(opts.inlinksOf),
+    outlinksOf: cached(opts.outlinksOf),
+    aliasesOf: cached(opts.aliasesOf),
   };
   const self = opts.rows.find((r) => r.path === opts.selfPath) ?? emptyRow(opts.selfPath);
 
@@ -1296,15 +1356,23 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
   };
   if (q.error) return result;
 
-  // 1. FROM → candidate rows. Incoming-link membership is kept PER TARGET so
-  // `FROM [[A]] and [[B]]` means "links to A AND to B", not "to A or B".
+  // 1. FROM → candidate rows. Incoming-link and outgoing-link memberships
+  // are keyed PER TARGET so boolean combinations work independently.
   const incomingByTarget = new Map<string, Set<string>>();
+  const outgoingByTarget = new Map<string, Set<string>>();
   if (q.from) {
-    for (const t of collectIncomingTargets(q.from)) {
+    for (const t of collectLinkTargets(q.from, "in")) {
       if (!incomingByTarget.has(t)) incomingByTarget.set(t, opts.incomingTo?.(t) ?? new Set());
     }
+    for (const t of collectLinkTargets(q.from, "out")) {
+      if (!outgoingByTarget.has(t)) {
+        outgoingByTarget.set(t, opts.outgoingFrom ? opts.outgoingFrom(t) : fallbackOutgoing(t, opts.rows));
+      }
+    }
   }
-  const candidates = q.from ? opts.rows.filter((r) => matchesFrom(q.from!, r, incomingByTarget)) : opts.rows.slice();
+  const candidates = q.from
+    ? opts.rows.filter((r) => matchesFrom(q.from!, r, incomingByTarget, outgoingByTarget))
+    : opts.rows.slice();
 
   // TASK: collect tasks (respecting FROM + WHERE + SORT over the tasks).
   if (q.kind === "TASK") {
@@ -1312,7 +1380,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
     for (const row of candidates) {
       for (const t of opts.tasksOf(row.path)) {
         if (q.where) {
-          const ctx = mkCtx(row, self, opts, report, taskVars(t));
+          const ctx = mkCtx(row, self, memoOpts, report, taskVars(t));
           if (!valTruthy(evalQueryExpr(q.where, ctx))) continue;
         }
         tasks.push(t);
@@ -1323,7 +1391,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
       const keyed = tasks.map((t) => ({
         t,
         keys: q.sort.map((s) =>
-          evalQueryExpr(s.expr, mkCtx(rowByPath.get(t.path) ?? self, self, opts, report, taskVars(t))),
+          evalQueryExpr(s.expr, mkCtx(rowByPath.get(t.path) ?? self, self, memoOpts, report, taskVars(t))),
         ),
       }));
       keyed.sort((a, b) => sortCompare(a.keys, b.keys, q.sort));
@@ -1347,7 +1415,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
   outer: for (const fl of q.flatten) {
     const next: Work[] = [];
     for (const w of work) {
-      const ctx = mkCtx(w.row, self, opts, report, w.vars);
+      const ctx = mkCtx(w.row, self, memoOpts, report, w.vars);
       const v = evalQueryExpr(fl.expr, ctx);
       const items = Array.isArray(v) ? v : [v];
       for (const it of items) {
@@ -1365,7 +1433,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
   }
   if (truncatedFlatten) report(`FLATTEN produced too many rows; showing the first ${MAX_WORK_ROWS}`);
   if (q.where) {
-    work = work.filter((w) => valTruthy(evalQueryExpr(q.where!, mkCtx(w.row, self, opts, report, w.vars))));
+    work = work.filter((w) => valTruthy(evalQueryExpr(q.where!, mkCtx(w.row, self, memoOpts, report, w.vars))));
   }
   result.total = work.length;
 
@@ -1373,7 +1441,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
   if (q.sort.length) {
     const keyed = work.map((w) => ({
       w,
-      keys: q.sort.map((s) => evalQueryExpr(s.expr, mkCtx(w.row, self, opts, report, w.vars))),
+      keys: q.sort.map((s) => evalQueryExpr(s.expr, mkCtx(w.row, self, memoOpts, report, w.vars))),
     }));
     keyed.sort((a, b) => sortCompare(a.keys, b.keys, q.sort));
     work = keyed.map((k) => k.w);
@@ -1384,7 +1452,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
 
   // 5. Build output rows (cells for TABLE, list value for LIST).
   const out: QueryResultRow[] = work.map((w) => {
-    const ctx = mkCtx(w.row, self, opts, report, w.vars);
+    const ctx = mkCtx(w.row, self, memoOpts, report, w.vars);
     if (q.kind === "TABLE") {
       return { row: w.row, cells: q.columns.map((c) => evalQueryExpr(c.expr, ctx)) };
     }
@@ -1402,7 +1470,7 @@ export function runQuery(q: Query, opts: RunQueryOpts): QueryResult {
   if (q.groupBy) {
     const buckets = new Map<string, QueryGroup>();
     work.forEach((w, i) => {
-      const key = evalQueryExpr(q.groupBy!, mkCtx(w.row, self, opts, report, w.vars));
+      const key = evalQueryExpr(q.groupBy!, mkCtx(w.row, self, memoOpts, report, w.vars));
       const label = valText(key);
       let g = buckets.get(label);
       if (!g) {
@@ -1444,7 +1512,18 @@ function mkCtx(
   report: (m: string) => void,
   vars: Map<string, Val>,
 ): QueryCtx {
-  return { row, self, tasksOf: opts.tasksOf, vars, steps: { n: 0 }, alloc: { n: 0 }, errors: report };
+  return {
+    row,
+    self,
+    tasksOf: opts.tasksOf,
+    inlinksOf: opts.inlinksOf,
+    outlinksOf: opts.outlinksOf,
+    aliasesOf: opts.aliasesOf,
+    vars,
+    steps: { n: 0 },
+    alloc: { n: 0 },
+    errors: report,
+  };
 }
 
 function taskVars(t: Task): Map<string, Val> {
@@ -1456,16 +1535,32 @@ function taskVars(t: Task): Map<string, Val> {
   return m;
 }
 
-function collectIncomingTargets(node: FromNode): string[] {
+function collectLinkTargets(node: FromNode, dir: "in" | "out"): string[] {
   const out: string[] = [];
   const walk = (n: FromNode) => {
-    if (n.t === "link" && n.dir === "in") out.push(n.target);
+    if (n.t === "link" && n.dir === dir) out.push(n.target);
     else if (n.t === "and" || n.t === "or") {
       walk(n.l);
       walk(n.r);
     } else if (n.t === "not") walk(n.e);
   };
   walk(node);
+  return out;
+}
+
+function fallbackOutgoing(target: string, rows: BaseRow[]): Set<string> {
+  const tLow = target.toLowerCase();
+  const tKey = target.replace(/\.md$/i, "").toLowerCase();
+  const src =
+    rows.find((r) => r.path.toLowerCase() === tLow) ??
+    rows.find((r) => r.path.replace(/\.md$/i, "").toLowerCase() === tKey) ??
+    rows.find((r) => r.basename.toLowerCase() === tKey);
+  const out = new Set<string>();
+  if (!src) return out;
+  for (const r of rows) {
+    const noExt = r.path.replace(/\.md$/i, "").toLowerCase();
+    if (src.linkKeys.includes(noExt) || src.linkKeys.includes(r.basename.toLowerCase())) out.add(r.path);
+  }
   return out;
 }
 

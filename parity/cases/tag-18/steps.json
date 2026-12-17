@@ -1,0 +1,17 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "tag-operator",
+    "what": "search",
+    "query": "tag:#WORK"
+  },
+  {
+    "do": "observe",
+    "name": "plain-text",
+    "what": "search",
+    "query": "#Work"
+  }
+]

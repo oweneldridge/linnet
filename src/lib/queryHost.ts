@@ -48,6 +48,7 @@ function partsToDom(parts: CellPart[], onOpen: (t: string) => void): DocumentFra
       box.type = "checkbox";
       box.checked = p.checked;
       box.disabled = true;
+      box.setAttribute("aria-label", p.checked ? "Checked" : "Unchecked");
       frag.append(box);
     } else if (p.kind === "tag") {
       const s = document.createElement("span");
@@ -82,6 +83,18 @@ export function renderQueryResult(res: QueryResult, h: QueryHost): HTMLElement {
     err.textContent = `Query error: ${res.error}`;
     root.append(err);
     return root;
+  }
+
+  const hasRows =
+    res.kind === "TASK"
+      ? res.tasks.length > 0
+      : res.rows.length > 0 || Boolean(res.groups && res.groups.length > 0);
+  if (res.errors.length > 0) {
+    const err = document.createElement("div");
+    err.className = "query-error";
+    err.textContent = `Query error: ${res.errors.join("; ")}`;
+    root.append(err);
+    if (!hasRows) return root;
   }
 
   if (res.kind === "TASK") {
@@ -127,6 +140,7 @@ function taskItem(t: Task, h: QueryHost, onOpen: (t: string) => void): HTMLLIEle
   const box = document.createElement("input");
   box.type = "checkbox";
   box.checked = t.checked;
+  box.setAttribute("aria-label", t.text || "Task");
   box.addEventListener("change", () => {
     box.disabled = true; // avoid double-fire before the reload
     h.toggleTask(t);

@@ -1,0 +1,23 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved-before",
+    "what": "unresolved"
+  },
+  {
+    "do": "rename",
+    "path": "Docs/Note.md",
+    "to": "Other/Note.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved-after",
+    "what": "unresolved"
+  }
+]

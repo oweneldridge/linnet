@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { proseMask } from "../lib/markdown";
+import { commentRanges } from "../lib/render";
 
 interface Heading {
   level: number;
@@ -13,15 +14,16 @@ interface Props {
   onJump: (line: number) => void;
 }
 
-/** ATX headings (`# … ###### …`) outside fenced code / frontmatter. */
+/** ATX headings (`# … ###### …`) outside fenced code, frontmatter and block comments. */
 function headings(doc: string): Heading[] {
   const lines = doc.split("\n");
   const prose = proseMask(lines);
+  const comments = doc.includes("%%") ? commentRanges(doc) : [];
   const out: Heading[] = [];
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = 0, at = 0; i < lines.length; at += lines[i].length + 1, i++) {
     if (!prose[i]) continue;
     const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(lines[i]);
-    if (m) out.push({ level: m[1].length, text: m[2], line: i + 1 });
+    if (m && !comments.some(([from, to]) => at >= from && at < to)) out.push({ level: m[1].length, text: m[2], line: i + 1 });
   }
   return out;
 }

@@ -13,7 +13,7 @@
 // RELATIVE path (not absolute), because macOS FSEvents reports firmlink/symlink-
 // resolved absolute paths that won't string-match the dialog-derived path.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -29,11 +29,258 @@ struct VaultState(Mutex<HashMap<String, PathBuf>>);
 /// The live vault watcher per window (kept alive so it isn't dropped, which
 /// would stop watching).
 struct WatcherState(Mutex<HashMap<String, notify::RecommendedWatcher>>);
+/// Approved `(id, sha256)` plugins per window, cleared when switching vaults or
+/// closing the window.
+struct ApprovedPluginsState(Mutex<HashMap<String, basalt_core::ApprovedPlugins>>);
 /// A `basalt://` URL the app was launched with, held until the frontend is
 /// ready to consume it (via `take_pending_deep_link`). Deep links that arrive
 /// while the app is already running are delivered by the `deep-link-open` event
 /// instead.
 struct PendingDeepLink(Mutex<Option<String>>);
+
+/// Decision returned when requesting an application quit across guarded windows.
+#[derive(Debug, PartialEq, Eq)]
+enum ExitAction {
+    Allow,
+    AlreadyPending,
+    Wait(u64, Vec<String>),
+}
+
+/// Coordinates graceful app quit across open Tauri windows so Cmd-Q flushes
+/// pending saves and prompts on unsaved changes before exiting.
+#[derive(Default)]
+struct QuitCoordinator {
+    guarded: HashSet<String>,
+    seq: u64,
+    pending: Option<(u64, HashSet<String>)>,
+    allow_exit: bool,
+}
+
+impl QuitCoordinator {
+    fn register(&mut self, label: String) {
+        self.guarded.insert(label);
+    }
+
+    fn request_exit(&mut self, open_windows: &[String]) -> ExitAction {
+        if self.allow_exit {
+            return ExitAction::Allow;
+        }
+        if self.pending.is_some() {
+            return ExitAction::AlreadyPending;
+        }
+        let mut targets: Vec<String> = open_windows
+            .iter()
+            .filter(|label| self.guarded.contains(*label))
+            .cloned()
+            .collect();
+        targets.sort();
+        if targets.is_empty() {
+            return ExitAction::Allow;
+        }
+        self.seq += 1;
+        let seq = self.seq;
+        self.pending = Some((seq, targets.iter().cloned().collect()));
+        ExitAction::Wait(seq, targets)
+    }
+
+    fn respond(&mut self, label: &str, seq: u64, allow: bool) -> bool {
+        let Some((pending_seq, ref mut set)) = self.pending else {
+            return false;
+        };
+        if pending_seq != seq {
+            return false;
+        }
+        if !allow {
+            self.pending = None;
+            self.allow_exit = false;
+            return false;
+        }
+        set.remove(label);
+        if set.is_empty() {
+            self.pending = None;
+            self.allow_exit = true;
+            return true;
+        }
+        false
+    }
+
+    fn window_destroyed(&mut self, label: &str) -> bool {
+        self.guarded.remove(label);
+        if let Some((_, ref mut set)) = self.pending {
+            set.remove(label);
+            if set.is_empty() {
+                self.pending = None;
+                self.allow_exit = true;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+struct QuitState(Mutex<QuitCoordinator>);
+
+#[cfg(desktop)]
+const QUIT_MENU_ID: &str = "basalt-quit";
+
+fn begin_exit_check(app: &AppHandle) -> ExitAction {
+    let open: Vec<String> = app.webview_windows().into_keys().collect();
+    let Some(state) = app.try_state::<QuitState>() else {
+        return ExitAction::Allow;
+    };
+    let Ok(mut coord) = state.0.lock() else {
+        return ExitAction::Allow;
+    };
+    coord.request_exit(&open)
+}
+
+fn emit_quit_requests(app: &AppHandle, seq: u64, targets: Vec<String>) {
+    for label in targets {
+        if app.emit_to(label.as_str(), "app-quit-requested", seq).is_err() {
+            let should_exit = app
+                .try_state::<QuitState>()
+                .and_then(|s| s.0.lock().ok().map(|mut q| q.window_destroyed(&label)))
+                .unwrap_or(false);
+            if should_exit {
+                app.exit(0);
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn request_app_quit(app: &AppHandle) {
+    match begin_exit_check(app) {
+        ExitAction::Allow => app.exit(0),
+        ExitAction::AlreadyPending => {}
+        ExitAction::Wait(seq, targets) => emit_quit_requests(app, seq, targets),
+    }
+}
+
+#[cfg(desktop)]
+fn build_app_menu(app_handle: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{
+        AboutMetadata, Menu, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
+    };
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )))]
+    use tauri::menu::MenuItem;
+
+    let pkg_info = app_handle.package_info();
+    let config = app_handle.config();
+    #[cfg(target_os = "macos")]
+    let app_name = config.product_name.clone().unwrap_or_else(|| pkg_info.name.clone());
+    let about_metadata = AboutMetadata {
+        name: Some(pkg_info.name.clone()),
+        version: Some(pkg_info.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+
+    let window_menu = Submenu::with_id_and_items(
+        app_handle,
+        WINDOW_SUBMENU_ID,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app_handle, None)?,
+            &PredefinedMenuItem::maximize(app_handle, None)?,
+            #[cfg(target_os = "macos")]
+            &PredefinedMenuItem::separator(app_handle)?,
+            &PredefinedMenuItem::close_window(app_handle, None)?,
+        ],
+    )?;
+
+    let help_menu = Submenu::with_id_and_items(
+        app_handle,
+        HELP_SUBMENU_ID,
+        "Help",
+        true,
+        &[
+            #[cfg(not(target_os = "macos"))]
+            &PredefinedMenuItem::about(app_handle, None, Some(about_metadata))?,
+        ],
+    )?;
+
+    Menu::with_items(
+        app_handle,
+        &[
+            #[cfg(target_os = "macos")]
+            &Submenu::with_items(
+                app_handle,
+                app_name.clone(),
+                true,
+                &[
+                    &PredefinedMenuItem::about(app_handle, None, Some(about_metadata))?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::services(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::hide(app_handle, None)?,
+                    &PredefinedMenuItem::hide_others(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    // Route Cmd-Q / Quit through a custom MenuItem so on_menu_event can
+                    // flush saves before exiting (PredefinedMenuItem::quit invokes
+                    // macOS NSApp.terminate:, bypassing CloseRequested and ExitRequested).
+                    &MenuItem::with_id(
+                        app_handle,
+                        QUIT_MENU_ID,
+                        format!("Quit {app_name}"),
+                        true,
+                        Some("CmdOrCtrl+Q"),
+                    )?,
+                ],
+            )?,
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "dragonfly",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd"
+            )))]
+            &Submenu::with_items(
+                app_handle,
+                "File",
+                true,
+                &[
+                    &PredefinedMenuItem::close_window(app_handle, None)?,
+                    #[cfg(not(target_os = "macos"))]
+                    &MenuItem::with_id(app_handle, QUIT_MENU_ID, "Quit", true, Some("CmdOrCtrl+Q"))?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "Edit",
+                true,
+                &[
+                    &PredefinedMenuItem::undo(app_handle, None)?,
+                    &PredefinedMenuItem::redo(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::cut(app_handle, None)?,
+                    &PredefinedMenuItem::copy(app_handle, None)?,
+                    &PredefinedMenuItem::paste(app_handle, None)?,
+                    &PredefinedMenuItem::select_all(app_handle, None)?,
+                ],
+            )?,
+            #[cfg(target_os = "macos")]
+            &Submenu::with_items(
+                app_handle,
+                "View",
+                true,
+                &[&PredefinedMenuItem::fullscreen(app_handle, None)?],
+            )?,
+            &window_menu,
+            &help_menu,
+        ],
+    )
+}
 
 /// The canonical root of the vault open in `label`'s window.
 fn current_root(state: &State<VaultState>, label: &str) -> Result<PathBuf, String> {
@@ -55,6 +302,7 @@ fn open_vault(
     window: tauri::Window,
     state: State<VaultState>,
     watcher_state: State<WatcherState>,
+    approved_state: State<ApprovedPluginsState>,
 ) -> Result<String, String> {
     let root = basalt_core::open_vault(&path)?;
     let label = window.label().to_string();
@@ -63,6 +311,7 @@ fn open_vault(
     // a fresh one). Drop the old watcher outside the lock.
     let old = watcher_state.0.lock().map_err(|e| e.to_string())?.remove(&label);
     drop(old);
+    approved_state.0.lock().map_err(|e| e.to_string())?.remove(&label);
     state.0.lock().map_err(|e| e.to_string())?.insert(label, root.clone());
     Ok(root.to_string_lossy().to_string())
 }
@@ -135,9 +384,15 @@ fn read_note(path: String, window: tauri::Window, state: State<VaultState>) -> R
 
 /// Atomically write a note's contents, only within the vault.
 #[tauri::command]
-fn write_note(path: String, content: String, window: tauri::Window, state: State<VaultState>) -> Result<(), String> {
+fn write_note(
+    path: String,
+    content: String,
+    expected: Option<String>,
+    window: tauri::Window,
+    state: State<VaultState>,
+) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::write_note(&root, path, content)
+    basalt_core::write_note(&root, path, content, expected)
 }
 
 /// Atomically write a `.canvas` file (the editable JSON Canvas), only within the
@@ -147,11 +402,12 @@ fn write_note(path: String, content: String, window: tauri::Window, state: State
 fn write_canvas(
     path: String,
     content: String,
+    expected: Option<String>,
     window: tauri::Window,
     state: State<VaultState>,
 ) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::write_canvas(&root, path, content)
+    basalt_core::write_canvas(&root, path, content, expected)
 }
 
 /// Atomically write a `.base` file (the editable Bases definition YAML), only
@@ -161,19 +417,21 @@ fn write_canvas(
 fn write_base(
     path: String,
     content: String,
+    expected: Option<String>,
     window: tauri::Window,
     state: State<VaultState>,
 ) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::write_base(&root, path, content)
+    basalt_core::write_base(&root, path, content, expected)
 }
 
-/// Create a new empty note, returning its canonical path. `name` may be folder-
-/// qualified (`sub/New`); parent folders are created.
+/// Create a new note holding `content` (empty if none), returning its
+/// canonical path. `name` may be folder-qualified (`sub/New`); parent folders
+/// are created.
 #[tauri::command]
-fn create_note(name: String, window: tauri::Window, state: State<VaultState>) -> Result<String, String> {
+fn create_note(name: String, content: Option<String>, window: tauri::Window, state: State<VaultState>) -> Result<String, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::create_note(&root, name)
+    basalt_core::create_note(&root, name, content.as_deref().unwrap_or(""))
 }
 
 /// Move a note to `<vault>/.trash/` (Obsidian-compatible, recoverable). A name
@@ -245,11 +503,33 @@ fn rename_note(path: String, new_name: String, window: tauri::Window, state: Sta
     basalt_core::rename_note(&root, path, new_name)
 }
 
+/// Rename/move an attachment, canvas or base to a new folder-qualified name
+/// without its extension, which it keeps. Returns the canonical new path.
+#[tauri::command]
+fn rename_attachment(path: String, new_name: String, window: tauri::Window, state: State<VaultState>) -> Result<String, String> {
+    let root = current_root(&state, window.label())?;
+    basalt_core::rename_attachment(&root, path, new_name)
+}
+
+/// Every folder in the open vault, empty ones included.
+#[tauri::command]
+async fn list_folders(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<String>, String> {
+    let root = current_root(&state, window.label())?;
+    Ok(basalt_core::list_folders(&root))
+}
+
 /// List every attachment (non-md supported file) in the open vault.
 #[tauri::command]
 async fn list_attachments(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<basalt_core::AttachmentEntry>, String> {
     let root = current_root(&state, window.label())?;
     Ok(basalt_core::list_attachments(&root))
+}
+
+/// List every visible non-Markdown regular file in the open vault.
+#[tauri::command]
+async fn list_non_md_files(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<basalt_core::AttachmentEntry>, String> {
+    let root = current_root(&state, window.label())?;
+    Ok(basalt_core::list_non_md_files(&root))
 }
 
 /// Save a pasted/dropped attachment (base64 payload) into the configured
@@ -265,13 +545,74 @@ async fn write_attachment(
     basalt_core::write_attachment(&root, name, data_b64, source_rel)
 }
 
-/// Write a user-chosen export file. The path comes from the OS save dialog, so
-/// it is user-authorized and may live outside the vault (no containment check).
-/// Written atomically (temp + rename) so a failed/partial export can't leave a
-/// half-written file in place of an existing one.
 #[tauri::command]
-fn export_file(path: String, content: String) -> Result<(), String> {
-    basalt_core::export_file(path, content)
+async fn begin_attachment(
+    name: String,
+    source_rel: String,
+    window: tauri::Window, state: State<'_, VaultState>,
+) -> Result<String, String> {
+    let root = current_root(&state, window.label())?;
+    basalt_core::begin_attachment(&root, name, source_rel)
+}
+
+#[tauri::command]
+async fn append_attachment(
+    temp_rel: String,
+    data_b64: String,
+    window: tauri::Window, state: State<'_, VaultState>,
+) -> Result<(), String> {
+    let root = current_root(&state, window.label())?;
+    basalt_core::append_attachment(&root, temp_rel, data_b64)
+}
+
+#[tauri::command]
+async fn finish_attachment(
+    temp_rel: String,
+    name: String,
+    source_rel: String,
+    window: tauri::Window, state: State<'_, VaultState>,
+) -> Result<basalt_core::AttachmentEntry, String> {
+    let root = current_root(&state, window.label())?;
+    basalt_core::finish_attachment(&root, temp_rel, name, source_rel)
+}
+
+#[tauri::command]
+async fn abort_attachment(
+    temp_rel: String,
+    window: tauri::Window, state: State<'_, VaultState>,
+) -> Result<(), String> {
+    let root = current_root(&state, window.label())?;
+    basalt_core::abort_attachment(&root, temp_rel)
+}
+
+/// Ask where to save an export, then write it there. The path comes from the
+/// native save dialog shown here, never from the webview, so page script can't
+/// use this to write arbitrary files. Returns the chosen path, or None if the
+/// user cancelled. Async so the blocking dialog runs off the main thread.
+#[tauri::command]
+async fn export_file(app: tauri::AppHandle, default_name: String, content: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .set_file_name(default_name)
+        .add_filter("HTML", &["html"])
+        .blocking_save_file();
+    let Some(picked) = picked else { return Ok(None) };
+    let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().to_string();
+    basalt_core::export_file(path.clone(), content)?;
+    Ok(Some(path))
+}
+
+/// Open a vault attachment (PDF, image, media) in the system's default app.
+/// The opener runs from Rust after the core checks the path, instead of giving
+/// the webview an unscoped open-path permission.
+#[tauri::command]
+fn open_attachment(path: String, app: tauri::AppHandle, window: tauri::Window, state: State<VaultState>) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let root = current_root(&state, window.label())?;
+    let file = basalt_core::attachment_to_open(&root, &path)?;
+    app.opener().open_path(file.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -334,14 +675,16 @@ fn start_watching(
         let Ok(event) = res else {
             return;
         };
-        // Pure metadata events (mtime/xattr/ownership) can't change content, and
-        // iCloud emits them constantly — classify_change drops them so every
-        // cloud touch doesn't cost a read+compare (or a full vault rescan).
+        // Pure metadata events (times, xattrs, ownership; iCloud sends them
+        // constantly) can't change text: classify_change reports a note's as
+        // stats only, with no read and no rescan.
         let metadata_only = matches!(
             event.kind,
             notify::EventKind::Modify(notify::event::ModifyKind::Metadata(_))
         );
-        let (changed, rescan) = basalt_core::classify_change(&root_for_closure, metadata_only, &event.paths);
+        let (changed, classified_rescan) = basalt_core::classify_change(&root_for_closure, metadata_only, &event.paths);
+        // The OS queue overflowed (inotify): events were lost, so resync fully.
+        let rescan = classified_rescan || event.need_rescan();
         // Target ONLY the owning window — a change in one window's vault must
         // not reach another window watching a different vault.
         if !changed.is_empty() {
@@ -411,6 +754,166 @@ fn write_plugin_data(
     basalt_core::write_plugin_data(&root, id, data)
 }
 
+fn plugin_module_url(id: &str, hash: &str) -> String {
+    if cfg!(any(windows, target_os = "android")) {
+        format!("http://basalt-plugin.localhost/{id}/{hash}.js")
+    } else {
+        format!("basalt-plugin://localhost/{id}/{hash}.js")
+    }
+}
+
+/// Approve `(id, hash)` for the calling window's current session and return the
+/// scheme URL to load it from via dynamic `import()`.
+#[tauri::command]
+fn approve_plugin(
+    id: String,
+    hash: String,
+    window: tauri::Window,
+    state: State<VaultState>,
+    approved: State<ApprovedPluginsState>,
+) -> Result<String, String> {
+    let label = window.label();
+    let _root = current_root(&state, label)?;
+    let mut map = approved.0.lock().map_err(|e| e.to_string())?;
+    map.entry(label.to_string())
+        .or_default()
+        .approve(id.clone(), hash.clone())?;
+    Ok(plugin_module_url(&id, &hash))
+}
+
+/// Revoke a plugin's module-serving approval for the calling window.
+#[tauri::command]
+fn revoke_plugin(
+    id: String,
+    window: tauri::Window,
+    approved: State<ApprovedPluginsState>,
+) -> Result<(), String> {
+    let mut map = approved.0.lock().map_err(|e| e.to_string())?;
+    if let Some(entry) = map.get_mut(window.label()) {
+        entry.revoke(&id);
+    }
+    Ok(())
+}
+
+/// Replace the calling window's approved plugin set (called on vault open/refresh).
+#[tauri::command]
+fn set_approved_plugins(
+    plugins: Vec<basalt_core::ApprovedPlugin>,
+    window: tauri::Window,
+    state: State<VaultState>,
+    approved: State<ApprovedPluginsState>,
+) -> Result<(), String> {
+    let label = window.label();
+    let _root = current_root(&state, label)?;
+    let entries = plugins.into_iter().map(|p| (p.id, p.hash)).collect();
+    let mut map = approved.0.lock().map_err(|e| e.to_string())?;
+    map.entry(label.to_string()).or_default().replace(entries)
+}
+
+fn allowed_plugin_origin(origin: Option<&str>) -> Option<&'static str> {
+    match origin {
+        None => Some(if cfg!(any(windows, target_os = "android")) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        }),
+        Some("tauri://localhost") => Some("tauri://localhost"),
+        Some("http://tauri.localhost") => Some("http://tauri.localhost"),
+        Some("https://tauri.localhost") => Some("https://tauri.localhost"),
+        #[cfg(debug_assertions)]
+        Some("http://localhost:1420") => Some("http://localhost:1420"),
+        #[cfg(debug_assertions)]
+        Some("http://127.0.0.1:1420") => Some("http://127.0.0.1:1420"),
+        _ => None,
+    }
+}
+
+fn plugin_not_found(origin: Option<&str>) -> tauri::http::Response<Vec<u8>> {
+    let mut b = tauri::http::Response::builder()
+        .status(tauri::http::StatusCode::NOT_FOUND)
+        .header(tauri::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(tauri::http::header::CACHE_CONTROL, "no-store")
+        .header(tauri::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(tauri::http::header::VARY, "Origin");
+    if let Some(o) = origin {
+        b = b.header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
+    }
+    b.body(Vec::new()).unwrap()
+}
+
+fn handle_plugin_scheme_request(
+    root: Option<&std::path::Path>,
+    approved: Option<&basalt_core::ApprovedPlugins>,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    let origin = allowed_plugin_origin(
+        request
+            .headers()
+            .get(tauri::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+    );
+    let Some(origin_val) = origin else {
+        return plugin_not_found(None);
+    };
+    if request.method() != tauri::http::Method::GET {
+        return plugin_not_found(Some(origin_val));
+    }
+    let host_ok = request.uri().host().is_some_and(|h| {
+        h.eq_ignore_ascii_case("localhost") || h.eq_ignore_ascii_case("basalt-plugin.localhost")
+    });
+    if !host_ok {
+        return plugin_not_found(Some(origin_val));
+    }
+    let Some((id, hash)) = basalt_core::parse_plugin_path(request.uri().path()) else {
+        return plugin_not_found(Some(origin_val));
+    };
+    let (Some(root), Some(approved)) = (root, approved) else {
+        return plugin_not_found(Some(origin_val));
+    };
+    match basalt_core::serve_plugin_module(root, approved, id, hash) {
+        Ok(js) => tauri::http::Response::builder()
+            .status(tauri::http::StatusCode::OK)
+            .header(tauri::http::header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+            .header(tauri::http::header::CACHE_CONTROL, "no-store")
+            .header(tauri::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_val)
+            .header(tauri::http::header::VARY, "Origin")
+            .body(js.into_bytes())
+            .unwrap(),
+        Err(_) => plugin_not_found(Some(origin_val)),
+    }
+}
+
+/// Mark this window as protected by an active JS quit-guard listener.
+#[tauri::command]
+fn register_quit_guard(window: tauri::Window, state: State<QuitState>) -> Result<(), String> {
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .register(window.label().to_string());
+    Ok(())
+}
+
+/// Reply from a window after flushing/confirming an `app-quit-requested` check.
+#[tauri::command]
+fn respond_quit(
+    seq: u64,
+    allow: bool,
+    window: tauri::Window,
+    app: AppHandle,
+    state: State<QuitState>,
+) -> Result<(), String> {
+    let should_exit = {
+        let mut coord = state.0.lock().map_err(|e| e.to_string())?;
+        coord.respond(window.label(), seq, allow)
+    };
+    if should_exit {
+        app.exit(0);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
@@ -426,6 +929,13 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }));
+        builder = builder
+            .menu(build_app_menu)
+            .on_menu_event(|app, event| {
+                if event.id().as_ref() == QUIT_MENU_ID {
+                    request_app_quit(app);
+                }
+            });
     }
 
     builder
@@ -434,7 +944,23 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .manage(VaultState(Mutex::new(HashMap::new())))
         .manage(WatcherState(Mutex::new(HashMap::new())))
+        .manage(ApprovedPluginsState(Mutex::new(HashMap::new())))
         .manage(PendingDeepLink(Mutex::new(None)))
+        .manage(QuitState::default())
+        .register_asynchronous_uri_scheme_protocol("basalt-plugin", |ctx, request, responder| {
+            let label = ctx.webview_label();
+            let app = ctx.app_handle();
+            let root = app
+                .try_state::<VaultState>()
+                .and_then(|s| s.0.lock().ok().and_then(|m| m.get(label).cloned()));
+            let approved = app
+                .try_state::<ApprovedPluginsState>()
+                .and_then(|s| s.0.lock().ok().and_then(|m| m.get(label).cloned()));
+            tauri::async_runtime::spawn_blocking(move || {
+                let resp = handle_plugin_scheme_request(root.as_deref(), approved.as_ref(), &request);
+                responder.respond(resp);
+            });
+        })
         .setup(|app| {
             use tauri_plugin_deep_link::DeepLinkExt;
             // A URL the app was launched with → stash for the frontend to take.
@@ -484,6 +1010,18 @@ pub fn run() {
                     let old = s.0.lock().ok().and_then(|mut m| m.remove(&label));
                     drop(old);
                 }
+                if let Some(s) = app.try_state::<ApprovedPluginsState>() {
+                    if let Ok(mut m) = s.0.lock() {
+                        m.remove(&label);
+                    }
+                }
+                let should_exit = app
+                    .try_state::<QuitState>()
+                    .and_then(|s| s.0.lock().ok().map(|mut q| q.window_destroyed(&label)))
+                    .unwrap_or(false);
+                if should_exit {
+                    app.exit(0);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -505,19 +1043,270 @@ pub fn run() {
             create_note,
             delete_note,
             rename_note,
+            rename_attachment,
             list_attachments,
+            list_non_md_files,
+            list_folders,
             write_attachment,
+            begin_attachment,
+            append_attachment,
+            finish_attachment,
+            abort_attachment,
             read_obsidian_config,
             read_obsidian_import,
             read_obsidian_bookmarks,
             toggle_file_bookmark,
             export_file,
+            open_attachment,
             start_watching,
             read_image,
             list_plugins,
             write_plugin_data,
+            approve_plugin,
+            revoke_plugin,
+            set_approved_plugins,
+            register_quit_guard,
+            respond_quit,
             debug_log
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    match begin_exit_check(app_handle) {
+                        ExitAction::Allow => {}
+                        ExitAction::AlreadyPending => api.prevent_exit(),
+                        ExitAction::Wait(seq, targets) => {
+                            api.prevent_exit();
+                            emit_quit_requests(app_handle, seq, targets);
+                        }
+                    }
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExitAction, QuitCoordinator};
+
+    #[test]
+    fn exit_allowed_when_no_guarded_windows() {
+        let mut q = QuitCoordinator::default();
+        assert_eq!(q.request_exit(&["main".into()]), ExitAction::Allow);
+    }
+
+    #[test]
+    fn single_guarded_window_waits_dedups_and_allows_after_approval() {
+        let mut q = QuitCoordinator::default();
+        q.register("main".into());
+        assert_eq!(
+            q.request_exit(&["main".into()]),
+            ExitAction::Wait(1, vec!["main".into()])
+        );
+        assert_eq!(q.request_exit(&["main".into()]), ExitAction::AlreadyPending);
+        assert!(q.respond("main", 1, true));
+        assert_eq!(q.request_exit(&["main".into()]), ExitAction::Allow);
+    }
+
+    #[test]
+    fn two_windows_wait_for_both_and_cancel_resets_pending() {
+        let mut q = QuitCoordinator::default();
+        q.register("w1".into());
+        q.register("main".into());
+        assert_eq!(
+            q.request_exit(&["w1".into(), "main".into()]),
+            ExitAction::Wait(1, vec!["main".into(), "w1".into()])
+        );
+        assert!(!q.respond("main", 1, true));
+        assert!(!q.respond("w1", 1, false));
+        assert_eq!(
+            q.request_exit(&["w1".into(), "main".into()]),
+            ExitAction::Wait(2, vec!["main".into(), "w1".into()])
+        );
+    }
+
+    #[test]
+    fn stale_seq_replies_are_ignored() {
+        let mut q = QuitCoordinator::default();
+        q.register("main".into());
+        assert_eq!(
+            q.request_exit(&["main".into()]),
+            ExitAction::Wait(1, vec!["main".into()])
+        );
+        assert!(!q.respond("main", 1, false));
+        // Stale seq 1 approval after cancel must not approve exit.
+        assert!(!q.respond("main", 1, true));
+        assert_eq!(
+            q.request_exit(&["main".into()]),
+            ExitAction::Wait(2, vec!["main".into()])
+        );
+        // Stale seq 1 approval while seq 2 is active must be ignored.
+        assert!(!q.respond("main", 1, true));
+        assert!(q.respond("main", 2, true));
+    }
+
+    #[test]
+    fn window_destroyed_completes_pending_quit_for_last_window() {
+        let mut q = QuitCoordinator::default();
+        q.register("main".into());
+        q.register("w1".into());
+        assert_eq!(
+            q.request_exit(&["main".into(), "w1".into()]),
+            ExitAction::Wait(1, vec!["main".into(), "w1".into()])
+        );
+        assert!(!q.window_destroyed("main"));
+        assert!(q.respond("w1", 1, true));
+
+        let mut q2 = QuitCoordinator::default();
+        q2.register("main".into());
+        assert_eq!(
+            q2.request_exit(&["main".into()]),
+            ExitAction::Wait(1, vec!["main".into()])
+        );
+        assert!(q2.window_destroyed("main"));
+        assert_eq!(q2.request_exit(&[]), ExitAction::Allow);
+    }
+
+    #[test]
+    fn plugin_scheme_serves_approved_hash_and_rejects_invalid_requests() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("basalt-tauri-scheme-{}-{n}", std::process::id()));
+        let pdir = root.join(".basalt/plugins/demo");
+        fs::create_dir_all(&pdir).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let code = "const { Plugin } = require(\"basalt\");\nmodule.exports = class extends Plugin {};";
+        fs::write(pdir.join("manifest.json"), r#"{"name":"Demo"}"#).unwrap();
+        fs::write(pdir.join("main.js"), code).unwrap();
+        let hash = basalt_core::sha256_hex(code.as_bytes());
+        let wrong_hash = basalt_core::sha256_hex(b"other");
+
+        let mut approved = basalt_core::ApprovedPlugins::default();
+        let make_req = |method: tauri::http::Method, uri: &str, origin: Option<&str>| {
+            let mut b = tauri::http::Request::builder().method(method).uri(uri);
+            if let Some(o) = origin {
+                b = b.header(tauri::http::header::ORIGIN, o);
+            }
+            b.body(Vec::new()).unwrap()
+        };
+
+        // Disabled/unapproved plugin -> 404.
+        let r = super::handle_plugin_scheme_request(
+            Some(&root),
+            Some(&approved),
+            &make_req(
+                tauri::http::Method::GET,
+                &format!("basalt-plugin://localhost/demo/{hash}.js?v=1"),
+                Some("tauri://localhost"),
+            ),
+        );
+        assert_eq!(r.status(), tauri::http::StatusCode::NOT_FOUND);
+
+        // Enabled + matching hash -> 200 with ES module wrapper & CORS headers.
+        approved.approve("demo".into(), hash.clone()).unwrap();
+        for uri in [
+            format!("basalt-plugin://localhost/demo/{hash}.js?v=1"),
+            format!("http://basalt-plugin.localhost/demo/{hash}.js"),
+        ] {
+            let r = super::handle_plugin_scheme_request(
+                Some(&root),
+                Some(&approved),
+                &make_req(tauri::http::Method::GET, &uri, Some("tauri://localhost")),
+            );
+            assert_eq!(r.status(), tauri::http::StatusCode::OK, "uri={uri}");
+            assert_eq!(
+                r.headers().get(tauri::http::header::CONTENT_TYPE).unwrap(),
+                "text/javascript; charset=utf-8"
+            );
+            assert_eq!(
+                r.headers().get(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+                "tauri://localhost"
+            );
+            assert_eq!(r.headers().get(tauri::http::header::CACHE_CONTROL).unwrap(), "no-store");
+            assert_eq!(
+                String::from_utf8(r.into_body()).unwrap(),
+                basalt_core::wrap_plugin_module("demo", code)
+            );
+        }
+
+        // Wrong hash -> 404.
+        let r = super::handle_plugin_scheme_request(
+            Some(&root),
+            Some(&approved),
+            &make_req(
+                tauri::http::Method::GET,
+                &format!("basalt-plugin://localhost/demo/{wrong_hash}.js"),
+                Some("tauri://localhost"),
+            ),
+        );
+        assert_eq!(r.status(), tauri::http::StatusCode::NOT_FOUND);
+
+        // Traversal, extra segments, wrong host, untrusted Origin, POST, no open vault -> 404.
+        for req in [
+            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/../demo/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/%2e%2e/demo/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/demo/sub/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("basalt-plugin://evil.example/demo/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/demo/{hash}.js"), Some("https://evil.example")),
+            make_req(tauri::http::Method::POST, &format!("basalt-plugin://localhost/demo/{hash}.js"), Some("tauri://localhost")),
+        ] {
+            let resp = super::handle_plugin_scheme_request(Some(&root), Some(&approved), &req);
+            assert_eq!(resp.status(), tauri::http::StatusCode::NOT_FOUND, "uri={}", req.uri());
+        }
+        let no_vault = super::handle_plugin_scheme_request(
+            None,
+            Some(&approved),
+            &make_req(
+                tauri::http::Method::GET,
+                &format!("basalt-plugin://localhost/demo/{hash}.js"),
+                Some("tauri://localhost"),
+            ),
+        );
+        assert_eq!(no_vault.status(), tauri::http::StatusCode::NOT_FOUND);
+
+        // Symlinked main.js -> 404.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = root.parent().unwrap().join(format!("outside-tauri-{n}.js"));
+            fs::write(&outside, code).unwrap();
+            let sym_dir = root.join(".basalt/plugins/sym");
+            fs::create_dir_all(&sym_dir).unwrap();
+            symlink(&outside, sym_dir.join("main.js")).unwrap();
+            approved.approve("sym".into(), hash.clone()).unwrap();
+            let r = super::handle_plugin_scheme_request(
+                Some(&root),
+                Some(&approved),
+                &make_req(
+                    tauri::http::Method::GET,
+                    &format!("basalt-plugin://localhost/sym/{hash}.js"),
+                    Some("tauri://localhost"),
+                ),
+            );
+            assert_eq!(r.status(), tauri::http::StatusCode::NOT_FOUND);
+            let _ = fs::remove_file(&outside);
+        }
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tauri_conf_csp_allows_plugin_scheme_without_unsafe_eval_or_blob() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+        let script_src = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("script-src "))
+            .expect("release CSP must define script-src");
+        assert!(script_src.contains("'self'"));
+        assert!(script_src.contains("basalt-plugin://localhost"));
+        assert!(script_src.contains("http://basalt-plugin.localhost"));
+        assert!(!script_src.contains("'unsafe-eval'"));
+        assert!(!script_src.contains("blob:"));
+    }
 }

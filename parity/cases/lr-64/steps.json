@@ -1,0 +1,38 @@
+[
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "A.md",
+    "to": "100% done.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "rename",
+    "path": "B.md",
+    "to": "Rate %41.md"
+  },
+  {
+    "do": "wait"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-1",
+    "what": "backlinks",
+    "path": "100% done.md"
+  },
+  {
+    "do": "observe",
+    "name": "backlinks-2",
+    "what": "backlinks",
+    "path": "Rate %41.md"
+  },
+  {
+    "do": "observe",
+    "name": "unresolved",
+    "what": "unresolved"
+  }
+]
