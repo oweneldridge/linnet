@@ -231,4 +231,49 @@ describe("keepsEmphasis and linkUntilSettled", () => {
     expect(keepsEmphasis(["~~Target~~"], 0, 2, 8)).toBe(true);
     expect(keepsEmphasis(["- item with snake_case and Target"], 0, 27, 33)).toBe(true);
   });
+
+  it("handles footnotes before real link definitions and block HTML/callouts between surviving mentions", () => {
+    const fnAndDef = "See [Ideas] here.\n\n[^1]: fn\n\n[Ideas]: https://example.com";
+    const maskedDef = mentionLinesFor(fnAndDef, mentionRegex("Ideas"));
+    expect(maskedDef[0]).not.toContain("Ideas");
+    expect(maskedDef[4]).not.toContain("Ideas");
+
+    const htmlBetween = "Target\n<div>\nTarget\n</div>";
+    const htmlMasked = mentionLinesFor(htmlBetween, mentionRegex("Target"));
+    expect(htmlMasked[0]).toBe("Target");
+    expect(htmlMasked[2].trim()).toBe("");
+
+    const calloutBetween = ["Target", `${"> ".repeat(41)}[!note] T`, `${"> ".repeat(41)}Target`].join("\n");
+    const calloutMasked = mentionLinesFor(calloutBetween, mentionRegex("Target"));
+    expect(calloutMasked[0]).toBe(mentionLines(calloutBetween)[0]);
+    expect(calloutMasked[0]).toBe("Target");
+    expect(calloutMasked[2].trim()).toBe("");
+
+    const calloutFence = ["Target", "> [!note] T", "> ```", "> Target", "> ```", "Target"].join("\n");
+    const cfMasked = mentionLinesFor(calloutFence, mentionRegex("Target"));
+    expect(cfMasked[0]).toBe("Target");
+    expect(cfMasked[3].trim()).toBe("");
+    expect(cfMasked[5]).toBe("Target");
+  });
+
+  it("runs linearly on pathological ]: repeats and large contiguous blocks without blank lines", () => {
+    const targetRe = mentionRegex("Target");
+
+    const manyColons = "]: ".repeat(50_000) + " Target";
+    const manyColonsAfterFn = "[^1]: fn\n" + "]: ".repeat(50_000) + " Target";
+    const contiguousPlain = Array.from({ length: 40_000 }, () => "Target").join("\n");
+    const contiguousWithEarlyHtml = "<p>x</p>\n\n" + contiguousPlain;
+    const contiguousWithEarlyCallout = "> [!note] x\n\n" + contiguousPlain;
+
+    const t0 = performance.now();
+    expect(hiddenSpans(manyColons)).toEqual([]);
+    expect(mentionLinesFor(manyColons, targetRe)[0]).toContain("Target");
+    expect(hiddenSpans(manyColonsAfterFn)).toEqual([]);
+    expect(mentionLinesFor(manyColonsAfterFn, targetRe)[1]).toContain("Target");
+
+    expect(mentionLinesFor(contiguousPlain, targetRe).every((l) => l === "Target")).toBe(true);
+    expect(mentionLinesFor(contiguousWithEarlyHtml, targetRe).slice(2).every((l) => l === "Target")).toBe(true);
+    expect(mentionLinesFor(contiguousWithEarlyCallout, targetRe).slice(2).every((l) => l === "Target")).toBe(true);
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
 });

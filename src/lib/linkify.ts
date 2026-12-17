@@ -380,10 +380,17 @@ const refKey = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
 
 function mayHaveLinkDefs(content: string): boolean {
   let pos = content.indexOf("]:");
+  if (pos < 0) return false;
+  let open = -1;
+  let nextOpen = content.indexOf("[");
   while (pos >= 0) {
-    const open = content.lastIndexOf("[", pos);
+    while (nextOpen >= 0 && nextOpen < pos) {
+      open = nextOpen;
+      nextOpen = content.indexOf("[", nextOpen + 1);
+    }
     if (open >= 0 && content[open + 1] !== "^") return true;
-    pos = content.indexOf("]:", pos + 2);
+    if (nextOpen < 0) return false;
+    pos = content.indexOf("]:", Math.max(pos + 2, nextOpen + 1));
   }
   return false;
 }
@@ -620,41 +627,45 @@ export function mentionLinesFor(content: string, re: RegExp): string[] {
   const needIndented = surviving.some(({ idx }) => INDENTED_RE.test(lines[idx]));
 
   let needHtml = MULTILINE_HTML_RE.test(prefixSlice);
-  if (!needHtml) {
+  if (!needHtml && prefixSlice.includes("<")) {
+    let prevHtmlIdx = -1;
     for (const { idx } of surviving) {
       if (lines[idx].includes("<")) {
         needHtml = true;
         break;
       }
-      for (let k = idx - 1; k >= 0 && lines[k].trim() !== ""; k--) {
+      for (let k = idx - 1; k > prevHtmlIdx && lines[k].trim() !== ""; k--) {
         if (lines[k].includes("<")) {
           needHtml = true;
           break;
         }
       }
       if (needHtml) break;
+      prevHtmlIdx = idx;
     }
   }
 
   let needDeep = false;
   const hasCallouts = prefixSlice.includes("[!");
+  let prevDeepIdx = -1;
   for (const { idx } of surviving) {
     if (mayNestDeep(lines[idx])) {
       needDeep = true;
       break;
     }
     if (hasCallouts) {
-      if (/^[ \t]*>/.test(lines[idx])) {
+      if (/^[ \t]*>/.test(lines[idx]) || lines[idx].includes("[!")) {
         needDeep = true;
         break;
       }
-      for (let k = idx - 1; k >= 0 && lines[k].trim() !== ""; k--) {
+      for (let k = idx - 1; k > prevDeepIdx && lines[k].trim() !== ""; k--) {
         if (lines[k].includes("[!")) {
           needDeep = true;
           break;
         }
       }
       if (needDeep) break;
+      prevDeepIdx = idx;
     }
   }
 
