@@ -6,7 +6,13 @@ Markdown files directly — **no running app required** — so it works headless
 
 ## Install
 
-The CLI is a dependency-free Node script (Node 18+). From a clone:
+With [Homebrew](https://brew.sh) (macOS & Linux):
+
+```sh
+brew install oweneldridge/tap/linnet
+```
+
+Or from a clone (dependency-free Node 18+ script):
 
 ```sh
 npm link            # exposes `linnet` on your PATH (uses the "bin" entry)

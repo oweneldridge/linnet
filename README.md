@@ -33,11 +33,23 @@ Obsidian is excellent, free, and stores your data in open plain text. But it is 
 
 ## Install
 
+### Homebrew
+
+```sh
+# macOS desktop app (Apple Silicon & Intel)
+brew install --cask oweneldridge/tap/linnet
+
+# CLI (macOS & Linux)
+brew install oweneldridge/tap/linnet
+```
+
+### Direct download
+
 Download the installer for your platform from the [latest release](https://github.com/oweneldridge/linnet/releases/latest):
 
 - **macOS** — `.dmg` (Apple Silicon or Intel).
 - **Windows** — `.msi` or `.exe` (NSIS) installer.
-- **Linux** — `.AppImage` or `.deb`.
+- **Linux** — `.AppImage`, `.deb`, or `.rpm`.
 
 Builds are currently **unsigned**, so the OS may warn on first launch:
 
