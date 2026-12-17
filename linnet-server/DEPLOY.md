@@ -1,22 +1,22 @@
-# Deploying Basalt web on Spectre
+# Deploying Linnet web on Spectre
 
-`basalt-server` serves the vault (the same unison-synced SilverBullet space) at a
-tailnet-only URL, using the same `basalt-core` engine as the desktop app. It can
+`linnet-server` serves the vault (the same unison-synced SilverBullet space) at a
+tailnet-only URL, using the same `linnet-core` engine as the desktop app. It can
 run **side by side** with SilverBullet during the transition — both edit the same
 space, and unison carries changes to iCloud — then SilverBullet retires.
 
 ## 1. Push the branch (from the Mac)
 
 ```sh
-git push -u origin basalt-web
+git push -u origin main
 ```
 
 ## 2. Get the code on Spectre
 
 ```sh
 ssh owen@192.168.50.180
-git clone -b basalt-web https://github.com/oweneldridge/basalt /opt/arrstack/basalt
-# later updates: cd /opt/arrstack/basalt && git pull
+git clone https://github.com/oweneldridge/linnet /opt/arrstack/linnet
+# later updates: cd /opt/arrstack/linnet && git pull
 ```
 
 ## 3. Sign-in
@@ -25,24 +25,25 @@ On Spectre the sign-in is Authelia (since 2026-10-05): a Caddy site on
 `127.0.0.1:9104` runs the `authelia` forward-auth snippet for the `admins`
 group, sends `Host: localhost` upstream, uses `flush_interval -1` so the
 `/api/events` stream isn't buffered, and proxies to `127.0.0.1:10019`. Tailscale
-Serve's `:10019` points at `:9104`, not at the container. So `BASALT_AUTH` must
+Serve's `:10019` points at `:9104`, not at the container. So `LINNET_AUTH` must
 stay unset there: setting it adds the browser's Basic-auth prompt on top, which
 password managers can't fill.
 
 Without a proxy, Basic auth is the option:
 
 ```sh
-cd /opt/arrstack/basalt/basalt-server
-printf 'BASALT_AUTH=owen:%s\n' "$(openssl rand -base64 18)" > .env
+cd /opt/arrstack/linnet/linnet-server
+printf 'LINNET_AUTH=owen:%s\n' "$(openssl rand -base64 18)" > .env
 chmod 600 .env
 ```
 
-Empty or unset `BASALT_AUTH` means no Basic auth; a malformed value (no `:`)
-makes the server refuse to start.
+Empty or unset `LINNET_AUTH` means no Basic auth; a malformed value (no `:`)
+makes the server refuse to start. (Legacy `BASALT_*` env vars are still accepted
+with a deprecation warning.)
 
 With Basic auth off, the server only answers requests addressed to `localhost`,
 `127.0.0.1` or `::1`, which stops a DNS-rebinding page from reaching it. To serve
-another name without it, list the name in `BASALT_ALLOWED_HOSTS`
+another name without it, list the name in `LINNET_ALLOWED_HOSTS`
 (comma-separated). Never point Tailscale Serve straight at the container with
 Basic auth off: anyone on the tailnet could then reach the vault.
 
@@ -50,7 +51,7 @@ Basic auth off: anyone on the tailnet could then reach the vault.
 
 ```sh
 docker compose up -d --build      # first build compiles axum/tokio (~a few min)
-docker compose logs -f basalt-web # expect: "vault /vault on http://127.0.0.1:8799"
+docker compose logs -f linnet-web # expect: "vault /vault on http://127.0.0.1:8799"
 ```
 
 ## 5. Expose it tailnet-only (mirrors SilverBullet's :10016)
@@ -81,20 +82,21 @@ sudo tailscale serve --https=10016 off
 ## Notes / troubleshooting
 
 - **Vault mount**: `/opt/arrstack/silverbullet/space` is bind-mounted read-write
-  at `/vault`. The container runs as `BASALT_UID:BASALT_GID` (1000:1000 unless
-  set in `.env`), which must match the owner of the space dir. Run as root, it
-  hands new files and folders to root, and a sync tool running as the owner
-  (unison) can't read a root-owned 0600 note. Before a deploy,
-  `find <space> ! -user <owner>` should print nothing.
+  at `/vault`. The container runs as `LINNET_UID:LINNET_GID` (falling back to
+  `BASALT_UID:BASALT_GID`, else 1000:1000 unless set in `.env`), which must
+  match the owner of the space dir. Run as root, it hands new files and folders
+  to root, and a sync tool running as the owner (unison) can't read a root-owned
+  0600 note. Before a deploy, `find <space> ! -user <owner>` should print
+  nothing.
 - **Same vault, two writers**: fine during transition (same model as
-  SilverBullet + unison today). Basalt's atomic writes + "Changed on disk"
+  SilverBullet + unison today). Linnet's atomic writes + "Changed on disk"
   conflict handling + the SSE watcher keep it safe; unison syncs to iCloud.
 - **Big first load**: `read_vault` ships the whole vault once (gzipped ~5×). Over
   the tailnet that's a few seconds on first open; edits are instant after.
 - **Update**: build on the Mac rather than on Spectre, which is short on memory.
   See "Updating from the Mac" below.
-- **The build pulls no Tauri/webkit deps** — it compiles only `basalt-server` +
-  `basalt-core` via a minimal 2-member workspace in the Dockerfile.
+- **The build pulls no Tauri/webkit deps** — it compiles only `linnet-server` +
+  `linnet-core` via a minimal 2-member workspace in the Dockerfile.
 
 ## Updating from the Mac
 
@@ -103,20 +105,20 @@ load moves `:latest`, so snapshot the vault and tag the running image first.
 
 ```sh
 # On Spectre
-tar -C /opt/arrstack/silverbullet -czf /mnt/backup/basalt-snapshots/space-$(date +%Y-%m-%d-%H%M).tar.gz space
-docker tag basalt-server-basalt-web:latest basalt-server-basalt-web:rollback-$(date +%Y-%m-%d)
+tar -C /opt/arrstack/silverbullet -czf /mnt/backup/linnet-snapshots/space-$(date +%Y-%m-%d-%H%M).tar.gz space
+docker tag linnet-server-linnet-web:latest linnet-server-linnet-web:rollback-$(date +%Y-%m-%d)
 
 # On the Mac, from the repo root
 docker buildx build --builder desktop-linux --platform linux/amd64 \
-  -f basalt-server/Dockerfile \
+  -f linnet-server/Dockerfile \
   --label org.opencontainers.image.revision=$(git rev-parse HEAD) \
-  -t basalt-server-basalt-web:latest --load .
-docker save basalt-server-basalt-web:latest | gzip -1 | ssh becspk 'gunzip | docker load'
+  -t linnet-server-linnet-web:latest --load .
+docker save linnet-server-linnet-web:latest | gzip -1 | ssh becspk 'gunzip | docker load'
 
 # On Spectre (the compose file there is its own copy: updates never replace it)
-cd /opt/arrstack/basalt/basalt-server && docker compose up -d --no-build basalt-web
+cd /opt/arrstack/linnet/linnet-server && docker compose up -d --no-build linnet-web
 ```
 
 To roll back, tag the rollback image as `:latest` again and run the same
-`docker compose up -d --no-build basalt-web`. Check the result read-only: the
+`docker compose up -d --no-build linnet-web`. Check the result read-only: the
 vault folder syncs into the real vault.

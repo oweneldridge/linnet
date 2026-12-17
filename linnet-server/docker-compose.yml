@@ -1,27 +1,27 @@
-# Basalt web on Spectre — serves the vault at a tailnet-only URL via Tailscale
-# Serve, using the same basalt-core engine as the desktop app. See DEPLOY.md.
-# This file lives in basalt-server/; the build context is the repo root ("..").
+# Linnet web on Spectre — serves the vault at a tailnet-only URL via Tailscale
+# Serve, using the same linnet-core engine as the desktop app. See DEPLOY.md.
+# This file lives in linnet-server/; the build context is the repo root ("..").
 services:
-  basalt-web:
+  linnet-web:
     build:
       context: ..
-      dockerfile: basalt-server/Dockerfile
-    container_name: basalt-web
+      dockerfile: linnet-server/Dockerfile
+    container_name: linnet-web
     # Run as the vault's owner, so every note it saves or creates stays theirs
     # and a sync tool running as them (unison) can still read it.
-    user: "${BASALT_UID:-1000}:${BASALT_GID:-1000}"
+    user: "${LINNET_UID:-${BASALT_UID:-1000}}:${LINNET_GID:-${BASALT_GID:-1000}}"
     restart: unless-stopped
     volumes:
       # The vault: the same unison-synced space SilverBullet serves. Read-write.
       - /opt/arrstack/silverbullet/space:/vault
     environment:
       # Optional HTTP Basic auth, for a setup with no SSO proxy in front: set
-      # BASALT_AUTH=user:<strong-pass> in a .env next to this file. Empty or
+      # LINNET_AUTH=user:<strong-pass> in a .env next to this file. Empty or
       # unset => no Basic auth; the server then answers only requests addressed
       # to localhost (a proxy sends that Host). A malformed value (no ':') stops
       # the server. On Spectre the login is Authelia via Caddy instead, so its
-      # .env must not set BASALT_AUTH (see DEPLOY.md).
-      - BASALT_AUTH=${BASALT_AUTH:-}
+      # .env must not set LINNET_AUTH / BASALT_AUTH (see DEPLOY.md).
+      - LINNET_AUTH=${LINNET_AUTH:-${BASALT_AUTH:-}}
     ports:
       # Localhost only; Tailscale Serve exposes it to the tailnet. (10017 was
       # already taken on this tailnet — pick a free port for your deployment.)

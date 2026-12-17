@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
-# Basalt web — multi-stage image: the built SPA + the axum server, sharing the
-# basalt-core engine with the desktop app. Deliberately builds ONLY basalt-server
-# + basalt-core (never the tauri `basalt` crate), so no webkit/system build deps.
-# Build context = the repo root (see basalt-server/docker-compose.yml).
+# Linnet web — multi-stage image: the built SPA + the axum server, sharing the
+# linnet-core engine with the desktop app. Deliberately builds ONLY linnet-server
+# + linnet-core (never the tauri `linnet-desktop` crate), so no webkit/system build deps.
+# Build context = the repo root (see linnet-server/docker-compose.yml).
 
 # ---- 1. build the web app → dist/ ----
 FROM node:22-slim AS web
@@ -19,25 +19,25 @@ RUN npx vite build
 # ---- 2. build the server binary ----
 FROM rust:1-slim AS server
 WORKDIR /app
-COPY basalt-core ./basalt-core
-COPY basalt-server ./basalt-server
+COPY linnet-core ./linnet-core
+COPY linnet-server ./linnet-server
 # A minimal 2-member workspace so cargo never resolves/builds src-tauri (which
 # would pull tauri + its system deps). The repo's Cargo.lock keeps the tested
 # versions; cargo only drops the entries this smaller workspace doesn't use.
-RUN printf '[workspace]\nmembers = ["basalt-core", "basalt-server"]\nresolver = "2"\n' > Cargo.toml
+RUN printf '[workspace]\nmembers = ["linnet-core", "linnet-server"]\nresolver = "2"\n' > Cargo.toml
 COPY Cargo.lock ./
-RUN cargo build --release -p basalt-server
+RUN cargo build --release -p linnet-server
 
 # ---- 3. slim runtime ----
 FROM debian:bookworm-slim AS runtime
 WORKDIR /app
-COPY --from=server /app/target/release/basalt-server /usr/local/bin/basalt-server
+COPY --from=server /app/target/release/linnet-server /usr/local/bin/linnet-server
 COPY --from=web /app/dist /app/dist
 # Vault is bind-mounted at /vault (see compose), which runs this as the vault's
 # owner. Run as root, new files and folders would belong to root.
-ENV BASALT_WEB_DIR=/app/dist \
-    BASALT_VAULT=/vault \
-    BASALT_PORT=8799 \
-    BASALT_HOST=0.0.0.0
+ENV LINNET_WEB_DIR=/app/dist \
+    LINNET_VAULT=/vault \
+    LINNET_PORT=8799 \
+    LINNET_HOST=0.0.0.0
 EXPOSE 8799
-CMD ["basalt-server"]
+CMD ["linnet-server"]

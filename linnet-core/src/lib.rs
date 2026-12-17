@@ -1,4 +1,4 @@
-// Basalt — local-first Markdown knowledge base.
+// Linnet — local-first Markdown knowledge base.
 // Copyright (C) 2026 Owen Eldridge
 // Licensed under AGPL-3.0-or-later. See LICENSE.
 //
@@ -66,13 +66,21 @@ pub struct ChangedNote {
 
 static WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// User-visible product name and vault config/temp prefixes (keeping legacy
+/// `.basalt` / `.basalt-tmp-` compatibility for existing vaults).
+pub const APP_NAME: &str = "Linnet";
+pub const CONFIG_DIR: &str = ".linnet";
+pub const LEGACY_CONFIG_DIR: &str = ".basalt";
+pub const TEMP_PREFIX: &str = ".linnet-tmp-";
+pub const LEGACY_TEMP_PREFIX: &str = ".basalt-tmp-";
+
 /// Notes larger than this are listed without content (the editor still opens
 /// them on demand via read_note); keeps the bulk IPC message bounded.
 const MAX_INDEXED_NOTE_BYTES: u64 = 5_000_000;
 /// A plugin's main.js larger than this is skipped (a plugin is code, not data).
 const MAX_PLUGIN_BYTES: u64 = 10_000_000;
 
-/// Directories we never descend into. `.obsidian` keeps Basalt and Obsidian
+/// Directories we never descend into. `.obsidian` keeps Linnet and Obsidian
 /// able to share a vault without fighting over config.
 fn is_ignored_dir(name: &str) -> bool {
     matches!(name, ".obsidian" | ".git" | ".trash" | "node_modules") || name.starts_with('.')
@@ -237,7 +245,7 @@ fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let n = WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(".basalt-tmp-{nanos}-{n}.tmp"));
+    let temp = parent.join(format!("{TEMP_PREFIX}{nanos}-{n}.tmp"));
     let original = fs::metadata(path).ok();
     let mut created = false;
     let result = (|| -> Result<(), String> {
@@ -288,7 +296,7 @@ fn create_whole_with(path: &Path, content: &[u8], link: impl FnOnce(&Path, &Path
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let n = WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(".basalt-tmp-{nanos}-{n}.tmp"));
+    let temp = parent.join(format!("{TEMP_PREFIX}{nanos}-{n}.tmp"));
     let written = (|| -> Result<(), String> {
         let mut f = fs::OpenOptions::new()
             .write(true)
@@ -408,7 +416,7 @@ fn sweep_temps(dir: &Path, depth: usize) {
             if !is_ignored_dir(&name) {
                 sweep_temps(&entry.path(), depth + 1);
             }
-        } else if name.starts_with(".basalt-tmp-") {
+        } else if name.starts_with(TEMP_PREFIX) || name.starts_with(LEGACY_TEMP_PREFIX) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -517,7 +525,7 @@ pub fn read_note(root: &Path, path: String) -> Result<String, String> {
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
             let name = resolved.file_name().and_then(|n| n.to_str()).unwrap_or("This file");
             Err(format!(
-                "“{name}” isn't UTF-8 encoded, so Basalt won't open it — editing could corrupt it. \
+                "“{name}” isn't UTF-8 encoded, so {APP_NAME} won't open it — editing could corrupt it. \
                  Re-save it as UTF-8 in another editor first."
             ))
         }
@@ -527,7 +535,7 @@ pub fn read_note(root: &Path, path: String) -> Result<String, String> {
 
 /// Returned when the file no longer holds what the caller last read. The
 /// frontend matches this exact text and raises its "Changed on disk" conflict.
-pub const WRITE_CONFLICT: &str = "Changed on disk since Basalt last read it";
+pub const WRITE_CONFLICT: &str = "Changed on disk since Linnet last read it";
 
 /// Held across check_unchanged and the write it guards, so two concurrent
 /// writers (web clients share one server process) can't both pass the check.
@@ -545,7 +553,7 @@ fn check_unchanged(path: &Path, expected: Option<&str>, content: &str) -> Result
             Err(_) => {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("This file");
                 return Err(format!(
-                    "“{name}” isn't UTF-8 encoded, so Basalt won't overwrite it. \
+                    "“{name}” isn't UTF-8 encoded, so {APP_NAME} won't overwrite it. \
                      Re-save it as UTF-8 in another editor first."
                 ));
             }
@@ -807,7 +815,7 @@ const MAX_WALK_DEPTH: usize = 64;
 
 /// Move a whole FOLDER (by vault-relative path) to the vault trash —
 /// recoverable, like note deletion. Refuses the root and dot-folders
-/// (.obsidian/.basalt/.trash live outside the note tree).
+/// (.obsidian/.linnet/.basalt/.trash live outside the note tree).
 pub fn delete_folder(root: &Path, rel: String) -> Result<(), String> {
     let r = rel.trim().trim_matches(['/', '\\']);
     if r.is_empty() {
@@ -1120,7 +1128,7 @@ fn move_file(root: &Path, from: PathBuf, to: PathBuf, taken: &str) -> Result<Str
         let temp = from
             .parent()
             .ok_or("invalid path")?
-            .join(format!(".basalt-tmp-{nanos}-case.tmp"));
+            .join(format!("{TEMP_PREFIX}{nanos}-case.tmp"));
         fs::rename(&from, &temp).map_err(|e| format!("rename: {e}"))?;
         fs::rename(&temp, &to).map_err(|e| format!("rename: {e}"))?;
     } else {
@@ -1380,7 +1388,7 @@ fn resolve_attachment_temp(root: &Path, temp_rel: &str) -> Result<PathBuf, Strin
         return Err("invalid temp path".into());
     }
     let fname = rel.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    if !fname.starts_with(".basalt-tmp-") || !fname.ends_with(".tmp") {
+    if !(fname.starts_with(TEMP_PREFIX) || fname.starts_with(LEGACY_TEMP_PREFIX)) || !fname.ends_with(".tmp") {
         return Err("invalid temp file".into());
     }
     let parent = rel.parent().unwrap_or_else(|| Path::new(""));
@@ -1462,7 +1470,7 @@ pub fn begin_attachment(root: &Path, name: String, source_rel: String) -> Result
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let n = WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let fname = format!(".basalt-tmp-{nanos}-{n}.tmp");
+    let fname = format!("{TEMP_PREFIX}{nanos}-{n}.tmp");
     let temp = cdir.join(&fname);
     fs::OpenOptions::new()
         .write(true)
@@ -1555,7 +1563,7 @@ pub fn export_file(path: String, content: String) -> Result<(), String> {
     atomic_write(&dest, content.as_bytes())
 }
 
-/// Read-only view of the Obsidian settings Basalt honors. Basalt never writes
+/// Read-only view of the Obsidian settings Linnet honors. Linnet never writes
 /// `.obsidian/` — the shared vault's config belongs to Obsidian.
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1632,7 +1640,7 @@ pub fn read_obsidian_config(root: &Path) -> Result<ObsidianConfig, String> {
         }
     }
     // Templates folder: prefer Templater's setting, then the core Templates
-    // plugin's. Basalt reuses whichever the vault already configured.
+    // plugin's. Linnet reuses whichever the vault already configured.
     let templater = fs::read_to_string(root.join(".obsidian/plugins/templater-obsidian/data.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
@@ -1661,7 +1669,7 @@ pub fn read_obsidian_config(root: &Path) -> Result<ObsidianConfig, String> {
 
 /// Raw `.obsidian/` config for the "Import from Obsidian" flow: the appearance
 /// and hotkeys files verbatim (parsed on the frontend) + the enabled community
-/// plugin ids (a report — Basalt can't run Obsidian plugins).
+/// plugin ids (a report — Linnet can't run Obsidian plugins).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObsidianImport {
@@ -2105,10 +2113,10 @@ pub fn read_image(root: &Path, target: String, source_rel: String) -> Result<Str
     Ok(format!("data:{};base64,{}", mime_for(&canon), base64_encode(&bytes)))
 }
 
-/// A Basalt plugin discovered under `.basalt/plugins/<id>/`. `code` is the raw
-/// main.js the webview will execute (Basalt plugins are trusted in-webview JS —
-/// the user installs only plugins they trust). `data` is its persisted
-/// settings JSON (data.json), if any.
+/// A Linnet plugin discovered under `.linnet/plugins/<id>/` (or legacy
+/// `.basalt/plugins/<id>/`). `code` is the raw main.js the webview will execute
+/// (Linnet plugins are trusted in-webview JS — the user installs only plugins
+/// they trust). `data` is its persisted settings JSON (data.json), if any.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInfo {
@@ -2250,14 +2258,70 @@ pub fn wrap_plugin_module(id: &str, code: &str) -> String {
     format!(
         "const module = {{ exports: {{}} }};\n\
          const exports = module.exports;\n\
-         const require = (n) => globalThis.__basaltRequire({quoted_id}, n);\n\
+         const require = (n) => globalThis.__linnetRequire({quoted_id}, n);\n\
          {code}\n\
          export default module.exports;\n"
     )
 }
 
+/// Locate `<vault>/{CONFIG_DIR,.basalt}/plugins/<id>` with symlink and vault
+/// containment verification. `.linnet` takes precedence over `.basalt`, and a
+/// symlink or non-directory config/plugins/plugin entry fails closed.
+fn resolve_plugin_dir(root: &Path, id: &str) -> Result<PathBuf, &'static str> {
+    if !valid_plugin_id(id) {
+        return Err("invalid plugin id");
+    }
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return Err("invalid vault root");
+    };
+    for cfg_name in [CONFIG_DIR, LEGACY_CONFIG_DIR] {
+        let cfg_dir = root.join(cfg_name);
+        match fs::symlink_metadata(&cfg_dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("plugin directory not found"),
+            Ok(m) if m.file_type().is_symlink() || !m.file_type().is_dir() => {
+                return Err("plugin directory not found");
+            }
+            Ok(_) => {}
+        }
+        let plugins_dir = cfg_dir.join("plugins");
+        match fs::symlink_metadata(&plugins_dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("plugin directory not found"),
+            Ok(m) if m.file_type().is_symlink() || !m.file_type().is_dir() => {
+                return Err("plugin directory not found");
+            }
+            Ok(_) => {}
+        }
+        let plugin_dir = plugins_dir.join(id);
+        match fs::symlink_metadata(&plugin_dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("plugin directory not found"),
+            Ok(m) if m.file_type().is_symlink() || !m.file_type().is_dir() => {
+                return Err("plugin directory not found");
+            }
+            Ok(_) => {}
+        }
+        let Ok(canon_plugins) = fs::canonicalize(&plugins_dir) else {
+            return Err("plugin directory not found");
+        };
+        let Ok(canon_plugin) = fs::canonicalize(&plugin_dir) else {
+            return Err("plugin directory not found");
+        };
+        if !canon_plugins.starts_with(&canon_root)
+            || !canon_plugin.starts_with(&canon_plugins)
+            || canon_plugin != canon_plugins.join(id)
+        {
+            return Err("plugin path escapes vault");
+        }
+        return Ok(canon_plugin);
+    }
+    Err("plugin directory not found")
+}
+
 /// Validate approval, vault containment, non-symlink paths, and SHA-256 hash,
-/// returning the wrapped ES module text for `.basalt/plugins/<id>/main.js`.
+/// returning the wrapped ES module text for `.linnet/plugins/<id>/main.js`
+/// (or legacy `.basalt/plugins/<id>/main.js`).
 pub fn serve_plugin_module(
     root: &Path,
     approved: &ApprovedPlugins,
@@ -2270,32 +2334,18 @@ pub fn serve_plugin_module(
     if !approved.is_approved(id, expected_hash) {
         return Err("plugin not approved");
     }
-    let basalt_dir = root.join(".basalt");
-    let plugins_dir = basalt_dir.join("plugins");
-    let plugin_dir = plugins_dir.join(id);
-    if !is_real_dir(&basalt_dir) || !is_real_dir(&plugins_dir) || !is_real_dir(&plugin_dir) {
-        return Err("plugin directory not found");
-    }
-    let main_path = plugin_dir.join("main.js");
+    let canon_plugin = resolve_plugin_dir(root, id)?;
+    let main_path = canon_plugin.join("main.js");
     let Ok(meta) = fs::symlink_metadata(&main_path) else {
         return Err("plugin main.js not found");
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_PLUGIN_BYTES {
         return Err("plugin main.js invalid");
     }
-    let Ok(canon_root) = fs::canonicalize(root) else {
-        return Err("invalid vault root");
-    };
-    let Ok(canon_plugins) = fs::canonicalize(&plugins_dir) else {
-        return Err("plugin directory not found");
-    };
     let Ok(canon_main) = fs::canonicalize(&main_path) else {
         return Err("plugin main.js not found");
     };
-    if !canon_plugins.starts_with(&canon_root)
-        || !canon_main.starts_with(&canon_plugins)
-        || canon_main != canon_plugins.join(id).join("main.js")
-    {
+    if !canon_main.starts_with(&canon_plugin) || canon_main != canon_plugin.join("main.js") {
         return Err("plugin path escapes vault");
     }
     let Ok(bytes) = fs::read(&canon_main) else {
@@ -2313,9 +2363,10 @@ pub fn serve_plugin_module(
     Ok(wrap_plugin_module(id, &code))
 }
 
-/// A CSS snippet from `.basalt/snippets/*.css` or `.obsidian/snippets/*.css`
-/// (name = the file stem). Obsidian's own snippets carry whether Obsidian has
-/// them switched on, so a vault opened here looks the way it does there.
+/// A CSS snippet from `.linnet/snippets/*.css`, `.basalt/snippets/*.css`, or
+/// `.obsidian/snippets/*.css` (name = the file stem). Obsidian's own snippets
+/// carry whether Obsidian has them switched on, so a vault opened here looks
+/// the way it does there.
 #[derive(Serialize)]
 pub struct CssSnippet {
     name: String,
@@ -2336,9 +2387,13 @@ pub fn list_css_snippets(root: &Path) -> Result<Vec<CssSnippet>, String> {
         .and_then(|v| v.get("enabledCssSnippets").and_then(|a| a.as_array()).cloned())
         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
         .unwrap_or_default();
-    // Basalt's own snippets, plus an existing Obsidian vault's snippets so they
-    // appear (and are toggleable) here too. On a name clash, .basalt wins.
-    for (from_obsidian, dir) in [(false, root.join(".basalt").join("snippets")), (true, root.join(".obsidian").join("snippets"))] {
+    // Linnet's own snippets, legacy `.basalt` snippets, plus an existing
+    // Obsidian vault's snippets. On a name clash, .linnet > .basalt > .obsidian.
+    for (from_obsidian, dir) in [
+        (false, root.join(CONFIG_DIR).join("snippets")),
+        (false, root.join(LEGACY_CONFIG_DIR).join("snippets")),
+        (true, root.join(".obsidian").join("snippets")),
+    ] {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue; // folder may not exist
         };
@@ -2352,7 +2407,7 @@ pub fn list_css_snippets(root: &Path) -> Result<Vec<CssSnippet>, String> {
             }
             let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             if !seen.insert(name.clone()) {
-                continue; // already loaded from .basalt
+                continue; // already loaded from .linnet or .basalt
             }
             let Ok(css) = fs::read_to_string(&path) else {
                 continue;
@@ -2365,82 +2420,75 @@ pub fn list_css_snippets(root: &Path) -> Result<Vec<CssSnippet>, String> {
     Ok(out)
 }
 
-/// List installed Basalt plugins (each folder under `.basalt/plugins/` with a
-/// manifest.json + main.js). Missing/malformed plugins are skipped, not fatal.
+/// List installed Linnet plugins (each folder under `.linnet/plugins/` or
+/// legacy `.basalt/plugins/` with a manifest.json + main.js; `.linnet` wins).
 pub fn list_plugins(root: &Path) -> Result<Vec<PluginInfo>, String> {
-    let basalt_dir = root.join(".basalt");
-    let dir = basalt_dir.join("plugins");
     let mut out = Vec::new();
-    if !is_real_dir(&basalt_dir) || !is_real_dir(&dir) {
-        return Ok(out); // no plugins folder yet, or symlinked
-    }
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Ok(out); // no plugins folder yet
-    };
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
+    let mut seen = std::collections::HashSet::new();
+    for cfg_name in [CONFIG_DIR, LEGACY_CONFIG_DIR] {
+        let cfg_dir = root.join(cfg_name);
+        let dir = cfg_dir.join("plugins");
+        if !is_real_dir(&cfg_dir) || !is_real_dir(&dir) {
+            continue; // no plugins folder yet, or symlinked
         }
-        let id = entry.file_name().to_string_lossy().to_string();
-        if !valid_plugin_id(&id) {
-            continue;
-        }
-        let pdir = entry.path();
-        let Ok(manifest_raw) = fs::read_to_string(pdir.join("manifest.json")) else {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
-        let Ok(m) = serde_json::from_str::<serde_json::Value>(&manifest_raw) else {
-            continue;
-        };
-        // Skip symlinked or implausibly large main.js rather than reading it into memory.
-        let main = pdir.join("main.js");
-        if fs::symlink_metadata(&main)
-            .map(|md| md.file_type().is_symlink() || !md.file_type().is_file() || md.len() > MAX_PLUGIN_BYTES)
-            .unwrap_or(true)
-        {
-            continue;
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().to_string();
+            if !valid_plugin_id(&id) || seen.contains(&id) {
+                continue;
+            }
+            let pdir = entry.path();
+            let Ok(manifest_raw) = fs::read_to_string(pdir.join("manifest.json")) else {
+                continue;
+            };
+            let Ok(m) = serde_json::from_str::<serde_json::Value>(&manifest_raw) else {
+                continue;
+            };
+            // Skip symlinked or implausibly large main.js rather than reading it into memory.
+            let main = pdir.join("main.js");
+            if fs::symlink_metadata(&main)
+                .map(|md| md.file_type().is_symlink() || !md.file_type().is_file() || md.len() > MAX_PLUGIN_BYTES)
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let Ok(code) = fs::read_to_string(&main) else {
+                continue;
+            };
+            seen.insert(id.clone());
+            let get = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            out.push(PluginInfo {
+                id: id.clone(),
+                name: {
+                    let n = get("name");
+                    if n.is_empty() {
+                        id
+                    } else {
+                        n
+                    }
+                },
+                version: get("version"),
+                description: get("description"),
+                author: get("author"),
+                min_app_version: get("minAppVersion"),
+                code,
+                data: fs::read_to_string(pdir.join("data.json")).ok(),
+            });
         }
-        let Ok(code) = fs::read_to_string(&main) else {
-            continue;
-        };
-        let get = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        out.push(PluginInfo {
-            id: id.clone(),
-            name: {
-                let n = get("name");
-                if n.is_empty() {
-                    id
-                } else {
-                    n
-                }
-            },
-            version: get("version"),
-            description: get("description"),
-            author: get("author"),
-            min_app_version: get("minAppVersion"),
-            code,
-            data: fs::read_to_string(pdir.join("data.json")).ok(),
-        });
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     Ok(out)
 }
 
-/// Persist a plugin's settings JSON to `.basalt/plugins/<id>/data.json`.
+/// Persist a plugin's settings JSON to `.linnet/plugins/<id>/data.json`
+/// (or legacy `.basalt/plugins/<id>/data.json`).
 pub fn write_plugin_data(root: &Path, id: String, data: String) -> Result<(), String> {
-    if !valid_plugin_id(&id) {
-        return Err("invalid plugin id".into());
-    }
-    let pdir = root.join(".basalt").join("plugins").join(&id);
-    if !pdir.is_dir() {
-        return Err("plugin not installed".into());
-    }
-    // Defense in depth beyond valid_plugin_id: confirm the resolved folder is
-    // really inside the vault (a symlinked plugin dir can't escape it).
-    let canon = fs::canonicalize(&pdir).map_err(|e| e.to_string())?;
-    if !canon.starts_with(root) {
-        return Err("plugin path escapes vault".into());
-    }
+    let canon = resolve_plugin_dir(root, &id).map_err(str::to_string)?;
     atomic_write(&canon.join("data.json"), data.as_bytes())
 }
 
@@ -2564,7 +2612,7 @@ mod tests {
 
     #[test]
     fn eol_detect_and_preserve_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("basalt-eol-{}", WRITE_COUNTER.fetch_add(1, Ordering::Relaxed)));
+        let dir = std::env::temp_dir().join(format!("linnet-eol-{}", WRITE_COUNTER.fetch_add(1, Ordering::Relaxed)));
         let _ = fs::create_dir_all(&dir);
         let crlf = dir.join("crlf.md");
         fs::write(&crlf, b"one\r\ntwo\r\nthree").unwrap();
@@ -2629,7 +2677,7 @@ mod tests {
 
     #[test]
     fn atomic_write_roundtrip_tmp() {
-        let dir = std::env::temp_dir().join(format!("basalt-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("linnet-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("note.md");
         atomic_write(&f, b"hello").expect("atomic_write failed");
@@ -2665,8 +2713,8 @@ mod tests {
         let root = scratch_vault("oracle");
         let outside = std::env::temp_dir();
         for p in [
-            outside.join("basalt-no-such-dir-x9/note.md"),
-            outside.join("basalt-no-such-file-x9.md"),
+            outside.join("linnet-no-such-dir-x9/note.md"),
+            outside.join("linnet-no-such-file-x9.md"),
             root.join("../escape.md"),
             PathBuf::from("/etc/hosts"),
         ] {
@@ -2678,7 +2726,7 @@ mod tests {
         // A path through a symlinked parent of the vault still resolves inside it.
         #[cfg(unix)]
         {
-            let alias = std::env::temp_dir().join(format!("basalt-alias-{}", std::process::id()));
+            let alias = std::env::temp_dir().join(format!("linnet-alias-{}", std::process::id()));
             let _ = fs::remove_file(&alias);
             std::os::unix::fs::symlink(&root, &alias).unwrap();
             assert_eq!(ensure_in_vault(&root, &alias.join("a.md").to_string_lossy()).unwrap(), root.join("a.md"));
@@ -2817,14 +2865,17 @@ mod tests {
         assert_eq!(fs::read(&fat).unwrap(), b"all of it");
         assert_eq!(create_whole_with(&fat, b"again", unsupported).unwrap_err(), "note already exists");
         assert_eq!(fs::read(&fat).unwrap(), b"all of it");
-        let left = fs::read_dir(&root).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("basalt-tmp")).count();
+        let left = fs::read_dir(&root).unwrap().filter_map(|e| e.ok()).filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.contains("linnet-tmp") || n.contains("basalt-tmp")
+        }).count();
         assert_eq!(left, 0);
         let _ = fs::remove_dir_all(&root);
     }
 
     fn scratch_vault(tag: &str) -> PathBuf {
         let n = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("basalt-core-{tag}-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("linnet-core-{tag}-{}-{n}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::canonicalize(&dir).unwrap()
     }
@@ -3066,20 +3117,32 @@ mod tests {
     fn obsidian_snippets_report_whether_obsidian_enables_them() {
         let root = scratch_vault("snips");
         fs::create_dir_all(root.join(".obsidian/snippets")).unwrap();
+        fs::create_dir_all(root.join(".linnet/snippets")).unwrap();
         fs::create_dir_all(root.join(".basalt/snippets")).unwrap();
         fs::write(root.join(".obsidian/snippets/on.css"), "a{}").unwrap();
         fs::write(root.join(".obsidian/snippets/off.css"), "b{}").unwrap();
-        fs::write(root.join(".basalt/snippets/mine.css"), "c{}").unwrap();
+        fs::write(root.join(".basalt/snippets/legacy.css"), "l{}").unwrap();
+        fs::write(root.join(".basalt/snippets/shared.css"), "old{}").unwrap();
+        fs::write(root.join(".linnet/snippets/shared.css"), "new{}").unwrap();
+        fs::write(root.join(".linnet/snippets/mine.css"), "c{}").unwrap();
         fs::write(root.join(".obsidian/appearance.json"), r#"{"enabledCssSnippets":["on"]}"#).unwrap();
-        let got: Vec<(String, bool, bool)> = list_css_snippets(&root)
-            .unwrap()
-            .into_iter()
-            .map(|s| (s.name, s.from_obsidian, s.enabled_in_obsidian))
+        let list = list_css_snippets(&root).unwrap();
+        let got: Vec<(String, bool, bool)> = list
+            .iter()
+            .map(|s| (s.name.clone(), s.from_obsidian, s.enabled_in_obsidian))
             .collect();
         assert_eq!(
             got,
-            vec![("mine".into(), false, false), ("off".into(), true, false), ("on".into(), true, true)]
+            vec![
+                ("legacy".into(), false, false),
+                ("mine".into(), false, false),
+                ("off".into(), true, false),
+                ("on".into(), true, true),
+                ("shared".into(), false, false),
+            ]
         );
+        let shared = list.iter().find(|s| s.name == "shared").unwrap();
+        assert_eq!(shared.css, "new{}");
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -3131,7 +3194,7 @@ mod tests {
         fs::write(root.join(".obsidian/app.json"), r#"{"attachmentFolderPath":"Assets"}"#).unwrap();
 
         let temp = begin_attachment(&root, "Rec.webm".into(), "Note.md".into()).unwrap();
-        assert!(temp.starts_with("Assets/.basalt-tmp-") && temp.ends_with(".tmp"), "{temp}");
+        assert!(temp.starts_with("Assets/.linnet-tmp-") && temp.ends_with(".tmp"), "{temp}");
         append_attachment(&root, temp.clone(), "aGVsbG8=".into()).unwrap(); // "hello"
         append_attachment(&root, temp.clone(), "IHdvcmxk".into()).unwrap(); // " world"
         let first = finish_attachment(&root, temp.clone(), "Rec.webm".into(), "Note.md".into()).unwrap();
@@ -3152,17 +3215,17 @@ mod tests {
         let temp3 = begin_attachment(&root, "Rec.webm".into(), "Note.md".into()).unwrap();
         abort_attachment(&root, temp3.clone()).unwrap();
         assert!(!root.join(&temp3).exists());
-        assert!(append_attachment(&root, "../.basalt-tmp-1-0.tmp".into(), "YQ==".into()).is_err());
+        assert!(append_attachment(&root, "../.linnet-tmp-1-0.tmp".into(), "YQ==".into()).is_err());
         assert!(append_attachment(&root, "Assets/Rec.webm".into(), "YQ==".into()).is_err());
-        assert!(abort_attachment(&root, ".obsidian/.basalt-tmp-1-0.tmp".into()).is_err());
+        assert!(abort_attachment(&root, ".obsidian/.linnet-tmp-1-0.tmp".into()).is_err());
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
             let outside = root.parent().unwrap().join("outside-att.txt");
             fs::write(&outside, "x").unwrap();
-            let link = root.join("Assets/.basalt-tmp-999-0.tmp");
+            let link = root.join("Assets/.linnet-tmp-999-0.tmp");
             symlink(&outside, &link).unwrap();
-            assert!(append_attachment(&root, "Assets/.basalt-tmp-999-0.tmp".into(), "YQ==".into()).is_err());
+            assert!(append_attachment(&root, "Assets/.linnet-tmp-999-0.tmp".into(), "YQ==".into()).is_err());
             let _ = fs::remove_file(&outside);
         }
         fs::remove_dir_all(&root).unwrap();
@@ -3204,17 +3267,21 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Set BASALT_TEST_VAULT to a real vault path to exercise these on a
-    /// cloud-synced filesystem (they skip when unset).
+    /// Set LINNET_TEST_VAULT (or legacy BASALT_TEST_VAULT) to a real vault path
+    /// to exercise these on a cloud-synced filesystem (they skip when unset).
     fn test_vault() -> Option<PathBuf> {
-        std::env::var("BASALT_TEST_VAULT").ok().map(PathBuf::from).filter(|p| p.is_dir())
+        std::env::var("LINNET_TEST_VAULT")
+            .ok()
+            .or_else(|| std::env::var("BASALT_TEST_VAULT").ok())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
     }
 
     #[test]
     fn atomic_write_on_real_vault() {
         let Some(vault) = test_vault() else { return };
         let root = fs::canonicalize(&vault).expect("canonicalize vault");
-        let test = root.join(".basalt-write-test.md");
+        let test = root.join(".linnet-write-test.md");
         let resolved = ensure_in_vault(&root, &test.to_string_lossy()).expect("ensure_in_vault failed");
         atomic_write(&resolved, b"test").expect("atomic_write on icloud failed");
         assert_eq!(fs::read_to_string(&resolved).unwrap(), "test");
@@ -3239,7 +3306,7 @@ mod tests {
         assert!(wrapped.starts_with(
             "const module = { exports: {} };\n\
              const exports = module.exports;\n\
-             const require = (n) => globalThis.__basaltRequire(\"my-plugin\", n);\n"
+             const require = (n) => globalThis.__linnetRequire(\"my-plugin\", n);\n"
         ));
         assert!(wrapped.contains("module.exports = { ok: true }; // comment\nexport default module.exports;\n"));
     }
@@ -3263,21 +3330,56 @@ mod tests {
     #[test]
     fn serve_plugin_module_checks_approval_hash_traversal_and_symlinks() {
         let root = scratch_vault("serve-plugin");
-        let pdir = root.join(".basalt/plugins/demo");
+        let pdir = root.join(".linnet/plugins/demo");
         fs::create_dir_all(&pdir).unwrap();
-        let code = "const { Plugin } = require(\"basalt\");\nmodule.exports = class extends Plugin {};";
+        let code = "const { Plugin } = require(\"linnet\");\nmodule.exports = class extends Plugin {};";
         fs::write(pdir.join("manifest.json"), r#"{"name":"Demo"}"#).unwrap();
         fs::write(pdir.join("main.js"), code).unwrap();
         let hash = sha256_hex(code.as_bytes());
         let wrong_hash = sha256_hex(b"different");
+
+        // Legacy .basalt/plugins also loads, and .linnet wins on id collisions.
+        let legacy_only = root.join(".basalt/plugins/legacy");
+        let shadowed = root.join(".basalt/plugins/demo");
+        fs::create_dir_all(&legacy_only).unwrap();
+        fs::create_dir_all(&shadowed).unwrap();
+        let legacy_code = "const { Plugin } = require(\"basalt\");\nmodule.exports = class extends Plugin {};";
+        fs::write(legacy_only.join("manifest.json"), r#"{"name":"Legacy"}"#).unwrap();
+        fs::write(legacy_only.join("main.js"), legacy_code).unwrap();
+        fs::write(shadowed.join("manifest.json"), r#"{"name":"Demo Shadowed"}"#).unwrap();
+        fs::write(shadowed.join("main.js"), "module.exports = { shadowed: true };").unwrap();
+        let legacy_hash = sha256_hex(legacy_code.as_bytes());
+
+        let listed_names: Vec<(String, String)> = list_plugins(&root)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect();
+        assert_eq!(
+            listed_names,
+            vec![
+                ("demo".to_string(), "Demo".to_string()),
+                ("legacy".to_string(), "Legacy".to_string()),
+            ]
+        );
 
         let mut approved = ApprovedPlugins::default();
         // Disabled/unapproved plugin fails.
         assert!(serve_plugin_module(&root, &approved, "demo", &hash).is_err());
 
         approved.approve("demo".into(), hash.clone()).unwrap();
+        approved.approve("legacy".into(), legacy_hash.clone()).unwrap();
         let served = serve_plugin_module(&root, &approved, "demo", &hash).unwrap();
         assert_eq!(served, wrap_plugin_module("demo", code));
+        let served_legacy = serve_plugin_module(&root, &approved, "legacy", &legacy_hash).unwrap();
+        assert_eq!(served_legacy, wrap_plugin_module("legacy", legacy_code));
+
+        // write_plugin_data persists to whichever config dir owns the plugin.
+        write_plugin_data(&root, "demo".into(), "{\"k\":1}".into()).unwrap();
+        assert_eq!(fs::read_to_string(pdir.join("data.json")).unwrap(), "{\"k\":1}");
+        assert!(!shadowed.join("data.json").exists());
+        write_plugin_data(&root, "legacy".into(), "{\"old\":true}".into()).unwrap();
+        assert_eq!(fs::read_to_string(legacy_only.join("data.json")).unwrap(), "{\"old\":true}");
 
         // Wrong hash fails.
         assert!(serve_plugin_module(&root, &approved, "demo", &wrong_hash).is_err());
@@ -3300,7 +3402,7 @@ mod tests {
             fs::write(&outside, code).unwrap();
 
             // Symlinked main.js is rejected by both serve_plugin_module and list_plugins.
-            let sym_dir = root.join(".basalt/plugins/symfile");
+            let sym_dir = root.join(".linnet/plugins/symfile");
             fs::create_dir_all(&sym_dir).unwrap();
             fs::write(sym_dir.join("manifest.json"), r#"{"name":"SymFile"}"#).unwrap();
             symlink(&outside, sym_dir.join("main.js")).unwrap();
@@ -3308,29 +3410,47 @@ mod tests {
             sym_approved.approve("symfile".into(), hash.clone()).unwrap();
             assert!(serve_plugin_module(&root, &sym_approved, "symfile", &hash).is_err());
             let listed_ids: Vec<String> = list_plugins(&root).unwrap().into_iter().map(|p| p.id).collect();
-            assert_eq!(listed_ids, vec!["demo".to_string()]);
+            assert_eq!(listed_ids, vec!["demo".to_string(), "legacy".to_string()]);
 
-            // Symlinked plugin directory is rejected.
+            // Symlinked plugin directory in .linnet fails closed even if .basalt also has it.
             let outside_dir = root.parent().unwrap().join(format!("outside-pdir-{}", std::process::id()));
             fs::create_dir_all(&outside_dir).unwrap();
             fs::write(outside_dir.join("main.js"), code).unwrap();
-            symlink(&outside_dir, root.join(".basalt/plugins/symdir")).unwrap();
+            symlink(&outside_dir, root.join(".linnet/plugins/symdir")).unwrap();
             sym_approved.approve("symdir".into(), hash.clone()).unwrap();
             assert!(serve_plugin_module(&root, &sym_approved, "symdir", &hash).is_err());
 
-            // Symlinked .basalt/plugins directory is rejected.
-            let real_plugins = root.join(".basalt/plugins");
-            let moved_plugins = root.join(".basalt/plugins-real");
+            // Symlinked .linnet/plugins directory fails closed without falling back to .basalt.
+            let real_plugins = root.join(".linnet/plugins");
+            let moved_plugins = root.join(".linnet/plugins-real");
             fs::rename(&real_plugins, &moved_plugins).unwrap();
             symlink(&moved_plugins, &real_plugins).unwrap();
             sym_approved.approve("demo".into(), hash.clone()).unwrap();
+            sym_approved.approve("legacy".into(), legacy_hash.clone()).unwrap();
             assert!(serve_plugin_module(&root, &sym_approved, "demo", &hash).is_err());
-            assert!(list_plugins(&root).unwrap().is_empty());
+            assert!(serve_plugin_module(&root, &sym_approved, "legacy", &legacy_hash).is_err());
 
             let _ = fs::remove_file(&outside);
             let _ = fs::remove_dir_all(&outside_dir);
         }
 
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sweep_temps_cleans_both_linnet_and_legacy_basalt_temps() {
+        let root = scratch_vault("sweep-temps");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        let linnet_tmp = root.join(".linnet-tmp-1-0.tmp");
+        let basalt_tmp = root.join("sub/.basalt-tmp-2-0.tmp");
+        let keep = root.join("Note.md");
+        fs::write(&linnet_tmp, "x").unwrap();
+        fs::write(&basalt_tmp, "y").unwrap();
+        fs::write(&keep, "keep").unwrap();
+        sweep_temps(&root, 0);
+        assert!(!linnet_tmp.exists());
+        assert!(!basalt_tmp.exists());
+        assert!(keep.is_file());
         fs::remove_dir_all(&root).unwrap();
     }
 

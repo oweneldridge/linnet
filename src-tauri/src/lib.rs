@@ -1,13 +1,13 @@
-// Basalt — local-first Markdown knowledge base.
+// Linnet — local-first Markdown knowledge base.
 // Copyright (C) 2026 Owen Eldridge
 // Licensed under AGPL-3.0-or-later. See LICENSE.
 //
 // The desktop shell. All the vault file IO + hardened invariants live in the
-// `basalt-core` crate; this file is the thin `#[tauri::command]` adapter layer
+// `linnet-core` crate; this file is the thin `#[tauri::command]` adapter layer
 // plus the Tauri glue (per-window state, the filesystem watcher, deep links,
 // and window lifecycle). Every command resolves the calling window's vault root
 // from managed state (`current_root`) and delegates the actual work to
-// `basalt_core`, so the webview can never name a location outside its own vault.
+// `linnet_core`, so the webview can never name a location outside its own vault.
 //
 // Paths are matched between read_vault and the filesystem watcher by VAULT-
 // RELATIVE path (not absolute), because macOS FSEvents reports firmlink/symlink-
@@ -31,8 +31,8 @@ struct VaultState(Mutex<HashMap<String, PathBuf>>);
 struct WatcherState(Mutex<HashMap<String, notify::RecommendedWatcher>>);
 /// Approved `(id, sha256)` plugins per window, cleared when switching vaults or
 /// closing the window.
-struct ApprovedPluginsState(Mutex<HashMap<String, basalt_core::ApprovedPlugins>>);
-/// A `basalt://` URL the app was launched with, held until the frontend is
+struct ApprovedPluginsState(Mutex<HashMap<String, linnet_core::ApprovedPlugins>>);
+/// A `linnet://` (or legacy `basalt://`) URL the app was launched with, held until the frontend is
 /// ready to consume it (via `take_pending_deep_link`). Deep links that arrive
 /// while the app is already running are delivered by the `deep-link-open` event
 /// instead.
@@ -122,7 +122,7 @@ impl QuitCoordinator {
 struct QuitState(Mutex<QuitCoordinator>);
 
 #[cfg(desktop)]
-const QUIT_MENU_ID: &str = "basalt-quit";
+const QUIT_MENU_ID: &str = "linnet-quit";
 
 fn begin_exit_check(app: &AppHandle) -> ExitAction {
     let open: Vec<String> = app.webview_windows().into_keys().collect();
@@ -304,7 +304,7 @@ fn open_vault(
     watcher_state: State<WatcherState>,
     approved_state: State<ApprovedPluginsState>,
 ) -> Result<String, String> {
-    let root = basalt_core::open_vault(&path)?;
+    let root = linnet_core::open_vault(&path)?;
     let label = window.label().to_string();
     // Switching vaults: stop watching the OLD root now so its watcher can't emit
     // stale events to this window against the new vault (start_watching installs
@@ -334,21 +334,21 @@ fn open_new_window(app: AppHandle, vault: Option<String>, note: Option<String>) 
     let mut url = "index.html".to_string();
     if let Some(v) = vault {
         // percent-encode the path into the query so the frontend can read it.
-        url = format!("index.html?vault={}", basalt_core::percent_encode(&v));
+        url = format!("index.html?vault={}", linnet_core::percent_encode(&v));
         // Optionally tell the new window which note (vault-relative path) to open.
         if let Some(n) = note {
-            url = format!("{url}&note={}", basalt_core::percent_encode(&n));
+            url = format!("{url}&note={}", linnet_core::percent_encode(&n));
         }
     }
     WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
-        .title("Basalt")
+        .title("Linnet")
         .inner_size(1100.0, 760.0)
         .build()
         .map_err(|e| e.to_string())?;
     Ok(label)
 }
 
-/// Return (and clear) the `basalt://` URL the app was launched with, if any.
+/// Return (and clear) the `linnet://` (or legacy `basalt://`) URL the app was launched with, if any.
 /// The frontend calls this once on mount; live deep links use the event.
 #[tauri::command]
 fn take_pending_deep_link(state: State<PendingDeepLink>) -> Option<String> {
@@ -358,16 +358,16 @@ fn take_pending_deep_link(state: State<PendingDeepLink>) -> Option<String> {
 /// Read every note in the open vault *with its content*, in one call. Powers
 /// the frontend link/metadata index. Async so the walk stays off the main thread.
 #[tauri::command]
-async fn read_vault(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<basalt_core::VaultNote>, String> {
+async fn read_vault(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<linnet_core::VaultNote>, String> {
     let root = current_root(&state, window.label())?;
-    Ok(basalt_core::read_vault(&root))
+    Ok(linnet_core::read_vault(&root))
 }
 
 /// Log a frontend diagnostic message to the dev terminal.
 #[tauri::command]
 fn debug_log(msg: String) {
     #[cfg(debug_assertions)]
-    eprintln!("[basalt-js] {msg}");
+    eprintln!("[linnet-js] {msg}");
     #[cfg(not(debug_assertions))]
     let _ = msg;
 }
@@ -379,7 +379,7 @@ fn debug_log(msg: String) {
 #[tauri::command]
 fn read_note(path: String, window: tauri::Window, state: State<VaultState>) -> Result<String, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::read_note(&root, path)
+    linnet_core::read_note(&root, path)
 }
 
 /// Atomically write a note's contents, only within the vault.
@@ -392,7 +392,7 @@ fn write_note(
     state: State<VaultState>,
 ) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::write_note(&root, path, content, expected)
+    linnet_core::write_note(&root, path, content, expected)
 }
 
 /// Atomically write a `.canvas` file (the editable JSON Canvas), only within the
@@ -407,7 +407,7 @@ fn write_canvas(
     state: State<VaultState>,
 ) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::write_canvas(&root, path, content, expected)
+    linnet_core::write_canvas(&root, path, content, expected)
 }
 
 /// Atomically write a `.base` file (the editable Bases definition YAML), only
@@ -422,7 +422,7 @@ fn write_base(
     state: State<VaultState>,
 ) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::write_base(&root, path, content, expected)
+    linnet_core::write_base(&root, path, content, expected)
 }
 
 /// Create a new note holding `content` (empty if none), returning its
@@ -431,7 +431,7 @@ fn write_base(
 #[tauri::command]
 fn create_note(name: String, content: Option<String>, window: tauri::Window, state: State<VaultState>) -> Result<String, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::create_note(&root, name, content.as_deref().unwrap_or(""))
+    linnet_core::create_note(&root, name, content.as_deref().unwrap_or(""))
 }
 
 /// Move a note to `<vault>/.trash/` (Obsidian-compatible, recoverable). A name
@@ -439,16 +439,16 @@ fn create_note(name: String, content: Option<String>, window: tauri::Window, sta
 #[tauri::command]
 fn delete_note(path: String, window: tauri::Window, state: State<VaultState>) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::delete_note(&root, path)
+    linnet_core::delete_note(&root, path)
 }
 
 /// Move a whole FOLDER (by vault-relative path) to the vault trash —
 /// recoverable, like note deletion. Refuses the root and dot-folders
-/// (.obsidian/.basalt/.trash live outside the note tree).
+/// (.obsidian/.linnet/.basalt/.trash live outside the note tree).
 #[tauri::command]
 fn delete_folder(rel: String, window: tauri::Window, state: State<VaultState>) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::delete_folder(&root, rel)
+    linnet_core::delete_folder(&root, rel)
 }
 
 /// Remove a folder ONLY if it is empty (recursively: empty subfolders count as
@@ -456,7 +456,7 @@ fn delete_folder(rel: String, window: tauri::Window, state: State<VaultState>) -
 #[tauri::command]
 fn remove_empty_folder(rel: String, window: tauri::Window, state: State<VaultState>) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::remove_empty_folder(&root, rel)
+    linnet_core::remove_empty_folder(&root, rel)
 }
 
 /// Every file under `rel` that is NOT a Markdown note (any extension, dotfiles
@@ -465,7 +465,7 @@ fn remove_empty_folder(rel: String, window: tauri::Window, state: State<VaultSta
 #[tauri::command]
 fn list_foreign_files(rel: String, window: tauri::Window, state: State<VaultState>) -> Result<Vec<String>, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::list_foreign_files(&root, rel)
+    linnet_core::list_foreign_files(&root, rel)
 }
 
 /// Empty-inclusive list of every subfolder under `rel` (vault-relative paths),
@@ -473,7 +473,7 @@ fn list_foreign_files(rel: String, window: tauri::Window, state: State<VaultStat
 #[tauri::command]
 fn list_subfolders(rel: String, window: tauri::Window, state: State<VaultState>) -> Result<Vec<String>, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::list_subfolders(&root, rel)
+    linnet_core::list_subfolders(&root, rel)
 }
 
 /// Create a folder (validated, vault-contained). Used to preserve empty
@@ -481,7 +481,7 @@ fn list_subfolders(rel: String, window: tauri::Window, state: State<VaultState>)
 #[tauri::command]
 fn create_folder(rel: String, window: tauri::Window, state: State<VaultState>) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::create_folder(&root, rel)
+    linnet_core::create_folder(&root, rel)
 }
 
 /// Move a whole FOLDER to a new vault-relative path in ONE `fs::rename` — every
@@ -492,7 +492,7 @@ fn create_folder(rel: String, window: tauri::Window, state: State<VaultState>) -
 #[tauri::command]
 fn rename_folder(from_rel: String, to_rel: String, window: tauri::Window, state: State<VaultState>) -> Result<String, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::rename_folder(&root, from_rel, to_rel)
+    linnet_core::rename_folder(&root, from_rel, to_rel)
 }
 
 /// Rename/move a note to a new folder-qualified name (no `.md`), creating
@@ -500,7 +500,7 @@ fn rename_folder(from_rel: String, to_rel: String, window: tauri::Window, state:
 #[tauri::command]
 fn rename_note(path: String, new_name: String, window: tauri::Window, state: State<VaultState>) -> Result<String, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::rename_note(&root, path, new_name)
+    linnet_core::rename_note(&root, path, new_name)
 }
 
 /// Rename/move an attachment, canvas or base to a new folder-qualified name
@@ -508,28 +508,28 @@ fn rename_note(path: String, new_name: String, window: tauri::Window, state: Sta
 #[tauri::command]
 fn rename_attachment(path: String, new_name: String, window: tauri::Window, state: State<VaultState>) -> Result<String, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::rename_attachment(&root, path, new_name)
+    linnet_core::rename_attachment(&root, path, new_name)
 }
 
 /// Every folder in the open vault, empty ones included.
 #[tauri::command]
 async fn list_folders(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<String>, String> {
     let root = current_root(&state, window.label())?;
-    Ok(basalt_core::list_folders(&root))
+    Ok(linnet_core::list_folders(&root))
 }
 
 /// List every attachment (non-md supported file) in the open vault.
 #[tauri::command]
-async fn list_attachments(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<basalt_core::AttachmentEntry>, String> {
+async fn list_attachments(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<linnet_core::AttachmentEntry>, String> {
     let root = current_root(&state, window.label())?;
-    Ok(basalt_core::list_attachments(&root))
+    Ok(linnet_core::list_attachments(&root))
 }
 
 /// List every visible non-Markdown regular file in the open vault.
 #[tauri::command]
-async fn list_non_md_files(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<basalt_core::AttachmentEntry>, String> {
+async fn list_non_md_files(window: tauri::Window, state: State<'_, VaultState>) -> Result<Vec<linnet_core::AttachmentEntry>, String> {
     let root = current_root(&state, window.label())?;
-    Ok(basalt_core::list_non_md_files(&root))
+    Ok(linnet_core::list_non_md_files(&root))
 }
 
 /// Save a pasted/dropped attachment (base64 payload) into the configured
@@ -540,9 +540,9 @@ async fn write_attachment(
     data_b64: String,
     source_rel: String,
     window: tauri::Window, state: State<'_, VaultState>,
-) -> Result<basalt_core::AttachmentEntry, String> {
+) -> Result<linnet_core::AttachmentEntry, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::write_attachment(&root, name, data_b64, source_rel)
+    linnet_core::write_attachment(&root, name, data_b64, source_rel)
 }
 
 #[tauri::command]
@@ -552,7 +552,7 @@ async fn begin_attachment(
     window: tauri::Window, state: State<'_, VaultState>,
 ) -> Result<String, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::begin_attachment(&root, name, source_rel)
+    linnet_core::begin_attachment(&root, name, source_rel)
 }
 
 #[tauri::command]
@@ -562,7 +562,7 @@ async fn append_attachment(
     window: tauri::Window, state: State<'_, VaultState>,
 ) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::append_attachment(&root, temp_rel, data_b64)
+    linnet_core::append_attachment(&root, temp_rel, data_b64)
 }
 
 #[tauri::command]
@@ -571,9 +571,9 @@ async fn finish_attachment(
     name: String,
     source_rel: String,
     window: tauri::Window, state: State<'_, VaultState>,
-) -> Result<basalt_core::AttachmentEntry, String> {
+) -> Result<linnet_core::AttachmentEntry, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::finish_attachment(&root, temp_rel, name, source_rel)
+    linnet_core::finish_attachment(&root, temp_rel, name, source_rel)
 }
 
 #[tauri::command]
@@ -582,7 +582,7 @@ async fn abort_attachment(
     window: tauri::Window, state: State<'_, VaultState>,
 ) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::abort_attachment(&root, temp_rel)
+    linnet_core::abort_attachment(&root, temp_rel)
 }
 
 /// Ask where to save an export, then write it there. The path comes from the
@@ -600,7 +600,7 @@ async fn export_file(app: tauri::AppHandle, default_name: String, content: Strin
         .blocking_save_file();
     let Some(picked) = picked else { return Ok(None) };
     let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().to_string();
-    basalt_core::export_file(path.clone(), content)?;
+    linnet_core::export_file(path.clone(), content)?;
     Ok(Some(path))
 }
 
@@ -611,35 +611,35 @@ async fn export_file(app: tauri::AppHandle, default_name: String, content: Strin
 fn open_attachment(path: String, app: tauri::AppHandle, window: tauri::Window, state: State<VaultState>) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let root = current_root(&state, window.label())?;
-    let file = basalt_core::attachment_to_open(&root, &path)?;
+    let file = linnet_core::attachment_to_open(&root, &path)?;
     app.opener().open_path(file.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn read_obsidian_config(window: tauri::Window, state: State<VaultState>) -> Result<basalt_core::ObsidianConfig, String> {
+fn read_obsidian_config(window: tauri::Window, state: State<VaultState>) -> Result<linnet_core::ObsidianConfig, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::read_obsidian_config(&root)
+    linnet_core::read_obsidian_config(&root)
 }
 
 #[tauri::command]
 fn read_obsidian_import(
     window: tauri::Window,
     state: State<VaultState>,
-) -> Result<basalt_core::ObsidianImport, String> {
+) -> Result<linnet_core::ObsidianImport, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::read_obsidian_import(&root)
+    linnet_core::read_obsidian_import(&root)
 }
 
 /// Read `.obsidian/bookmarks.json` (Obsidian's Bookmarks core plugin),
 /// flattened. Missing/unparseable file = no bookmarks (never an error).
 #[tauri::command]
-fn read_obsidian_bookmarks(window: tauri::Window, state: State<VaultState>) -> Result<Vec<basalt_core::Bookmark>, String> {
+fn read_obsidian_bookmarks(window: tauri::Window, state: State<VaultState>) -> Result<Vec<linnet_core::Bookmark>, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::read_obsidian_bookmarks(&root)
+    linnet_core::read_obsidian_bookmarks(&root)
 }
 
 /// Toggle a FILE bookmark for `path` in `.obsidian/bookmarks.json`, returning
-/// the new state (true = now bookmarked). This is the ONE place Basalt writes
+/// the new state (true = now bookmarked). This is the ONE place Linnet writes
 /// into `.obsidian/` — done data-safely: the file is parsed as an opaque
 /// serde_json::Value so every group, nested item, and unknown field is
 /// preserved; only a top-level `{type:"file", path}` entry is added or removed,
@@ -652,7 +652,7 @@ fn toggle_file_bookmark(
     state: State<VaultState>,
 ) -> Result<bool, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::toggle_file_bookmark(&root, path)
+    linnet_core::toggle_file_bookmark(&root, path)
 }
 
 /// Watch the open vault recursively. Markdown file changes emit `vault-changed`
@@ -682,7 +682,7 @@ fn start_watching(
             event.kind,
             notify::EventKind::Modify(notify::event::ModifyKind::Metadata(_))
         );
-        let (changed, classified_rescan) = basalt_core::classify_change(&root_for_closure, metadata_only, &event.paths);
+        let (changed, classified_rescan) = linnet_core::classify_change(&root_for_closure, metadata_only, &event.paths);
         // The OS queue overflowed (inotify): events were lost, so resync fully.
         let rescan = classified_rescan || event.need_rescan();
         // Target ONLY the owning window — a change in one window's vault must
@@ -711,7 +711,7 @@ fn start_watching(
         .insert(label.clone(), watcher);
     drop(old);
     #[cfg(debug_assertions)]
-    eprintln!("[basalt] window {label} watching {}", root.display());
+    eprintln!("[linnet] window {label} watching {}", root.display());
     Ok(())
 }
 
@@ -724,25 +724,27 @@ async fn read_image(
     window: tauri::Window, state: State<'_, VaultState>,
 ) -> Result<String, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::read_image(&root, target, source_rel)
+    linnet_core::read_image(&root, target, source_rel)
 }
 
 /// List the vault's CSS snippets (each capped at 1MB; non-.css files skipped).
 #[tauri::command]
-fn list_css_snippets(window: tauri::Window, state: State<VaultState>) -> Result<Vec<basalt_core::CssSnippet>, String> {
+fn list_css_snippets(window: tauri::Window, state: State<VaultState>) -> Result<Vec<linnet_core::CssSnippet>, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::list_css_snippets(&root)
+    linnet_core::list_css_snippets(&root)
 }
 
-/// List installed Basalt plugins (each folder under `.basalt/plugins/` with a
-/// manifest.json + main.js). Missing/malformed plugins are skipped, not fatal.
+/// List installed Linnet plugins (each folder under `.linnet/plugins/` or
+/// legacy `.basalt/plugins/` with a manifest.json + main.js). Missing/malformed
+/// plugins are skipped, not fatal.
 #[tauri::command]
-fn list_plugins(window: tauri::Window, state: State<VaultState>) -> Result<Vec<basalt_core::PluginInfo>, String> {
+fn list_plugins(window: tauri::Window, state: State<VaultState>) -> Result<Vec<linnet_core::PluginInfo>, String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::list_plugins(&root)
+    linnet_core::list_plugins(&root)
 }
 
-/// Persist a plugin's settings JSON to `.basalt/plugins/<id>/data.json`.
+/// Persist a plugin's settings JSON to `.linnet/plugins/<id>/data.json`
+/// (or legacy `.basalt/plugins/<id>/data.json`).
 #[tauri::command]
 fn write_plugin_data(
     id: String,
@@ -751,14 +753,14 @@ fn write_plugin_data(
     state: State<VaultState>,
 ) -> Result<(), String> {
     let root = current_root(&state, window.label())?;
-    basalt_core::write_plugin_data(&root, id, data)
+    linnet_core::write_plugin_data(&root, id, data)
 }
 
 fn plugin_module_url(id: &str, hash: &str) -> String {
     if cfg!(any(windows, target_os = "android")) {
-        format!("http://basalt-plugin.localhost/{id}/{hash}.js")
+        format!("http://linnet-plugin.localhost/{id}/{hash}.js")
     } else {
-        format!("basalt-plugin://localhost/{id}/{hash}.js")
+        format!("linnet-plugin://localhost/{id}/{hash}.js")
     }
 }
 
@@ -798,7 +800,7 @@ fn revoke_plugin(
 /// Replace the calling window's approved plugin set (called on vault open/refresh).
 #[tauri::command]
 fn set_approved_plugins(
-    plugins: Vec<basalt_core::ApprovedPlugin>,
+    plugins: Vec<linnet_core::ApprovedPlugin>,
     window: tauri::Window,
     state: State<VaultState>,
     approved: State<ApprovedPluginsState>,
@@ -843,7 +845,7 @@ fn plugin_not_found(origin: Option<&str>) -> tauri::http::Response<Vec<u8>> {
 
 fn handle_plugin_scheme_request(
     root: Option<&std::path::Path>,
-    approved: Option<&basalt_core::ApprovedPlugins>,
+    approved: Option<&linnet_core::ApprovedPlugins>,
     request: &tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
     let origin = allowed_plugin_origin(
@@ -859,18 +861,18 @@ fn handle_plugin_scheme_request(
         return plugin_not_found(Some(origin_val));
     }
     let host_ok = request.uri().host().is_some_and(|h| {
-        h.eq_ignore_ascii_case("localhost") || h.eq_ignore_ascii_case("basalt-plugin.localhost")
+        h.eq_ignore_ascii_case("localhost") || h.eq_ignore_ascii_case("linnet-plugin.localhost")
     });
     if !host_ok {
         return plugin_not_found(Some(origin_val));
     }
-    let Some((id, hash)) = basalt_core::parse_plugin_path(request.uri().path()) else {
+    let Some((id, hash)) = linnet_core::parse_plugin_path(request.uri().path()) else {
         return plugin_not_found(Some(origin_val));
     };
     let (Some(root), Some(approved)) = (root, approved) else {
         return plugin_not_found(Some(origin_val));
     };
-    match basalt_core::serve_plugin_module(root, approved, id, hash) {
+    match linnet_core::serve_plugin_module(root, approved, id, hash) {
         Ok(js) => tauri::http::Response::builder()
             .status(tauri::http::StatusCode::OK)
             .header(tauri::http::header::CONTENT_TYPE, "text/javascript; charset=utf-8")
@@ -914,13 +916,103 @@ fn respond_quit(
     Ok(())
 }
 
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    use std::fs;
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if ft.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if ft.is_file() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy `old` WebView storage to `new` once on first launch after renaming the
+/// desktop identifier from `dev.basalt.desktop` to `md.linnet.app`, leaving `old`
+/// intact and refusing to follow or overwrite symlinks.
+fn migrate_dir_if_missing(old: &std::path::Path, new: &std::path::Path) -> std::io::Result<bool> {
+    use std::fs;
+    if fs::symlink_metadata(new).is_ok() {
+        return Ok(false);
+    }
+    let Ok(meta) = fs::symlink_metadata(old) else {
+        return Ok(false);
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Ok(false);
+    }
+    let parent = new
+        .parent()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent"))?;
+    fs::create_dir_all(parent)?;
+    let name = new
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing target name"))?;
+    let staging = parent.join(format!(".{name}.migrating-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging);
+    if let Err(e) = copy_dir_recursive(old, &staging).and_then(|()| fs::rename(&staging, new)) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "macos")]
+fn legacy_webview_paths() -> Option<(PathBuf, PathBuf)> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let webkit = home.join("Library").join("WebKit");
+    Some((
+        webkit.join("dev.basalt.desktop").join("WebsiteData"),
+        webkit.join("md.linnet.app").join("WebsiteData"),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn legacy_webview_paths() -> Option<(PathBuf, PathBuf)> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
+    Some((data.join("dev.basalt.desktop"), data.join("md.linnet.app")))
+}
+
+#[cfg(windows)]
+fn legacy_webview_paths() -> Option<(PathBuf, PathBuf)> {
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    Some((
+        local.join("dev.basalt.desktop").join("EBWebView"),
+        local.join("md.linnet.app").join("EBWebView"),
+    ))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn legacy_webview_paths() -> Option<(PathBuf, PathBuf)> {
+    None
+}
+
+fn migrate_legacy_webview_data() {
+    if let Some((old, new)) = legacy_webview_paths() {
+        let _ = migrate_dir_if_missing(&old, &new);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    migrate_legacy_webview_data();
     let mut builder = tauri::Builder::default();
 
-    // Single-instance MUST be registered first: a second `basalt://…` launch
-    // routes into the running app (and, via the `deep-link` feature, forwards
-    // the URL to on_open_url) instead of spawning a duplicate.
+    // Single-instance MUST be registered first: a second `linnet://…` (or legacy
+    // `basalt://…`) launch routes into the running app (and, via the `deep-link`
+    // feature, forwards the URL to on_open_url) instead of spawning a duplicate.
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -947,7 +1039,7 @@ pub fn run() {
         .manage(ApprovedPluginsState(Mutex::new(HashMap::new())))
         .manage(PendingDeepLink(Mutex::new(None)))
         .manage(QuitState::default())
-        .register_asynchronous_uri_scheme_protocol("basalt-plugin", |ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("linnet-plugin", |ctx, request, responder| {
             let label = ctx.webview_label();
             let app = ctx.app_handle();
             let root = app
@@ -965,7 +1057,7 @@ pub fn run() {
             use tauri_plugin_deep_link::DeepLinkExt;
             // A URL the app was launched with → stash for the frontend to take.
             if let Ok(Some(urls)) = app.deep_link().get_current() {
-                if let Some(u) = urls.iter().find(|u| u.scheme() == "basalt") {
+                if let Some(u) = urls.iter().find(|u| matches!(u.scheme(), "linnet" | "basalt")) {
                     if let Some(s) = app.try_state::<PendingDeepLink>() {
                         *s.0.lock().unwrap() = Some(u.as_str().to_string());
                     }
@@ -975,7 +1067,7 @@ pub fn run() {
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
                 for url in event.urls() {
-                    if url.scheme() != "basalt" {
+                    if !matches!(url.scheme(), "linnet" | "basalt") {
                         continue;
                     }
                     if let Some(w) = handle.get_webview_window("main") {
@@ -1175,17 +1267,25 @@ mod tests {
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("basalt-tauri-scheme-{}-{n}", std::process::id()));
-        let pdir = root.join(".basalt/plugins/demo");
+        let root = std::env::temp_dir().join(format!("linnet-tauri-scheme-{}-{n}", std::process::id()));
+        let pdir = root.join(".linnet/plugins/demo");
         fs::create_dir_all(&pdir).unwrap();
         let root = fs::canonicalize(&root).unwrap();
-        let code = "const { Plugin } = require(\"basalt\");\nmodule.exports = class extends Plugin {};";
+        let code = "const { Plugin } = require(\"linnet\");\nmodule.exports = class extends Plugin {};";
         fs::write(pdir.join("manifest.json"), r#"{"name":"Demo"}"#).unwrap();
         fs::write(pdir.join("main.js"), code).unwrap();
-        let hash = basalt_core::sha256_hex(code.as_bytes());
-        let wrong_hash = basalt_core::sha256_hex(b"other");
+        let hash = linnet_core::sha256_hex(code.as_bytes());
+        let wrong_hash = linnet_core::sha256_hex(b"other");
 
-        let mut approved = basalt_core::ApprovedPlugins::default();
+        // Legacy .basalt/plugins also serves when approved.
+        let legacy_dir = root.join(".basalt/plugins/legacy");
+        fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_code = "const { Plugin } = require(\"basalt\");\nmodule.exports = class extends Plugin {};";
+        fs::write(legacy_dir.join("manifest.json"), r#"{"name":"Legacy"}"#).unwrap();
+        fs::write(legacy_dir.join("main.js"), legacy_code).unwrap();
+        let legacy_hash = linnet_core::sha256_hex(legacy_code.as_bytes());
+
+        let mut approved = linnet_core::ApprovedPlugins::default();
         let make_req = |method: tauri::http::Method, uri: &str, origin: Option<&str>| {
             let mut b = tauri::http::Request::builder().method(method).uri(uri);
             if let Some(o) = origin {
@@ -1200,7 +1300,7 @@ mod tests {
             Some(&approved),
             &make_req(
                 tauri::http::Method::GET,
-                &format!("basalt-plugin://localhost/demo/{hash}.js?v=1"),
+                &format!("linnet-plugin://localhost/demo/{hash}.js?v=1"),
                 Some("tauri://localhost"),
             ),
         );
@@ -1208,9 +1308,10 @@ mod tests {
 
         // Enabled + matching hash -> 200 with ES module wrapper & CORS headers.
         approved.approve("demo".into(), hash.clone()).unwrap();
+        approved.approve("legacy".into(), legacy_hash.clone()).unwrap();
         for uri in [
-            format!("basalt-plugin://localhost/demo/{hash}.js?v=1"),
-            format!("http://basalt-plugin.localhost/demo/{hash}.js"),
+            format!("linnet-plugin://localhost/demo/{hash}.js?v=1"),
+            format!("http://linnet-plugin.localhost/demo/{hash}.js"),
         ] {
             let r = super::handle_plugin_scheme_request(
                 Some(&root),
@@ -1229,9 +1330,23 @@ mod tests {
             assert_eq!(r.headers().get(tauri::http::header::CACHE_CONTROL).unwrap(), "no-store");
             assert_eq!(
                 String::from_utf8(r.into_body()).unwrap(),
-                basalt_core::wrap_plugin_module("demo", code)
+                linnet_core::wrap_plugin_module("demo", code)
             );
         }
+        let legacy_resp = super::handle_plugin_scheme_request(
+            Some(&root),
+            Some(&approved),
+            &make_req(
+                tauri::http::Method::GET,
+                &format!("linnet-plugin://localhost/legacy/{legacy_hash}.js"),
+                Some("tauri://localhost"),
+            ),
+        );
+        assert_eq!(legacy_resp.status(), tauri::http::StatusCode::OK);
+        assert_eq!(
+            String::from_utf8(legacy_resp.into_body()).unwrap(),
+            linnet_core::wrap_plugin_module("legacy", legacy_code)
+        );
 
         // Wrong hash -> 404.
         let r = super::handle_plugin_scheme_request(
@@ -1239,7 +1354,7 @@ mod tests {
             Some(&approved),
             &make_req(
                 tauri::http::Method::GET,
-                &format!("basalt-plugin://localhost/demo/{wrong_hash}.js"),
+                &format!("linnet-plugin://localhost/demo/{wrong_hash}.js"),
                 Some("tauri://localhost"),
             ),
         );
@@ -1247,12 +1362,12 @@ mod tests {
 
         // Traversal, extra segments, wrong host, untrusted Origin, POST, no open vault -> 404.
         for req in [
-            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/../demo/{hash}.js"), Some("tauri://localhost")),
-            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/%2e%2e/demo/{hash}.js"), Some("tauri://localhost")),
-            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/demo/sub/{hash}.js"), Some("tauri://localhost")),
-            make_req(tauri::http::Method::GET, &format!("basalt-plugin://evil.example/demo/{hash}.js"), Some("tauri://localhost")),
-            make_req(tauri::http::Method::GET, &format!("basalt-plugin://localhost/demo/{hash}.js"), Some("https://evil.example")),
-            make_req(tauri::http::Method::POST, &format!("basalt-plugin://localhost/demo/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("linnet-plugin://localhost/../demo/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("linnet-plugin://localhost/%2e%2e/demo/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("linnet-plugin://localhost/demo/sub/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("linnet-plugin://evil.example/demo/{hash}.js"), Some("tauri://localhost")),
+            make_req(tauri::http::Method::GET, &format!("linnet-plugin://localhost/demo/{hash}.js"), Some("https://evil.example")),
+            make_req(tauri::http::Method::POST, &format!("linnet-plugin://localhost/demo/{hash}.js"), Some("tauri://localhost")),
         ] {
             let resp = super::handle_plugin_scheme_request(Some(&root), Some(&approved), &req);
             assert_eq!(resp.status(), tauri::http::StatusCode::NOT_FOUND, "uri={}", req.uri());
@@ -1262,7 +1377,7 @@ mod tests {
             Some(&approved),
             &make_req(
                 tauri::http::Method::GET,
-                &format!("basalt-plugin://localhost/demo/{hash}.js"),
+                &format!("linnet-plugin://localhost/demo/{hash}.js"),
                 Some("tauri://localhost"),
             ),
         );
@@ -1274,7 +1389,7 @@ mod tests {
             use std::os::unix::fs::symlink;
             let outside = root.parent().unwrap().join(format!("outside-tauri-{n}.js"));
             fs::write(&outside, code).unwrap();
-            let sym_dir = root.join(".basalt/plugins/sym");
+            let sym_dir = root.join(".linnet/plugins/sym");
             fs::create_dir_all(&sym_dir).unwrap();
             symlink(&outside, sym_dir.join("main.js")).unwrap();
             approved.approve("sym".into(), hash.clone()).unwrap();
@@ -1283,7 +1398,7 @@ mod tests {
                 Some(&approved),
                 &make_req(
                     tauri::http::Method::GET,
-                    &format!("basalt-plugin://localhost/sym/{hash}.js"),
+                    &format!("linnet-plugin://localhost/sym/{hash}.js"),
                     Some("tauri://localhost"),
                 ),
             );
@@ -1297,6 +1412,15 @@ mod tests {
     #[test]
     fn tauri_conf_csp_allows_plugin_scheme_without_unsafe_eval_or_blob() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["productName"], "Linnet");
+        assert_eq!(conf["identifier"], "md.linnet.app");
+        let schemes = conf["plugins"]["deep-link"]["desktop"]["schemes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(schemes, vec!["linnet", "basalt"]);
         let csp = conf["app"]["security"]["csp"].as_str().unwrap();
         let script_src = csp
             .split(';')
@@ -1304,9 +1428,42 @@ mod tests {
             .find(|d| d.starts_with("script-src "))
             .expect("release CSP must define script-src");
         assert!(script_src.contains("'self'"));
-        assert!(script_src.contains("basalt-plugin://localhost"));
-        assert!(script_src.contains("http://basalt-plugin.localhost"));
+        assert!(script_src.contains("linnet-plugin://localhost"));
+        assert!(script_src.contains("http://linnet-plugin.localhost"));
         assert!(!script_src.contains("'unsafe-eval'"));
         assert!(!script_src.contains("blob:"));
+    }
+
+    #[test]
+    fn migrate_dir_copies_once_preserves_existing_and_skips_symlinks() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("linnet-migrate-{}-{n}", std::process::id()));
+        let old = root.join("dev.basalt.desktop/WebsiteData");
+        let new = root.join("md.linnet.app/WebsiteData");
+        fs::create_dir_all(old.join("LocalStorage")).unwrap();
+        fs::write(old.join("LocalStorage/data.sqlite"), b"hello").unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = root.join("secret.txt");
+            fs::write(&outside, b"no").unwrap();
+            std::os::unix::fs::symlink(&outside, old.join("link.txt")).unwrap();
+        }
+
+        // First launch copies directory and leaves legacy directory untouched.
+        assert!(super::migrate_dir_if_missing(&old, &new).unwrap());
+        assert_eq!(fs::read(new.join("LocalStorage/data.sqlite")).unwrap(), b"hello");
+        assert!(!new.join("link.txt").exists());
+        assert!(old.join("LocalStorage/data.sqlite").is_file());
+
+        // Subsequent launch is a no-op and preserves existing data in `new`.
+        fs::write(new.join("LocalStorage/data.sqlite"), b"updated").unwrap();
+        assert!(!super::migrate_dir_if_missing(&old, &new).unwrap());
+        assert_eq!(fs::read(new.join("LocalStorage/data.sqlite")).unwrap(), b"updated");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
