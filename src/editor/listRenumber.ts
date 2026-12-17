@@ -1,14 +1,13 @@
-// Keeps numbered lists counting after an edit that adds, removes or moves lines, walking forward
-// from the changed line. A level is the marker's column divided by 4, so items indented by 3 count
-// at the level above them (parity/cases/ln-07).
-import { EditorState, type ChangeSpec, type Text } from "@codemirror/state";
+// Keeps numbered lists counting after an edit that adds, removes, edits or moves lines,
+// walking forward from the changed line. A level is the marker's column divided by 4, so
+// items indented by 3 count at the level above them (parity/cases/ln-07, ln-17).
+import { ChangeSet, EditorState, type ChangeSpec, type Text } from "@codemirror/state";
 import { proseMask } from "../lib/markdown";
 
-const MAX_NUMBER = 999_999_999;
 const QUOTE = /^ {0,3}>[ \t]?/;
-const MARK = /^([ \t]*)(?:(\d{1,9})([.)])|[-*+])(?:[ \t]|$)/;
-// Lines that start a block of their own: a list can't run past one.
-const OWN_BLOCK = /^[ \t]*(?:#{1,6}(?:\s|$)|```|~~~|<[a-zA-Z!/?]|\||\$\$|([-*_])[ \t]*\1[ \t]*\1[ \t*_-]*$)/;
+const MARK = /^([ \t]*)(?:(\d{1,9})([.)])|[-*+])[ \t]/;
+// Lines that start a block of their own: headings, code fences, and thematic breaks.
+const OWN_BLOCK = /^[ \t]*(?:#{1,6}(?:\s|$)|```|~~~|([-*_])[ \t]*\1[ \t]*\1[ \t*_-]*$)/;
 
 type Read =
   | { kind: "blank"; depth: number }
@@ -43,6 +42,8 @@ function read(text: string): Read {
 /** Line number to the digits it should have. */
 type Numbers = Map<number, string>;
 
+const levelKey = (depth: number, level: number) => `${depth}:${level}`;
+
 /** A paragraph of its own, as against a line carrying on the item above it. */
 const startsParagraph = (doc: Text, i: number, r: Read) =>
   r.kind === "text" && !r.indented && (i === 1 || read(doc.line(i - 1).text).kind === "blank");
@@ -51,7 +52,10 @@ const startsParagraph = (doc: Text, i: number, r: Read) =>
 function previous(doc: Text, set: Numbers, i: number, level: number, depth: number): number | null {
   for (let j = i - 1; j >= 1; j--) {
     const r = read(doc.line(j).text);
-    if (r.depth > depth) continue;
+    if (r.depth > depth) {
+      if (r.kind === "number" || r.kind === "bullet") return null;
+      continue;
+    }
     if (r.depth < depth) return null;
     if (r.kind === "block") return null;
     if (r.kind === "blank") continue;
@@ -66,10 +70,6 @@ function previous(doc: Text, set: Numbers, i: number, level: number, depth: numb
   return null;
 }
 
-/** How many digits a number written with leading zeros keeps; 0 if it has none. */
-const widthOf = (digits: string) => (digits.length > 1 && digits[0] === "0" ? digits.length : 0);
-const written = (value: number, width: number) => String(value).padStart(width, "0");
-
 /** Items left under one that moved out are now a list of their own, from 1. */
 function restartBelow(doc: Text, set: Numbers, i: number, level: number, depth: number) {
   let sub = -1;
@@ -81,22 +81,30 @@ function restartBelow(doc: Text, set: Numbers, i: number, level: number, depth: 
     if (r.kind === "bullet") return;
     if (sub < 0) sub = r.level;
     if (r.level < sub) return;
-    if (r.level === sub) set.set(j, written(next++, widthOf(r.digits)));
+    if (r.level === sub) set.set(j, String(next++));
   }
 }
 
 type Moved = "indent" | "dedent" | null;
 
-function walk(doc: Text, set: Numbers, start: number, moved: Moved) {
-  let cur: { level: number; depth: number; next: number; delim: string; width: number } | null = null;
-  let gap = false;
+function walk(
+  doc: Text,
+  set: Numbers,
+  start: number,
+  moved: Moved,
+  deletedStart: Map<string, number>,
+) {
+  let cur: { level: number; depth: number; next: number } | null = null;
   for (let i = start; i <= doc.lines; i++) {
     const r = read(doc.line(i).text);
-    if (cur && r.depth > cur.depth) continue; // a quote beside a list doesn't end it (ln-13)
+    if (cur && r.depth > cur.depth) {
+      if (r.kind === "number" || r.kind === "bullet") return;
+      continue; // non-list quote lines beside a list don't end it (ln-13)
+    }
     if (cur && r.depth < cur.depth) return;
     if (r.kind === "block") return;
     if (r.kind === "blank") {
-      gap = true;
+      if (moved) return; // Tab/Shift-Tab doesn't renumber past a blank line (ln-33)
       continue;
     }
     if (r.kind === "text") {
@@ -108,22 +116,28 @@ function walk(doc: Text, set: Numbers, start: number, moved: Moved) {
       return;
     }
     if (cur && r.level > cur.level) continue;
-    // A blank line and a new delimiter start another list; a new delimiter alone doesn't (ln-12).
-    if (cur && gap && r.delim !== cur.delim) return;
-    gap = false;
+
     let value: number;
-    let width = widthOf(r.digits);
     if (cur && r.level === cur.level) {
       value = cur.next;
-      width = width || cur.width;
     } else {
       const before = previous(doc, set, i, r.level, r.depth);
-      value = before !== null ? before + 1 : moved && i === start ? 1 : Number(r.digits);
+      if (before !== null) {
+        value = before + 1;
+      } else {
+        const key = levelKey(r.depth, r.level);
+        const startNum = deletedStart.get(key);
+        if (startNum !== undefined) {
+          deletedStart.delete(key);
+          value = startNum;
+        } else {
+          value = moved && i === start ? 1 : Number(r.digits);
+        }
+      }
     }
-    if (value > MAX_NUMBER) return;
-    set.set(i, written(value, width));
+    set.set(i, String(value));
     if (moved === "dedent" && i === start) restartBelow(doc, set, i, r.level, r.depth);
-    cur = { level: r.level, depth: r.depth, next: value + 1, delim: r.delim, width };
+    cur = { level: r.level, depth: r.depth, next: value + 1 };
   }
 }
 
@@ -133,15 +147,35 @@ export const renumberLists = EditorState.transactionFilter.of((tr) => {
   if (!tr.isUserEvent("input") && !tr.isUserEvent("delete") && !tr.isUserEvent("move")) return tr;
 
   const starts = new Set<number>();
+  const deletedStart = new Map<string, number>();
   const old = tr.startState.doc;
-  tr.changes.iterChanges((fromA, toA, fromB, _toB, inserted) => {
-    if (moved || inserted.lines > 1 || old.lineAt(fromA).number !== old.lineAt(toA).number) starts.add(tr.newDoc.lineAt(fromB).number);
+  const emptySet: Numbers = new Map();
+
+  tr.changes.iterChanges((fromA, toA, fromB, toB) => {
+    const startNew = tr.newDoc.lineAt(fromB).number;
+    const endNew = tr.newDoc.lineAt(toB).number;
+    for (let ln = startNew; ln <= endNew; ln++) starts.add(ln);
+    if (fromA < toA) {
+      const startOld = old.lineAt(fromA).number;
+      const endPos = toA > fromA && old.lineAt(toA).from === toA ? toA - 1 : toA;
+      const endOld = old.lineAt(endPos).number;
+      for (let ln = startOld; ln <= endOld; ln++) {
+        const oldLine = old.line(ln);
+        if (fromA <= oldLine.from && toA >= oldLine.to) {
+          const r = read(oldLine.text);
+          if (r.kind === "number" && previous(old, emptySet, ln, r.level, r.depth) === null) {
+            const key = levelKey(r.depth, r.level);
+            if (!deletedStart.has(key)) deletedStart.set(key, Number(r.digits));
+          }
+        }
+      }
+    }
   });
   if (!starts.size) return tr;
 
   const doc = tr.newDoc;
   const set: Numbers = new Map();
-  for (const s of [...starts].sort((a, b) => a - b)) walk(doc, set, s, moved);
+  for (const s of [...starts].sort((a, b) => a - b)) walk(doc, set, s, moved, deletedStart);
   if (!set.size) return tr;
   const prose = proseMask(doc.toString().split("\n"));
 
@@ -153,5 +187,13 @@ export const renumberLists = EditorState.transactionFilter.of((tr) => {
     if (r.kind !== "number") continue;
     if (text !== r.digits) changes.push({ from: line.from + r.at, to: line.from + r.at + r.digits.length, insert: text });
   }
-  return changes.length ? [tr, { changes, sequential: true }] : tr;
+  if (!changes.length) return tr;
+
+  const fix = ChangeSet.of(changes, doc.length);
+  return {
+    changes: tr.changes.compose(fix),
+    selection: tr.selection ? tr.selection.map(fix) : undefined,
+    scrollIntoView: tr.scrollIntoView,
+    userEvent: tr.isUserEvent("input") ? "input" : tr.isUserEvent("delete") ? "delete" : "move",
+  };
 });

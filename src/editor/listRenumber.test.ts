@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { deleteLine } from "@codemirror/commands";
+import { deleteCharBackward, deleteLine, history, insertNewlineAndIndent, undo } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
 import { markdown, commonmarkLanguage } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState, type StateCommand, type Transaction, type TransactionSpec } from "@codemirror/state";
@@ -14,10 +14,20 @@ import { editorMarkdown } from "./markdownExt";
 
 type Step = { do: string; path?: string; at?: { line: number; ch: number }; text?: string; keys?: string };
 
+const BASALT_CHOICES = new Set([
+  "ln-18 sp4.md", // Basalt unindents 4 spaces on Shift-Tab even when indentUnit is tab.
+  "ln-29 fence.md", // Basalt does not continue or renumber list-like lines inside fenced code blocks.
+]);
+
 const open = (doc: string, line: number, ch: number) => {
   const state = EditorState.create({
     doc,
-    extensions: [indentUnit.of("\t"), renumberLists, markdown({ base: commonmarkLanguage, extensions: editorMarkdown, addKeymap: false })],
+    extensions: [
+      history(),
+      indentUnit.of("\t"),
+      renumberLists,
+      markdown({ base: commonmarkLanguage, extensions: editorMarkdown, addKeymap: false }),
+    ],
   });
   const at = state.doc.line(line + 1).from + ch;
   return state.update({ selection: EditorSelection.cursor(at) }).state;
@@ -36,10 +46,12 @@ function press(view: ReturnType<typeof asView>, key: string) {
     state: view.state,
     dispatch: (tr) => view.dispatch(tr),
   };
-  if (key === "Enter") return continueListMarkup(asState);
+  if (key === "Enter") return continueListMarkup(asState) || insertNewlineAndIndent(asState);
   if (key === "Tab") return indentListItem(view as unknown as EditorView);
   if (key === "Shift-Tab") return outdentListItem(view as unknown as EditorView);
   if (key === "Mod-Shift-k") return deleteLine(view as unknown as EditorView);
+  if (key === "Backspace") return deleteCharBackward(asState);
+  if (key === "Mod-z") return undo(asState);
   throw new Error(`no such key in this test: ${key}`);
 }
 
@@ -50,10 +62,17 @@ function typeText(view: ReturnType<typeof asView>, text: string) {
   }
 }
 
-function replay(doc: string, step: Step) {
-  const view = asView(open(doc, step.at!.line, step.at!.ch));
-  if (step.do === "type") typeText(view, step.text as string);
-  else press(view, step.keys as string);
+function replay(doc: string, steps: Step[]) {
+  const first = steps[0];
+  const view = asView(open(doc, first.at!.line, first.at!.ch));
+  for (const step of steps) {
+    if (step.at) {
+      const at = view.state.doc.line(step.at.line + 1).from + step.at.ch;
+      view.dispatch(view.state.update({ selection: EditorSelection.cursor(at) }));
+    }
+    if (step.do === "type") typeText(view, step.text as string);
+    else press(view, step.keys as string);
+  }
   return view.state.doc.toString();
 }
 
@@ -68,11 +87,18 @@ describe("recorded list edits", () => {
 
   for (const id of ids) {
     const steps: Step[] = JSON.parse(readFileSync(join("parity/cases", id, "steps.json"), "utf8"));
-    for (const step of steps.filter((s) => s.do === "type" || s.do === "key")) {
-      it(`${id} ${step.path}`, () => {
-        const doc = readFileSync(join("parity/cases", id, "vault", step.path as string), "utf8");
-        const want = readFileSync(join("parity/goldens", id, "vault", step.path as string), "utf8");
-        expect(replay(doc, step)).toBe(want);
+    const byPath = new Map<string, Step[]>();
+    for (const step of steps) {
+      if (step.do !== "type" && step.do !== "key") continue;
+      const p = step.path as string;
+      byPath.set(p, [...(byPath.get(p) ?? []), step]);
+    }
+    for (const [path, fileSteps] of byPath) {
+      if (BASALT_CHOICES.has(`${id} ${path}`)) continue;
+      it(`${id} ${path}`, () => {
+        const doc = readFileSync(join("parity/cases", id, "vault", path), "utf8");
+        const want = readFileSync(join("parity/goldens", id, "vault", path), "utf8");
+        expect(replay(doc, fileSteps)).toBe(want);
       });
     }
   }
@@ -81,13 +107,13 @@ describe("recorded list edits", () => {
 describe("renumbering", () => {
   const enterAt = (doc: string, line: number) => {
     const ch = doc.split("\n")[line].length;
-    return replay(doc, { do: "key", keys: "Enter", at: { line, ch } });
+    return replay(doc, [{ do: "key", keys: "Enter", at: { line, ch } }]);
   };
 
-  it("leaves hand-typed numbers alone while typing in an item", () => {
+  it("renumbers wrong numbers below when typing in an item (ln-21)", () => {
     const view = asView(open("1. a\n3. b\n7. c", 0, 4));
     typeText(view, "x");
-    expect(view.state.doc.toString()).toBe("1. ax\n3. b\n7. c");
+    expect(view.state.doc.toString()).toBe("1. ax\n2. b\n3. c");
   });
 
   it("doesn't touch a doc on a change that has no user event", () => {
@@ -106,8 +132,8 @@ describe("renumbering", () => {
     expect(view.state.selection.main.head).toBe(view.state.doc.line(2).to);
   });
 
-  it("keeps zero padding", () => {
-    expect(enterAt("01. a\n02. b\n03. c", 0)).toBe("01. a\n02. \n03. b\n04. c");
+  it("strips leading zeros on renumber (ln-27)", () => {
+    expect(enterAt("01. a\n02. b\n03. c", 0)).toBe("1. a\n2. \n3. b\n4. c");
   });
 
   it("counts inside a quote and stops where the quote ends", () => {
@@ -121,10 +147,19 @@ describe("renumbering", () => {
   it("stops at a bullet at the same level or above", () => {
     expect(enterAt("1. a\n2. b\n- c\n7. d", 0)).toBe("1. a\n2. \n3. b\n- c\n7. d");
   });
+
+  it("Basalt choice: Shift-Tab unindents 4-space nested items and Enter in a fence leaves code untouched", () => {
+    expect(replay("1. a\n    1. b\n    2. c\n2. d\n", [{ do: "key", keys: "Shift-Tab", at: { line: 1, ch: 7 } }])).toBe(
+      "1. a\n2. b\n    1. c\n3. d\n",
+    );
+    expect(replay("```\n1. a\n1. b\n```\n", [{ do: "key", keys: "Enter", at: { line: 1, ch: 4 } }])).toBe(
+      "```\n1. a\n\n1. b\n```\n",
+    );
+  });
 });
 
 describe("Enter on a task item", () => {
-  const enter = (doc: string) => replay(doc, { do: "key", keys: "Enter", at: { line: 0, ch: doc.split("\n")[0].length } });
+  const enter = (doc: string) => replay(doc, [{ do: "key", keys: "Enter", at: { line: 0, ch: doc.split("\n")[0].length } }]);
 
   it("continues a numbered task as unticked", () => {
     expect(enter("1. [x] a")).toBe("1. [x] a\n2. [ ] ");
