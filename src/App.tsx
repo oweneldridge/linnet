@@ -4959,6 +4959,24 @@ export default function App() {
   // (authoritative — callers flushAll first, so pending canvas edits are saved).
   // A link pass's write joins the note's save queue: a save typed meanwhile
   // waits for it, then compares against the rewrite rather than the old text.
+  /** Retry a read or compare-and-swap write across a transient browser
+   * transport blip (e.g. Chromium's net::ERR_NETWORK_CHANGED on localhost or
+   * Tailscale during a multi-hundred-note rename). Never retries core errors
+   * such as WRITE_CONFLICT (which reject with Error, not TypeError). */
+  async function retryNetwork<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
+    let last: unknown;
+    for (let i = 0; i < attempts; i++) {
+      try {
+        return await fn();
+      } catch (e) {
+        last = e;
+        if (!(e instanceof TypeError) || i + 1 >= attempts) throw e;
+        await new Promise((r) => window.setTimeout(r, 150 * 2 ** i));
+      }
+    }
+    throw last;
+  }
+
   const queueWrite = useCallback((path: string, job: () => Promise<void>): Promise<void> => {
     // Not once another vault opens: a switch that gave up waiting for the rename.
     const gen = renameGen.current;
@@ -4996,14 +5014,14 @@ export default function App() {
               failed.push(c.rel);
               return;
             }
-            const json = await readNote(c.path);
+            const json = await retryNetwork(() => readNote(c.path));
             const next = rewriteCanvasFileRefs(json, relMap, fixText);
             if (next === null) return;
             if (pending.current.has(c.path)) {
               failed.push(c.rel);
               return;
             }
-            await writeCanvas(c.path, next, json);
+            await retryNetwork(() => writeCanvas(c.path, next, json));
             rememberSelfWrite(c.rel, next);
             // Edited during the write: the save queued behind this carries the
             // edit, so give it the same fix and show that, not the fix alone.
@@ -5096,11 +5114,11 @@ export default function App() {
           }
           await queueWrite(note.path, async () => {
             const known = knownText(note.path);
-            const disk = await readNote(note.path);
+            const disk = await retryNetwork(() => readNote(note.path));
             const next = rewriteLinks(disk, mapper);
             if (next === null) return;
             rememberSelfWrite(note.rel, next); // before the write: its echo isn't an outside edit
-            await writeNote(note.path, next, disk);
+            await retryNetwork(() => writeNote(note.path, next, disk));
             registerRewrite({ ...note, content: next });
             written++;
             // Editors take the outcome now, before a save queued behind this job.
@@ -5268,7 +5286,7 @@ export default function App() {
           const known = knownText(newPath);
           let disk = oldNote.content;
           try {
-            disk = await readNote(newPath);
+            disk = await retryNetwork(() => readNote(newPath));
           } catch {
             /* keep the last known content */
           }
@@ -5276,7 +5294,7 @@ export default function App() {
           if (next !== null && !pending.current.has(newPath)) {
             rememberSelfWrite(newRel, next); // before the write: its echo isn't an outside edit
             try {
-              await writeNote(newPath, next, disk);
+              await retryNetwork(() => writeNote(newPath, next, disk));
               registerRewrite({ ...moved, content: next });
             } catch (e) {
               if (!isWriteConflict(e)) throw e; // changed meanwhile: reconciled below

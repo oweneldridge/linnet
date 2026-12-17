@@ -320,3 +320,48 @@ test.describe("canvas cards in a subfolder", () => {
     await expect.poll(() => card(vault, "Lab/Deep/RP/b.canvas")).toBe(vault.read("Lab/Deep/RP/n.md").trimEnd());
   });
 });
+
+test.describe("transient network errors during link rewrites", () => {
+  const netFiles: Record<string, string | Uint8Array> = { "Media/qqpic.png": png };
+  for (let i = 0; i < 10; i++) netFiles[`Net/n${i}.md`] = `# n${i}\n\n![[qqpic.png]]\n`;
+  test.use({ vaultFiles: netFiles });
+
+  test("retries transient read_note and write_note transport errors without leaving stale links", async ({
+    page,
+    vault,
+  }) => {
+    await openApp(page, vault);
+    let abortedRead = false;
+    let abortedWrite = false;
+    await page.route("**/api/invoke", async (route) => {
+      const raw = route.request().postData() ?? "";
+      let parsed: { cmd?: string; args?: { path?: string } } = {};
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        /* ignore */
+      }
+      const p = parsed.args?.path ?? "";
+      if (!abortedRead && parsed.cmd === "read_note" && p.endsWith("/n2.md")) {
+        abortedRead = true;
+        await route.abort("failed");
+        return;
+      }
+      if (!abortedWrite && parsed.cmd === "write_note" && p.endsWith("/n7.md")) {
+        abortedWrite = true;
+        await route.abort("failed");
+        return;
+      }
+      await route.continue().catch(() => {});
+    });
+
+    await renameFromMenu(page, "qqpic", "Media/qqpic2");
+    const all = () => Array.from({ length: 10 }, (_, i) => vault.read(`Net/n${i}.md`)).join("");
+    await expect.poll(() => vault.exists("Media/qqpic2.png")).toBe(true);
+    await expect.poll(() => all().split("![[qqpic2.png]]").length - 1, { timeout: 15000 }).toBe(10);
+    await settle(page, 600);
+    expect(abortedRead).toBe(true);
+    expect(abortedWrite).toBe(true);
+    await expect(page.locator(".notice", { hasText: "links weren't updated" })).toHaveCount(0);
+  });
+});
